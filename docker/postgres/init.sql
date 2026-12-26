@@ -650,6 +650,80 @@ CREATE INDEX IF NOT EXISTS ix_outline_changes_outline ON outline_changes (outlin
 CREATE INDEX IF NOT EXISTS ix_outline_changes_session ON outline_changes (session_id)
     WHERE session_id IS NOT NULL;
 
+-- The facts check (FRE-2011): up to 3 checked statements for each answer, with sources and the decision of
+-- the person. Mirrors docker/postgres/migrations/0064_fact_checks.sql. The grants to seshat_app are in the
+-- app-role grants at the end of this file; the REVOKEs of DELETE are after them.
+
+CREATE TABLE IF NOT EXISTS fact_settings (
+    user_id     UUID PRIMARY KEY REFERENCES users (user_id),
+    lookup      TEXT NOT NULL CHECK (lookup IN ('on', 'on_demand', 'off')),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS fact_checks (
+    id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    session_id   UUID NOT NULL REFERENCES sessions (session_id) ON DELETE CASCADE,
+    message_id   TEXT NOT NULL CHECK (length(message_id) BETWEEN 1 AND 128),
+    user_id      UUID NOT NULL REFERENCES users (user_id),
+    state        TEXT NOT NULL DEFAULT 'running' CHECK (state IN ('running', 'done', 'failed')),
+    reason       TEXT NOT NULL DEFAULT '',
+    searches     INTEGER NOT NULL DEFAULT 0 CHECK (searches >= 0),
+    cost_usd     NUMERIC(10, 6) NOT NULL DEFAULT 0 CHECK (cost_usd >= 0),
+    seconds      DOUBLE PRECISION NOT NULL DEFAULT 0,
+    judge        TEXT NOT NULL DEFAULT '',
+    against_limit DOUBLE PRECISION,
+    for_limit    DOUBLE PRECISION,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    finished_at  TIMESTAMPTZ,
+    UNIQUE (session_id, message_id)
+);
+
+CREATE INDEX IF NOT EXISTS ix_fact_checks_user ON fact_checks (user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS ix_fact_checks_running ON fact_checks (state) WHERE state = 'running';
+
+CREATE TABLE IF NOT EXISTS fact_items (
+    id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    check_id      UUID NOT NULL REFERENCES fact_checks (id) ON DELETE CASCADE,
+    user_id       UUID NOT NULL REFERENCES users (user_id),
+    n             INTEGER NOT NULL,
+    main          BOOLEAN NOT NULL DEFAULT FALSE,
+    origin        TEXT NOT NULL DEFAULT 'auto' CHECK (origin IN ('auto', 'ask')),
+    statement     TEXT NOT NULL CHECK (length(statement) BETWEEN 1 AND 1000),
+    quote         TEXT NOT NULL DEFAULT '' CHECK (length(quote) <= 2000),
+    quote_start   INTEGER CHECK (quote_start IS NULL OR quote_start >= 0),
+    quote_end     INTEGER CHECK (quote_end IS NULL OR quote_end >= quote_start),
+    verdict       TEXT NOT NULL
+                  CHECK (verdict IN ('confirmed', 'wrong', 'unclear', 'values_differ', 'no_source')),
+    found         TEXT CHECK (found IS NULL OR length(found) <= 1000),
+    sources       JSONB NOT NULL DEFAULT '[]'::jsonb,
+    decision      TEXT NOT NULL DEFAULT 'open'
+                  CHECK (decision IN ('open', 'corrected', 'kept', 'unimportant')),
+    correction    TEXT CHECK (correction IS NULL OR length(correction) <= 1000),
+    decided_at    TIMESTAMPTZ,
+    memory_facts_corrected INTEGER NOT NULL DEFAULT 0,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (check_id, n)
+);
+
+CREATE INDEX IF NOT EXISTS ix_fact_items_user_open
+    ON fact_items (user_id, check_id) WHERE decision = 'open';
+
+CREATE TABLE IF NOT EXISTS fact_ask_count (
+    session_id UUID NOT NULL REFERENCES sessions (session_id) ON DELETE CASCADE,
+    day        DATE NOT NULL,
+    searches   INTEGER NOT NULL DEFAULT 0 CHECK (searches >= 0),
+    PRIMARY KEY (session_id, day)
+);
+
+CREATE TABLE IF NOT EXISTS fact_check_spend (
+    user_id   UUID NOT NULL REFERENCES users (user_id),
+    day       DATE NOT NULL,
+    usd       NUMERIC(10, 6) NOT NULL DEFAULT 0 CHECK (usd >= 0),
+    searches  INTEGER NOT NULL DEFAULT 0 CHECK (searches >= 0),
+    PRIMARY KEY (user_id, day)
+);
+
 -- The dev-agent broker's ledger (ADR-0159 D5 / FRE-1683). Mirrors
 -- docker/postgres/migrations/0038_dev_broker.sql. The role seshat_dev_broker and its grants are at
 -- the end of this file, after every table they name.
@@ -1070,6 +1144,7 @@ REVOKE DELETE ON artifact_share_links FROM seshat_app;
 REVOKE DELETE ON outlines FROM seshat_app;
 REVOKE DELETE ON outline_entries FROM seshat_app;
 REVOKE UPDATE, DELETE ON outline_changes FROM seshat_app;
+REVOKE DELETE ON fact_settings, fact_checks, fact_items, fact_check_spend, fact_ask_count FROM seshat_app;
 
 -- Intentionally NO grant on schema sysgraph: seshat_app is not a superuser and
 -- has no USAGE there, so the app connection is denied — physical isolation now

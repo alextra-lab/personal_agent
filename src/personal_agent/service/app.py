@@ -35,6 +35,7 @@ from personal_agent.config.seshat_effort import (
     set_current_effort,
 )
 from personal_agent.config.settings import get_settings
+from personal_agent.fact_check.runner import schedule_after_answer as schedule_fact_check
 from personal_agent.geo.turn_place import TurnPlace, current_turn_place
 from personal_agent.memory.models import DEFAULT_CONVERSATION_VISIBILITY, ConversationVisibility
 from personal_agent.memory.protocol_adapter import MemoryServiceAdapter
@@ -776,6 +777,9 @@ async def _process_chat_stream_background(
             # text of a local model as it is written; the final push below sends the rest.
             answer_stream = AnswerStream(session_id)
             answer_token = bind_answer_stream(answer_stream)
+            # FRE-2011: only an answer that the model gave counts for the facts check, not a caught error
+            # or an ended turn (output cap, broken tool call).
+            answer_ok = False
             try:
                 from personal_agent.orchestrator import Orchestrator
                 from personal_agent.orchestrator.channels import Channel
@@ -834,6 +838,7 @@ async def _process_chat_stream_background(
                 )
                 response_content = result.get("reply", "No response generated")
                 turn_result = result
+                answer_ok = not result.get("error_category")
                 error_category = result.get("error_category")
                 end_error_category = error_category if isinstance(error_category, str) else None
                 # FRE-1697: the orchestrator returns normally when a call spends its whole output
@@ -973,6 +978,12 @@ async def _process_chat_stream_background(
             # FRE-1993: the writer of the short versions starts at the end of the turn. It waits
             # for the answer row, so its plan sees this turn. A fault never reaches the turn.
             schedule_version_writer(session_uuid, trace_id)
+
+            # FRE-2011: the facts check of the answer, in the background, after the answer. Off by default.
+            # It is tied to nothing in this request and never reaches the turn. The job decides again when
+            # it starts (the user's setting, the living outline, an eval conversation).
+            if answer_ok:
+                schedule_fact_check(session_uuid, user_id, trace_id, probe_turn=probe_turn)
 
             # FRE-1997: the very last statement of the try. A cancel (Stop, a gateway shutdown) leaves
             # no stamp on the record, so "no stamp" alone would read as "ended well" and start a
@@ -2244,6 +2255,18 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     dedup_cleanup_task = asyncio.create_task(_dedup_cleanup_loop())
 
+    # FRE-2011: no facts check survives a restart, so a check that was running becomes failed. Off by default:
+    # with the switch off no statement names the tables (migration 0064).
+    if settings.fact_check_enabled:
+        from personal_agent.fact_check.runner import (  # noqa: PLC0415
+            recover_after_restart as recover_fact_checks,
+        )
+
+        try:
+            log.info("fact_check_recovered_at_start", failed=await recover_fact_checks())
+        except Exception:
+            log.exception("fact_check_recovery_failed")
+
     # FRE-1997: no turn survives a restart, so the messages that waited for one become drafts.
     # Off by default: with the switch off no statement names the table (migration 0061).
     if settings.queued_messages_enabled:
@@ -2315,6 +2338,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     dedup_cleanup_task.cancel()
     upload_expiry_task.cancel()
     session_retention_task.cancel()
+
+    # FRE-2011: the facts check worker ends first; its job sets its check to failed (reason restart).
+    from personal_agent.fact_check.runner import stop_worker as stop_fact_checks  # noqa: PLC0415
+
+    await stop_fact_checks()
 
     # ADR-0143 D1: end the chat request tasks before the substrate they use goes away.
     await get_request_task_registry().shutdown()
@@ -2585,6 +2613,9 @@ app.include_router(queued_messages_router)
 from personal_agent.service.outline_router import router as outline_router  # noqa: E402
 
 app.include_router(outline_router)  # FRE-2004: the living outline
+from personal_agent.service.facts_router import router as facts_router  # noqa: E402
+
+app.include_router(facts_router)  # FRE-2011: the facts check
 
 # FRE-368 — client-side telemetry for ADR-0070 D8 measurement (card_click events).
 from personal_agent.service.telemetry_router import router as telemetry_router  # noqa: E402

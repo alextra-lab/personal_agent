@@ -131,13 +131,31 @@ async def _snapshot(session_id: UUID, user_id: UUID, message_id: str) -> None:
 class DbBudget:
     """The limits of the searches of one check, kept in the rows (see :mod:`store`)."""
 
-    def __init__(self, check_id: UUID, user_id: UUID) -> None:
-        """Bind the budget to a check row and its owner."""
+    def __init__(
+        self, check_id: UUID, user_id: UUID, session_id: UUID, trigger: store.Origin = "auto"
+    ) -> None:
+        """Bind the budget to a check row, its owner, its conversation and the kind of check."""
         self._check_id = check_id
         self._user_id = user_id
+        self._session_id = session_id
+        self._trigger = trigger
 
     async def reserve(self) -> str | None:
-        """Take one search. ``None`` when allowed, else ``search_limit`` or ``daily_limit``."""
+        """Take one search. ``None`` when allowed, else ``search_limit``, ``ask_limit`` or ``daily_limit``.
+
+        A check on demand has its own counter (one search each, at most
+        ``fact_check_ask_searches_per_day`` for the conversation and day). The 3 searches of an answer
+        are for the automatic check only.
+        """
+        if self._trigger == "ask":
+            return await store.reserve_ask_search(
+                self._check_id,
+                self._user_id,
+                self._session_id,
+                datetime.now(UTC).date(),
+                per_day=settings.fact_check_ask_searches_per_day,
+                daily_usd=settings.fact_check_daily_usd_per_user,
+            )
         return await store.reserve_search(
             self._check_id,
             self._user_id,
@@ -239,7 +257,7 @@ async def run_job(job: Job, model: Model | None = None, search: Any = None) -> N
                 await check_answer(
                     client,
                     search or _web_search(job.session_id, job.user_id),
-                    DbBudget(row.id, job.user_id),
+                    DbBudget(row.id, job.user_id, job.session_id, job.trigger),
                     statements,
                     answer.answer,
                     counts,

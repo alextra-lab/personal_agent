@@ -12,12 +12,13 @@
 --                   last run): (session_id, message_id). message_id is the trace id of
 --                   the assistant row of the session. `state` is running | done | failed. A failed
 --                   check says why in `reason` (restart, crash, daily_limit, search_limit,
---                   model_unavailable, no_search). `searches` counts the web searches of the answer, over the
---                   automatic check and the checks on demand, and `cost_usd` their cost.
+--                   model_unavailable, no_search). `searches` counts the web searches of the answer (automatic and
+--                   on demand) and `cost_usd` their cost.
 -- fact_items        One statement of an answer: the statement, the quote and its position in the stored
 --                   answer text (UTF-16 units, NULL when the quote is not found exactly once), the
 --                   verdict, the found value or sentence, the sources (title, url, site), and the
 --                   decision of the person (open | corrected | kept | unimportant) with the correction.
+-- fact_ask_count    The checks on demand for each conversation and day (at most 10 a day).
 -- fact_check_spend  The cost of the searches for each user and UTC day, for the daily limit.
 --
 -- Access: every statement reaches these rows through the user_id (own rows only). Statement text and
@@ -98,6 +99,14 @@ CREATE TABLE IF NOT EXISTS fact_items (
 CREATE INDEX IF NOT EXISTS ix_fact_items_user_open
     ON fact_items (user_id, check_id) WHERE decision = 'open';
 
+-- The checks on demand ("Check this"): one search each, counted for each conversation and UTC day.
+CREATE TABLE IF NOT EXISTS fact_ask_count (
+    session_id UUID NOT NULL REFERENCES sessions (session_id) ON DELETE CASCADE,
+    day        DATE NOT NULL,
+    searches   INTEGER NOT NULL DEFAULT 0 CHECK (searches >= 0),
+    PRIMARY KEY (session_id, day)
+);
+
 CREATE TABLE IF NOT EXISTS fact_check_spend (
     user_id   UUID NOT NULL REFERENCES users (user_id),
     day       DATE NOT NULL,
@@ -108,7 +117,7 @@ CREATE TABLE IF NOT EXISTS fact_check_spend (
 
 -- The explicit rights of the app role. The default privileges of 0015 give more, so the REVOKEs below
 -- take DELETE away: a check is kept (a deleted conversation removes its rows through the FK).
-GRANT SELECT, INSERT, UPDATE ON fact_settings, fact_checks, fact_items, fact_check_spend TO seshat_app;
-REVOKE DELETE ON fact_settings, fact_checks, fact_items, fact_check_spend FROM seshat_app;
+GRANT SELECT, INSERT, UPDATE ON fact_settings, fact_checks, fact_items, fact_check_spend, fact_ask_count TO seshat_app;
+REVOKE DELETE ON fact_settings, fact_checks, fact_items, fact_check_spend, fact_ask_count FROM seshat_app;
 
 COMMIT;

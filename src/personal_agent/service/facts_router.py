@@ -26,6 +26,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from personal_agent.config import settings
 from personal_agent.fact_check import corrections, runner, store
+from personal_agent.fact_check.plain import clean_plain
 from personal_agent.fact_check.quote import spans
 from personal_agent.fact_check.views import check_json, open_count
 from personal_agent.service.auth import RequestUser, get_request_user
@@ -87,6 +88,7 @@ async def _limits(user_id: UUID) -> dict[str, Any]:
     cap = settings.fact_check_daily_usd_per_user
     return {
         "searches_per_answer": settings.fact_check_searches_per_answer,
+        "ask_searches_per_day": settings.fact_check_ask_searches_per_day,
         "daily_usd": cap,
         "spent_usd": round(spent, 6),
         "paused": "daily_limit" if spent >= cap else None,
@@ -204,9 +206,10 @@ async def decide_item(
     """Store the decision of the caller on one item.
 
     ``corrected`` stores the correction and gives it to the memory: the facts of that turn that cover the
-    statement take the correction as their text. Only text that the person sent reaches the memory. The sentence
-    that the check found on a web page is never used as a default: it is untrusted page text. The stored message
-    is not rewritten. ``memory_facts_corrected`` says how many facts the correction reached.
+    statement take the correction as their text. The app pre-fills the ``found`` text of the item and sends it as
+    the correction when the person taps "Correct it". The server never uses ``found`` by itself: only text in the
+    body counts. The text is cleaned (no control characters, no Markdown, no links, at most 200 characters) before
+    it is stored. The stored message is not rewritten. ``memory_facts_corrected`` says how many facts the correction reached.
 
     Args:
         item_id: The item.
@@ -218,7 +221,7 @@ async def decide_item(
 
     Raises:
         HTTPException: 404 when the switch is off or the item is not the caller's. 422 ``correction_needed``
-            when ``corrected`` has no text of the person.
+            when ``corrected`` has no text left after the cleaning.
     """
     _require_enabled()
     pair = await store.get_item(request_user.user_id, _uuid(item_id))
@@ -228,7 +231,7 @@ async def decide_item(
     correction: str | None = None
     reached = 0
     if body.decision == "corrected":
-        correction = (body.correction or "").strip() or None
+        correction = clean_plain(body.correction) or None
         if correction is None:
             raise _refuse(422, "correction_needed", "Send the corrected value in `correction`.")
         reached = await _correct_memory(
@@ -280,7 +283,7 @@ async def check_selection(
 
     Raises:
         HTTPException: 404 when the switch is off, or the conversation or answer is not the caller's.
-            403 ``lookup_off``. 409 ``no_lookup_outline``, ``search_limit``, ``daily_limit`` or ``running``.
+            403 ``lookup_off``. 409 ``no_lookup_outline``, ``ask_limit``, ``daily_limit`` or ``running``.
             422 ``text_not_in_answer``.
     """
     _require_enabled()
@@ -299,13 +302,11 @@ async def check_selection(
     limits = await _limits(user_id)
     if limits["paused"]:
         raise _refuse(409, "daily_limit", "The daily limit of the facts check is spent.")
-    existing = [
-        c
-        for c, _ in await store.checks_with_items(user_id, session_id=body.session_id)
-        if c.message_id == body.message_id
-    ]
-    if existing and existing[0].searches >= settings.fact_check_searches_per_answer:
-        raise _refuse(409, "search_limit", "This answer used all its searches.")
+    if (
+        await store.ask_searches_today(body.session_id, datetime.now(UTC).date())
+        >= settings.fact_check_ask_searches_per_day
+    ):
+        raise _refuse(409, "ask_limit", "This conversation used its checks on demand for today.")
     row = await store.begin_check(
         body.session_id, body.message_id, user_id, rerun=True, **runner.judge_fields()
     )

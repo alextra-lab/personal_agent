@@ -20,6 +20,7 @@ from uuid import UUID
 from sqlalchemy import text
 
 from personal_agent.fact_check.pipeline import ItemResult
+from personal_agent.fact_check.plain import clean_plain
 from personal_agent.service.database import AsyncSessionLocal
 
 Lookup = Literal["on", "on_demand", "off"]
@@ -143,7 +144,7 @@ class ItemRow:
             "start": self.start,
             "end": self.end,
             "verdict": self.verdict,
-            "found": self.found,
+            "found": clean_plain(self.found) or None,
             "sources": self.sources,
             "decision": self.decision,
             "correction": self.correction,
@@ -512,6 +513,73 @@ async def reserve_search(
         if spent is None:
             await db.rollback()
             return "daily_limit"
+        await db.commit()
+    return None
+
+
+async def ask_searches_today(session_id: UUID, day: date) -> int:
+    """Return the checks on demand (one search each) that the conversation used on the day."""
+    async with AsyncSessionLocal() as db:
+        value = (
+            await db.execute(
+                text("SELECT searches FROM fact_ask_count WHERE session_id = :s AND day = :d"),
+                {"s": session_id, "d": day},
+            )
+        ).scalar_one_or_none()
+    return int(value or 0)
+
+
+async def reserve_ask_search(
+    check_id: UUID, user_id: UUID, session_id: UUID, day: date, *, per_day: int, daily_usd: float
+) -> str | None:
+    """Take one search of a check on demand. It has its own counter and ignores the 3 of the automatic check.
+
+    Args:
+        check_id: The check.
+        user_id: The owner.
+        session_id: The conversation. At most ``per_day`` checks on demand for it and the day.
+        day: The UTC day.
+        per_day: The most checks on demand for one conversation and day.
+        daily_usd: The most USD for one user and day. It stops a check on demand as it stops the automatic one.
+
+    Returns:
+        ``None`` when the search is allowed and counted, ``ask_limit`` when the conversation used its checks
+        of the day, ``daily_limit`` when the user has spent the day.
+    """
+    async with AsyncSessionLocal() as db:
+        took = (
+            await db.execute(
+                text(
+                    "INSERT INTO fact_ask_count (session_id, day, searches) VALUES (:s, :d, 1) "
+                    "ON CONFLICT (session_id, day) DO UPDATE SET searches = fact_ask_count.searches + 1 "
+                    "WHERE fact_ask_count.searches < :max RETURNING searches"
+                ),
+                {"s": session_id, "d": day, "max": per_day},
+            )
+        ).first()
+        if took is None:
+            await db.rollback()
+            return "ask_limit"
+        spent = (
+            await db.execute(
+                text(
+                    "INSERT INTO fact_check_spend (user_id, day, searches) VALUES (:u, :d, 1) "
+                    "ON CONFLICT (user_id, day) DO UPDATE SET searches = fact_check_spend.searches + 1 "
+                    "WHERE fact_check_spend.usd < :cap RETURNING usd"
+                ),
+                {"u": user_id, "d": day, "cap": daily_usd},
+            )
+        ).first()
+        if spent is None:
+            await db.rollback()
+            return "daily_limit"
+        await db.execute(
+            text(
+                "UPDATE fact_checks SET searches = searches + 1, updated_at = NOW() "
+                "WHERE id = :c AND user_id = :u"
+            ),
+            {"c": check_id, "u": user_id},
+        )
         await db.commit()
     return None
 

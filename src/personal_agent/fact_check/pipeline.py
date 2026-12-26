@@ -25,6 +25,7 @@ from typing import Protocol
 
 from personal_agent.fact_check import passages as passage_tools
 from personal_agent.fact_check.passages import Passage
+from personal_agent.fact_check.plain import MAX_PLAIN_CHARS, clean_plain
 from personal_agent.fact_check.quote import locate
 from personal_agent.fact_check.rule import Limits, Reading, Verdict, needs_loop, supports, verdict
 
@@ -37,7 +38,7 @@ MAX_QUESTION_CHARS = 2_000
 MAX_STATEMENT_CHARS = 400
 MAX_QUOTE_CHARS = 1_000
 MAX_QUERY_CHARS = 120
-MAX_FOUND_CHARS = 500
+MAX_FOUND_CHARS = MAX_PLAIN_CHARS
 
 _ASSISTANT = re.compile(
     r"\b(assistant|language model|modèle de langage|knowledge (cutoff|base|update)|"
@@ -312,7 +313,8 @@ async def _deciding_sentence(
             continue
         quote = str(data.get("quote") or "").strip()
         if _norm(quote) and _norm(quote) in _norm(passage.text):
-            return quote[:MAX_FOUND_CHARS]
+            plain = clean_plain(quote, MAX_FOUND_CHARS)
+            return plain or None
     return None
 
 

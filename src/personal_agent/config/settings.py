@@ -199,8 +199,17 @@ class AppConfig(BaseSettings):
         ge=1,
         le=10,
         description=(
-            "At most this many web searches for one answer, counted over the automatic check and "
-            "every check on demand (FRE-2011)."
+            "At most this many web searches for the automatic check of one answer (FRE-2011)."
+        ),
+    )
+    fact_check_ask_searches_per_day: int = Field(
+        default=10,
+        ge=1,
+        le=100,
+        description=(
+            "At most this many checks on demand (one search each) for one conversation and UTC day. "
+            "The automatic check does not count. The daily USD limit of the user still stops both "
+            "(FRE-2011)."
         ),
     )
     fact_check_daily_usd_per_user: float = Field(

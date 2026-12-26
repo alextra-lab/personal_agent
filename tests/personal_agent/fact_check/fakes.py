@@ -52,7 +52,11 @@ class FakeModel:
         quote = self.chat_quote
         if quote is None:
             body = user.split("<passage>\n", 1)[1].split("\n</passage>", 1)[0]
-            quote = body.split("\n", 1)[1].split(".")[0] + "."
+            quote = (
+                "Invented text of page"
+                + body.split("Invented text of page", 1)[1].split(".")[0]
+                + "."
+            )
         return json.dumps({"quote": quote, "verdict": self.chat_verdict})
 
     async def decide(self, passage: str, statement: str, today: str) -> Reading:

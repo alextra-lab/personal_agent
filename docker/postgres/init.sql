@@ -709,6 +709,13 @@ CREATE TABLE IF NOT EXISTS fact_items (
 CREATE INDEX IF NOT EXISTS ix_fact_items_user_open
     ON fact_items (user_id, check_id) WHERE decision = 'open';
 
+CREATE TABLE IF NOT EXISTS fact_ask_count (
+    session_id UUID NOT NULL REFERENCES sessions (session_id) ON DELETE CASCADE,
+    day        DATE NOT NULL,
+    searches   INTEGER NOT NULL DEFAULT 0 CHECK (searches >= 0),
+    PRIMARY KEY (session_id, day)
+);
+
 CREATE TABLE IF NOT EXISTS fact_check_spend (
     user_id   UUID NOT NULL REFERENCES users (user_id),
     day       DATE NOT NULL,
@@ -1137,7 +1144,7 @@ REVOKE DELETE ON artifact_share_links FROM seshat_app;
 REVOKE DELETE ON outlines FROM seshat_app;
 REVOKE DELETE ON outline_entries FROM seshat_app;
 REVOKE UPDATE, DELETE ON outline_changes FROM seshat_app;
-REVOKE DELETE ON fact_settings, fact_checks, fact_items, fact_check_spend FROM seshat_app;
+REVOKE DELETE ON fact_settings, fact_checks, fact_items, fact_check_spend, fact_ask_count FROM seshat_app;
 
 -- Intentionally NO grant on schema sysgraph: seshat_app is not a superuser and
 -- has no USAGE there, so the app connection is denied — physical isolation now

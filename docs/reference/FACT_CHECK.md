@@ -34,8 +34,9 @@ only.
 | Name | Default | Meaning |
 |------|---------|---------|
 | `AGENT_FACT_CHECK_ENABLED` | `false` | The one switch (restart). Off: no job, no route but `GET /api/facts`, which says `enabled: false`. |
-| `AGENT_FACT_CHECK_SEARCHES_PER_ANSWER` | `3` | Searches for one answer, automatic and on demand together. |
-| `AGENT_FACT_CHECK_DAILY_USD_PER_USER` | `1.0` | Search cost for one user and one UTC day. Then the check pauses (`failed`, reason `daily_limit`). |
+| `AGENT_FACT_CHECK_SEARCHES_PER_ANSWER` | `3` | Searches for the automatic check of one answer. |
+| `AGENT_FACT_CHECK_ASK_SEARCHES_PER_DAY` | `10` | Checks on demand (one search each) for one conversation and UTC day. The automatic check does not count. |
+| `AGENT_FACT_CHECK_DAILY_USD_PER_USER` | `1.0` | Search cost for one user and one UTC day, automatic and on demand together. Then the check pauses (`failed`, reason `daily_limit`). |
 | `AGENT_FACT_CHECK_MODEL_KEY` | `qwen4-35b-a3b` | Chat deployment (split, query, deciding sentence). Must be local. |
 | `AGENT_FACT_CHECK_JUDGE_MODEL_KEY` | `qwen4-35b-a3b` | Judge deployment. Must be local. The key is stored with each check. |
 | `AGENT_FACT_CHECK_AGAINST` | `0.5` | Probability at which a passage counts as against. |
@@ -64,7 +65,7 @@ Migration `0064_fact_checks.sql` (mirrored in `init.sql`): `fact_settings`, `fac
 
 ## Correction and the memory
 
-`corrected` needs a correction text that the person sent (the route answers 422 `correction_needed` without it). The sentence found on a web page never goes into the memory, because it is untrusted page text. The route stores the correction on the item. The stored message is not rewritten. The memory gets the
+`corrected` needs a correction text in the body (the route answers 422 `correction_needed` when it is empty). The app pre-fills the `found` text and sends it when the person taps "Correct it"; the server never uses `found` by itself. Both `found` and the correction are cleaned (no control characters, no Markdown, no links, at most 200 characters). The route stores the correction on the item. The stored message is not rewritten. The memory gets the
 correction in two places: at once, the `:Fact` nodes of that turn whose text covers the statement take the correction
 as their text (the old text stays in `content_before_correction`); and the consolidator, which writes the facts
 of a turn later, replaces a matching extracted fact before it writes it.
@@ -87,4 +88,4 @@ of the statement words are in it, and the text of the conversation.
 * One model call can still overlap a new turn: the check waits for an idle model before each call, but a turn
   can start during the call.
 * Only the streaming chat path queues a check. The synchronous `/chat` path does not.
-* After a full automatic check (3 searches) "Check this" is refused: the budget for the answer is spent.
+* "Check this" has its own counter (one search each, at most 10 for a conversation and day). Only the daily USD limit of the user also stops it.

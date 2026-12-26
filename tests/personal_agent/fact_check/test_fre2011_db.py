@@ -37,7 +37,7 @@ from tests.personal_agent.fact_check.fixtures_data import FIXTURES
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 _MIGRATIONS = Path(__file__).resolve().parents[3] / "docker" / "postgres" / "migrations"
-_TABLES = "fact_items, fact_checks, fact_settings, fact_check_spend"
+_TABLES = "fact_items, fact_checks, fact_settings, fact_check_spend, fact_ask_count"
 
 #: A wrong statement from the fixtures: all three first passages contradict it, so it gives "wrong".
 WRONG = next(f for f in FIXTURES if f["id"] == "w02.1")
@@ -608,7 +608,10 @@ async def test_corrected_stores_the_correction_gives_it_to_the_memory_and_leaves
     async with _client() as client:
         got = await client.post(
             f"/api/facts/items/{item}/decision",
-            json={"decision": "corrected", "correction": "The corrected value is 12."},
+            json={
+                "decision": "corrected",
+                "correction": "The corrected value is **12**. https://x.example/a\x07",
+            },
         )
     body = got.json()["item"]
     assert body["decision"] == "corrected" and body["correction"] == "The corrected value is 12."
@@ -758,16 +761,32 @@ async def test_check_this_makes_a_running_row_queues_one_job_and_refuses_what_it
         # a wrong message id, the trace of no answer
         none = await client.post("/api/facts/check", json={**body, "message_id": "nope"})
         assert none.status_code == 404
-        # all three searches used
-        await _rows(maker, "SELECT 1")
+        # the 3 searches of the automatic check do not block it: it has its own counter
         async with maker() as db:
             await db.execute(
                 text("UPDATE fact_checks SET searches = 3 WHERE session_id = :s"), {"s": sid}
             )
             await db.commit()
+        again = await client.post("/api/facts/check", json=body)
+        assert again.status_code == 202
+        await store.finish_check(UUID(again.json()["check"]["id"]), "done", "", 1.0)
+        # the checks on demand of the conversation for today are used: 409 ask_limit
+        async with maker() as db:
+            await db.execute(
+                text(
+                    "INSERT INTO fact_ask_count (session_id, day, searches) VALUES (:s, :d, :n) "
+                    "ON CONFLICT (session_id, day) DO UPDATE SET searches = EXCLUDED.searches"
+                ),
+                {
+                    "s": sid,
+                    "d": datetime.now(UTC).date(),
+                    "n": settings.fact_check_ask_searches_per_day,
+                },
+            )
+            await db.commit()
         full = await client.post("/api/facts/check", json=body)
-        assert full.status_code == 409 and full.json()["detail"]["code"] == "search_limit"
-    assert len(queue.jobs) == 1
+        assert full.status_code == 409 and full.json()["detail"]["code"] == "ask_limit"
+    assert len(queue.jobs) == 2
 
 
 async def test_check_this_is_refused_for_off_outline_and_the_daily_limit(
@@ -852,3 +871,79 @@ async def test_page_text_with_an_injection_is_stored_only_as_a_source_not_acted_
     ((_, (item,)),) = await store.checks_with_items(uid)
     assert all(s["url"].startswith("https://") for s in item.sources)
     assert evil not in json.dumps(item.sources)
+
+
+async def test_a_check_on_demand_after_a_full_automatic_check_runs_with_its_own_counter(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    uid = await _user(maker)
+    await _set_lookup(uid, "on")
+    selected = str(WRONG["statement"])
+    sid = await _session(maker, uid, f"Intro text here. {selected} More text.")
+    await runner.run_job(runner.Job(sid, uid, TRACE, "auto"), _model(WRONG), _search(WRONG))
+    async with maker() as db:
+        await db.execute(
+            text("UPDATE fact_checks SET searches = 3 WHERE session_id = :s"), {"s": sid}
+        )
+        await db.commit()
+    row = await store.begin_check(sid, TRACE, uid, rerun=True, **runner.judge_fields())
+    assert row is not None
+    search = _search(WRONG)
+    job = runner.Job(sid, uid, TRACE, "ask", selection=selected, row_id=row.id)
+    await runner.run_job(job, _model(WRONG), search)
+    assert len(search.queries) == 1
+    ((check, items),) = await store.checks_with_items(uid)
+    assert (check.state, check.reason) == ("done", "")
+    assert [i.origin for i in items] == ["auto", "ask"]
+    assert await store.ask_searches_today(sid, datetime.now(UTC).date()) == 1
+
+
+async def test_the_checks_on_demand_stop_at_ten_for_each_conversation_and_day_and_at_the_daily_money(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    uid = await _user(maker)
+    sid, other = await _session(maker, uid, "x"), await _session(maker, uid, "y")
+    check = await store.begin_check(
+        sid, TRACE, uid, rerun=False, judge="j", against=0.5, support=0.9
+    )
+    assert check is not None
+    day = datetime.now(UTC).date()
+
+    async def take(session: UUID, usd: float = 1.0) -> str | None:
+        return await store.reserve_ask_search(
+            check.id, uid, session, day, per_day=10, daily_usd=usd
+        )
+
+    assert [await take(sid) for _ in range(11)] == [None] * 10 + ["ask_limit"]
+    assert await take(other) is None, "another conversation has its own ten"
+    await store.charge_search(check.id, uid, day, 2.0)
+    assert await take(other) == "daily_limit", "only the money of the user stops it besides"
+    assert await store.ask_searches_today(sid, day) == 10
+    assert await store.ask_searches_today(other, day) == 1
+
+
+async def test_the_tap_on_correct_it_sends_found_as_the_correction(
+    maker: async_sessionmaker[AsyncSession],
+    as_user: list[RequestUser],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    uid = await _user(maker)
+    sid, item = await _checked(maker, uid)
+    as_user[:] = [_who(uid)]
+    calls: list[dict[str, Any]] = []
+
+    class Memory:
+        async def correct_turn_facts(self, **kwargs: Any) -> int:
+            calls.append(kwargs)
+            return 1
+
+    monkeypatch.setattr(app_module, "memory_service", Memory())
+    async with _client() as client:
+        listing = (await client.get("/api/facts", params={"session_id": str(sid)})).json()
+        found = listing["checks"][0]["items"][0]["found"]
+        assert found and len(found) <= 200 and "http" not in found
+        got = await client.post(
+            f"/api/facts/items/{item}/decision", json={"decision": "corrected", "correction": found}
+        )
+    assert got.status_code == 200 and got.json()["item"]["correction"] == found
+    assert calls[-1]["correction"] == found

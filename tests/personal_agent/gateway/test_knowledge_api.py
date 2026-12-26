@@ -330,9 +330,10 @@ async def test_kg_adapter_store_fact_calls_create_entity() -> None:
     result = await adapter.store_fact(fact, ctx)
     assert result == "Madrid"
     # ADR-0074 §I5: store_fact threads ctx.trace_id / ctx.session_id as origination.
+    # FRE-674: a fact with no user in the context is marked for nobody, not public.
     mock_service.create_entity.assert_awaited_once_with(
         fact,
-        visibility="public",
+        visibility="private:none",
         originating_trace_id=ctx.trace_id,
         originating_session_id=ctx.session_id,
     )

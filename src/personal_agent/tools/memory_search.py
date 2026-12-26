@@ -377,6 +377,7 @@ async def search_memory_executor(
                 chain = await memory_service.query_stance_history(
                     name,
                     authenticated=getattr(ctx, "authenticated", False),
+                    user_id=getattr(ctx, "user_id", None),
                     trace_id=trace_id,
                 )
                 if chain:

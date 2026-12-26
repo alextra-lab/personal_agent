@@ -1147,6 +1147,30 @@ async def emit_session_effort(*, session_id: str, seshat_effort: str) -> None:
     )
 
 
+async def emit_session_visibility(*, session_id: str, visibility: str) -> None:
+    """Persist + enqueue a ``session_visibility`` STATE_DELTA event (FRE-674).
+
+    Tells the client the value that the server STORED for the conversation (``private`` or
+    ``group``). The ``/chat/stream`` answer of a new conversation holds the value that the turn
+    will write; this event is the answer of the stored row. It is sent when the turn creates the
+    row, and when the stored value differs from the value that the turn was launched with (a
+    second device that sent the first message at the same time, or a row with no valid value,
+    which reads as ``private``). Best effort, like :func:`emit_session_effort`.
+
+    Args:
+        session_id: Target session identifier.
+        visibility: The stored value.
+    """
+    await _push_event(
+        StateUpdateEvent(
+            key="session_visibility",
+            value={"visibility": visibility},
+            session_id=session_id,
+        ),
+        session_id,
+    )
+
+
 async def emit_dev_job(*, session_id: str, payload: dict[str, object]) -> bool:
     """Persist + enqueue a ``dev_job`` STATE_DELTA event (ADR-0159 D10.6).
 

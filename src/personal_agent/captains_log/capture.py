@@ -96,6 +96,10 @@ class TaskCapture(BaseModel):
     # eval runs stays traceable (joins with FRE-521/522). Legacy on-disk capture
     # files predate this key — Pydantic defaults it to False on read.
     eval_mode: bool = False
+    # FRE-674: the value of the conversation, read from its session row when the turn ended.
+    # The consolidator and every background job read it here, never from the turn context.
+    # A legacy capture file has no key: it reads as private.
+    session_visibility: Literal["private", "group"] = "private"
     # FRE-1886: a probe turn writes no capture, so no file carries this mark in normal operation.
     # The consolidator skips a capture that does, as a second guard behind the writer's gate.
     probe_turn: bool = False

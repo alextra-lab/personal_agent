@@ -3,11 +3,14 @@
 Connects directly to Neo4j via MemoryService for fast, offline inspection.
 
 Usage:
-    uv run agent memory search "greek islands"
-    uv run agent memory search "greek islands" --type Location --json
-    uv run agent memory entities --type Location --limit 20
-    uv run agent memory sessions --last 7
+    uv run agent memory search "greek islands" --user <user-uuid>
+    uv run agent memory search "greek islands" --user <user-uuid> --type Location --json
+    uv run agent memory entities --user <user-uuid> --type Location --limit 20
+    uv run agent memory sessions --user <user-uuid> --last 7
     uv run agent memory stats
+
+``--user`` is required on the three commands that return memory content (FRE-674): the
+commands show what that user may read, never the memory of every user.
 """
 
 from __future__ import annotations
@@ -16,6 +19,7 @@ import asyncio
 import json
 from datetime import datetime
 from typing import Any
+from uuid import UUID
 
 import typer
 from rich.console import Console
@@ -27,6 +31,12 @@ log = get_logger(__name__)
 console = Console()
 
 memory_app = typer.Typer(help="Query the personal memory graph directly (no service required)")
+
+
+_USER_HELP = (
+    "The user id (UUID) whose view of the memory to show. Required (FRE-674): the command "
+    "shows what that user may read, never the memory of every user."
+)
 
 
 def _run(coro: Any) -> Any:
@@ -67,6 +77,7 @@ def memory_search(
     days: int = typer.Option(90, "--days", "-d", help="Look back this many days (0 = all history)"),  # noqa: B008
     limit: int = typer.Option(20, "--limit", "-n", help="Max results"),  # noqa: B008
     json_output: bool = typer.Option(False, "--json", help="Output as JSON"),  # noqa: B008
+    user: UUID = typer.Option(..., "--user", help=_USER_HELP),  # noqa: B008
 ) -> None:
     """Search the memory graph by text, returning entities and matching turns."""
     from personal_agent.memory.models import MemoryQuery
@@ -83,7 +94,7 @@ def memory_search(
                 limit=min(limit, 100),
                 recency_days=days if days > 0 else None,
             )
-            result = await svc.query_memory(q, query_text=query)
+            result = await svc.query_memory(q, query_text=query, user_id=user, authenticated=True)
 
             if json_output:
                 data: dict[str, Any] = {
@@ -101,7 +112,7 @@ def memory_search(
                         for t in result.conversations
                     ],
                 }
-                console.print(json.dumps(data))
+                typer.echo(json.dumps(data))
             else:
                 if not result.conversations:
                     console.print("[yellow]No turns matched your query.[/yellow]")
@@ -138,6 +149,7 @@ def memory_entities(
     ),
     limit: int = typer.Option(30, "--limit", "-n", help="Max entities to show"),  # noqa: B008
     json_output: bool = typer.Option(False, "--json", help="Output as JSON"),  # noqa: B008
+    user: UUID = typer.Option(..., "--user", help=_USER_HELP),  # noqa: B008
     sort_by: str = typer.Option(  # noqa: B008
         "mentions",
         "--sort",
@@ -153,6 +165,8 @@ def memory_entities(
                 entity_types=list(entity_type) if entity_type else None,
                 recency_days=days if days > 0 else 3650,
                 limit=limit,
+                user_id=user,
+                authenticated=True,
             )
             entities = list(broad.get("entities", []))
 
@@ -160,7 +174,7 @@ def memory_entities(
                 entities = sorted(entities, key=lambda e: (e.get("name") or "").lower())
 
             if json_output:
-                console.print(json.dumps({"entities": entities}))
+                typer.echo(json.dumps({"entities": entities}))
             else:
                 if not entities:
                     console.print("[yellow]No entities found.[/yellow]")
@@ -188,6 +202,7 @@ def memory_entities(
 def memory_sessions(
     last: int = typer.Option(10, "--last", "-n", help="Show last N sessions"),
     json_output: bool = typer.Option(False, "--json", help="Output as JSON"),
+    user: UUID = typer.Option(..., "--user", help=_USER_HELP),  # noqa: B008
 ) -> None:
     """List recent conversation sessions with their dominant topics."""
 
@@ -197,11 +212,13 @@ def memory_sessions(
             broad = await svc.query_memory_broad(
                 recency_days=3650,
                 limit=100,
+                user_id=user,
+                authenticated=True,
             )
             sessions = list(broad.get("sessions", []))[:last]
 
             if json_output:
-                console.print(json.dumps({"sessions": sessions}))
+                typer.echo(json.dumps({"sessions": sessions}))
             else:
                 if not sessions:
                     console.print("[yellow]No sessions found.[/yellow]")
@@ -288,7 +305,7 @@ def memory_stats(
             }
 
             if json_output:
-                console.print(json.dumps(stats))
+                typer.echo(json.dumps(stats))
             else:
                 console.print("\n[bold]Memory Graph Statistics[/bold]")
                 console.print(f"  Neo4j:    [cyan]{settings.neo4j_uri}[/cyan]")

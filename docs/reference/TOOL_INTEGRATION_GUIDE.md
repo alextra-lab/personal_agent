@@ -284,9 +284,9 @@ before FRE-1884) gets no place property: there is no backfill. The startup creat
 full-text index `turn_message_fulltext` (built at every start; `standard-folding`, so accents do not matter). The index
 brings the 40 best turns, `memory/passages.py` cuts them into passages of about 1,100 characters, ranks the passages with
 BM25 and fills about 11,000 characters. Each passage has `date`, `said_by` (`user` or `assistant`), `session_id`, `turn_id`
-and `text` (and `web_text_possible` when the turn called a web tool). The current conversation is left out. A caller reads only
-turns whose `Turn.user_id` is the caller's id: a turn with no `user_id` is read by nobody until
-`scripts/backfill_turn_user_id.py` fills it from the session. The tool
+and `text` (and `web_text_possible` when the turn called a web tool). The current conversation is left out. A caller reads a turn marked `group` or `public`, and a turn with the caller's own id in
+`Turn.user_id`. A turn with no mark is read by nobody. `scripts/backfill_turn_user_id.py` fills the old turns from the session
+(FRE-674). The tool
 declares `result_retention="turn"`: the result holds personal text, and a later turn searches again. Trust: a passage of
 the assistant makes the call `AGENT_DERIVED`, a passage of the user `USER_STATED` (`grounding/source_registry.py`). A
 failed search gives `passages: []` and a note that says so. Measure: `scripts/eval/fre2001_message_search/`.
@@ -299,8 +299,8 @@ label `user` is not supported by the words of the user). The node holds `fact_id
 `asserted_by` (derived in Python), `observed_at` (the turn time), `turn_id`, `session_id`, `user_id`, `visibility`,
 `extractor_model`, and an `ABOUT` edge to each `:Entity` that it names (never to the Person node of a user). The index
 `fact_content_fulltext` (on `Fact.content`, `standard-folding`) and the unique `fact_id` are built at every start. The
-search has the guards of the passages: the caller must be the owner (`Fact.user_id`), a fact with no owner is read by
-nobody, a probe turn reads nothing, the current conversation is left out. Facts and passages each have their own
+search has the guards of the passages: the caller reads a fact marked `group` or a fact of their own (`Fact.user_id`; FRE-674), a fact with
+no owner and no mark is read by nobody, a probe turn reads nothing, the current conversation is left out. Facts and passages each have their own
 space: up to 11,000 characters of facts and up to 11,000 characters of passages, about 22,000 together, facts first
 (`memory/facts.py::fill_result`). Nothing is shared. The tool bound is `max_result_tokens=25,000`: the real renderer
 measures 8,300 tokens for a full result in English, 11,200 in French and 12,800 with one accented letter in five, so the

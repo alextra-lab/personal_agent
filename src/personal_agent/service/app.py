@@ -36,6 +36,7 @@ from personal_agent.config.seshat_effort import (
 )
 from personal_agent.config.settings import get_settings
 from personal_agent.geo.turn_place import TurnPlace, current_turn_place
+from personal_agent.memory.models import DEFAULT_CONVERSATION_VISIBILITY, ConversationVisibility
 from personal_agent.memory.protocol_adapter import MemoryServiceAdapter
 from personal_agent.memory.service import MemoryService
 from personal_agent.observability.first_token import (
@@ -457,6 +458,7 @@ async def _process_chat_stream_background(
     *,
     probe_turn: bool,
     queued_message_ids: tuple[str, ...] = (),
+    session_visibility: str = "private",
 ) -> None:
     """Run the full orchestrator pipeline and push the result to the WS queue.
 
@@ -478,6 +480,9 @@ async def _process_chat_stream_background(
             selection context so the factory resolves ``primary`` against the
             store, and persisted on new-session creation. ``None`` leaves
             resolution to the role's binding default.
+        session_visibility: The value of the conversation, ``private`` or ``group`` (FRE-674),
+            as ``/chat/stream`` resolved it. A new session row is written with it. For an existing
+            row the stored value wins, so the turn runs with the value of the row.
         user_email: CF Access email of the connected user (FRE-213).
         user_display_name: Display name from the users table, if set (FRE-213).
         client_msg_id: Client-provided idempotency key (FRE-392); used to release
@@ -587,6 +592,7 @@ async def _process_chat_stream_background(
             async with AsyncSessionLocal() as db:
                 repo = SessionRepository(db)
                 session = await repo.get(session_uuid, user_id=user_id)
+                session_created_now = session is None
                 if not session:
                     # Create with client-provided UUID so history is addressable
                     # across turns without the client needing to track a separate DB ID.
@@ -613,6 +619,8 @@ async def _process_chat_stream_background(
                         execution_profile="local",
                         # ADR-0157 D2: the level resolved at launch, written explicitly.
                         seshat_effort=seshat_effort or effort_spec(None).level,
+                        # FRE-674: the value of the conversation, fixed from now on.
+                        visibility=session_visibility,
                     )
                     db.add(session)
                     await db.commit()
@@ -648,6 +656,29 @@ async def _process_chat_stream_background(
                             deployment_key=primary_selection_key,
                         )
 
+                # FRE-674: tell the client the value that is STORED. Sent when this turn created
+                # the row, and when the row differs from the value this turn was launched with.
+                # A stored value that is not valid reads as private (fail closed).
+                stored_visibility = getattr(session, "visibility", None)
+                effective_visibility = (
+                    stored_visibility if stored_visibility == "group" else "private"
+                )
+                if session_created_now or effective_visibility != session_visibility:
+                    try:
+                        from personal_agent.transport.agui.transport import (
+                            emit_session_visibility,
+                        )
+
+                        await emit_session_visibility(
+                            session_id=session_id, visibility=effective_visibility
+                        )
+                    except Exception:
+                        log.warning(
+                            "chat_stream.session_visibility_event_failed",
+                            trace_id=trace_id,
+                            exc_info=True,
+                        )
+                session_visibility = effective_visibility  # the queue carries the stored value
                 stored_rows = list(session.messages or [])
                 prior_messages, messages_dropped_by_window = _apply_history_window(
                     stored_rows, settings.conversation_max_history_messages
@@ -797,6 +828,9 @@ async def _process_chat_stream_background(
                     turn_place=turn_place,
                     probe_turn=probe_turn,
                     retrieved_pieces=retrieved_pieces,
+                    # FRE-674: the row wins over the value of this request (the first message
+                    # of a conversation fixes it; a second device cannot change it).
+                    session_visibility=getattr(session, "visibility", None) or "private",
                 )
                 response_content = result.get("reply", "No response generated")
                 turn_result = result
@@ -1016,6 +1050,7 @@ async def _process_chat_stream_background(
                 user_display_name=user_display_name,
                 probe_turn=probe_turn,
                 client_timezone=client_timezone,
+                visibility="group" if session_visibility == "group" else "private",
             ),
             trace_id=trace_id,
             request_record_started_at=request_record.started_at,
@@ -1144,6 +1179,12 @@ async def _start_queued_turn(launch: TurnLaunch) -> str | None:
             launch.session_id, None, launch.user_id, trace_id=trace_id
         )
         effort, _ = await _resolve_session_effort(launch.session_id, None, launch.user_id)
+        # FRE-674: a queued message takes the value of its conversation, never a new one.
+        # The launch carries the choice of the turn before it: when that turn failed before the
+        # row existed, a conversation that the user chose as group stays group.
+        conversation_visibility = await _resolve_session_visibility(
+            launch.session_id, launch.visibility, launch.user_id
+        )
         session_uuid = UUID(launch.session_id)
         batch = await claim_waiting(session_uuid, launch.user_id, trace_id)
         if not batch:
@@ -1168,6 +1209,7 @@ async def _start_queued_turn(launch: TurnLaunch) -> str | None:
                     client_position=batch_position,
                     probe_turn=launch.probe_turn,
                     queued_message_ids=tuple(m.id for m in batch),
+                    session_visibility=conversation_visibility,
                 ),
                 trace_id=trace_id,
                 session_id=launch.session_id,
@@ -3489,6 +3531,7 @@ async def _chat_impl(
             turn_place=turn_place,
             probe_turn=request_user.is_probe,
             retrieved_pieces=retrieved_pieces,
+            session_visibility=getattr(session, "visibility", None) or "private",
         )
 
         response_content = result.get("reply", "No response generated")
@@ -3732,12 +3775,60 @@ async def _resolve_session_effort(
     return effort_spec(None).level, "default"
 
 
+async def _resolve_session_visibility(
+    session_id: str, supplied: ConversationVisibility | None, user_id: UUID
+) -> ConversationVisibility:
+    """Resolve the value of the conversation at turn launch (FRE-674).
+
+    - **Existing session** → the stored value wins. A ``supplied`` value that differs from it
+      is refused with 409 ``conversation_visibility_fixed``; the same value is accepted.
+    - **New session** → ``supplied``, else ``private``. The background task writes the value
+      when it creates the session row. When two devices send the first message together,
+      the row of the first one wins, and the background task of the second one reads the
+      row, not its own request.
+
+    Args:
+        session_id: Client-generated session UUID string.
+        supplied: The value the request carried, or ``None``.
+        user_id: Authenticated owner — scopes the read.
+
+    Returns:
+        ``private`` or ``group``.
+
+    Raises:
+        HTTPException: 409 when a stored value differs from the supplied one.
+    """
+    from sqlalchemy import select  # noqa: PLC0415
+
+    from personal_agent.service.models import SessionModel  # noqa: PLC0415
+
+    async with AsyncSessionLocal() as db:
+        stored = (
+            await db.execute(
+                select(SessionModel.visibility).where(
+                    SessionModel.session_id == UUID(session_id),
+                    SessionModel.user_id == user_id,
+                )
+            )
+        ).scalar_one_or_none()
+    if stored is not None:
+        value: ConversationVisibility = "group" if stored == "group" else "private"
+        if supplied is not None and supplied != value:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="conversation_visibility_fixed",
+            )
+        return value
+    return supplied or DEFAULT_CONVERSATION_VISIBILITY
+
+
 @app.post("/chat/stream")
 async def chat_stream_endpoint(
     message: str = Form(...),
     session_id: str = Form(...),
     primary_selection: str | None = Form(default=None),
     seshat_effort: EffortLevel | None = Form(default=None),  # noqa: B008
+    visibility: ConversationVisibility | None = Form(default=None),  # noqa: B008
     client_msg_id: str | None = Form(default=None),
     attachments: str | None = Form(default=None),
     client_timezone: str | None = Form(default=None),
@@ -3765,6 +3856,10 @@ async def chat_stream_endpoint(
         seshat_effort: Optional Seshat effort level that the selector shows (ADR-0157 D2).
             Existing session → ignored (the stored level wins); new session → stored, or
             ``default_level`` when omitted. Any other value is refused with 422.
+        visibility: Optional value of a NEW conversation, ``private`` (the default) or ``group``
+            (FRE-674). The first message fixes it. A value on a later message that differs
+            from the stored one is refused with 409 (``conversation_visibility_fixed``); the
+            same value is accepted. Any other value is refused with 422.
         client_msg_id: Optional client-generated idempotency key (UUID v4).
             When provided, duplicate submissions within the TTL window are
             detected and silently ignored (FRE-392).
@@ -3838,6 +3933,10 @@ async def chat_stream_endpoint(
     effort_level, effort_provenance = await _resolve_session_effort(
         session_id, seshat_effort, request_user.user_id
     )
+    # FRE-674: the value of the conversation. Refused (409) when it differs from the stored one.
+    conversation_visibility = await _resolve_session_visibility(
+        session_id, visibility, request_user.user_id
+    )
 
     # FRE-1997: with the queue on, the server is the gate against two turns on one session. The check
     # and the mark have no await between them and the spawn below. The client queues the message.
@@ -3863,6 +3962,7 @@ async def chat_stream_endpoint(
             client_timezone=client_timezone,
             client_position=client_position,
             probe_turn=request_user.is_probe,
+            session_visibility=conversation_visibility,
         ),
         trace_id=trace_id,
         session_id=session_id,
@@ -3885,6 +3985,7 @@ async def chat_stream_endpoint(
         "selection_provenance": selection_provenance,
         "seshat_effort": effort_level,
         "effort_provenance": effort_provenance,
+        "visibility": conversation_visibility,
     }
 
 

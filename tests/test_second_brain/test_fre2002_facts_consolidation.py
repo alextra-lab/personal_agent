@@ -128,7 +128,8 @@ async def test_the_facts_of_a_turn_are_stored_with_the_canonical_names(
     assert kwargs["turn_id"] == capture.trace_id
     assert kwargs["session_id"] == capture.session_id
     assert kwargs["user_id"] == capture.user_id
-    assert kwargs["visibility"] == "group"
+    # FRE-674: the capture is private by default, so the turn is marked for its user.
+    assert kwargs["visibility"] == f"private:{capture.user_id}"
     assert kwargs["extractor_model"] == "entity_extraction"
     assert result["facts_created"] == 1
 

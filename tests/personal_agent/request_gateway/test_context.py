@@ -599,6 +599,7 @@ class TestStanceEnrichment:
             list(ctx_module.CURATED_BEHAVIOURAL_STANCE_TARGETS),
             trace_id="t-none",
             authenticated=True,
+            user_id=None,
         )
 
     @pytest.mark.asyncio
@@ -769,6 +770,7 @@ class TestBehaviouralStanceInjection:
             list(ctx_module.CURATED_BEHAVIOURAL_STANCE_TARGETS),
             trace_id="t-behavioural",
             authenticated=True,
+            user_id=None,
         )
 
     @pytest.mark.asyncio

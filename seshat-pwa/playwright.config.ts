@@ -12,6 +12,10 @@ import { defineConfig, devices } from '@playwright/test';
  * Run with browser UI:        npm run test:e2e -- --headed
  * Run in CI:                  npx playwright install --with-deps chromium && npm run test:e2e
  */
+// E2E_PORT lets a second run use its own port while another worker's server holds 3100. With it
+// set, a server that already listens is never reused: it could serve another build.
+const PORT = process.env.E2E_PORT ?? '3100';
+
 export default defineConfig({
   testDir: './e2e',
   timeout: 30_000,
@@ -22,7 +26,7 @@ export default defineConfig({
   reporter: process.env.CI ? 'github' : 'list',
 
   use: {
-    baseURL: 'http://localhost:3100',
+    baseURL: `http://localhost:${PORT}`,
     headless: true,
     // No GATEWAY_TOKEN → no ticket fetch → WS URL has no query param,
     // which makes routeWebSocket matching simpler.
@@ -42,10 +46,10 @@ export default defineConfig({
       'npm run build',
       'cp -r public .next/standalone/public',
       'cp -r .next/static .next/standalone/.next/static',
-      'PORT=3100 node .next/standalone/server.js',
+      `PORT=${PORT} node .next/standalone/server.js`,
     ].join(' && '),
-    url: 'http://localhost:3100',
-    reuseExistingServer: !process.env.CI,
+    url: `http://localhost:${PORT}`,
+    reuseExistingServer: !process.env.CI && !process.env.E2E_PORT,
     timeout: 120_000,
     env: {
       NEXT_PUBLIC_SESHAT_URL: 'http://localhost:9000',

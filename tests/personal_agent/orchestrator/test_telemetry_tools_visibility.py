@@ -43,7 +43,9 @@ from personal_agent.telemetry.trace import TraceContext
 from personal_agent.tools import get_default_registry
 from tests._helpers.worker_run import run_worker, shared_layer, worker_layer
 
-_TOOLS = ("search_logs", "measure_model_latency", "probe_services", "price_check")
+_TOOLS = ("search_logs", "measure_model_latency", "probe_services", "price_check", "outline")
+# FRE-2015: the outline belongs to the person's conversation. A worker never holds it.
+_WORKER_TOOLS = tuple(name for name in _TOOLS if name != "outline")
 
 
 def _registered() -> dict[str, bool]:
@@ -101,6 +103,7 @@ def test_the_providers_are_the_skills_that_the_adr_names() -> None:
     assert providers_of("measure_model_latency") == ("model-latency",)
     assert providers_of("probe_services") == ("service-health",)  # FRE-1803
     assert providers_of("price_check") == ("spend-and-tokens",)  # FRE-1988
+    assert providers_of("outline") == ("outline",)  # FRE-2015
     assert providers_of("search_logs") == (
         "log-search",
         "service-health",
@@ -192,7 +195,8 @@ async def test_a_general_worker_request_holds_both_tools() -> None:
     with shared_layer(worker_layer()):
         run = await run_worker(spec, [])
     sent: list[dict[str, Any]] = run.calls[0]["tools"] or []
-    assert set(_TOOLS) <= {t["function"]["name"] for t in sent}
+    assert set(_WORKER_TOOLS) <= {t["function"]["name"] for t in sent}
+    assert "outline" not in {t["function"]["name"] for t in sent}
 
 
 @pytest.mark.asyncio

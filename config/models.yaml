@@ -797,33 +797,21 @@ models:
 
 
   # ── Second judge of the facts check (FRE-2011, trial) ───────────
-  # Nemotron 3.5 Decision 8B on the local model server. It answers only POST /v1/systemone (the
-  # facts check sends the decision question of FRE-2009 to it, in its own pass after Qwen4). No
-  # role binds it and no chat call reaches it, so the mode below is a placeholder that the catalog
-  # loader needs (kind llm). It sleeps after 60 s idle and needs about 1.3 s for its first call.
-  # The check uses it only when AGENT_FACT_CHECK_SECOND_JUDGE_MODEL_KEY names this key.
+  # Nemotron 3.5 Decision 8B on the local model server. It answers only POST /v1/systemone, so its
+  # kind is `decision`: no chat role binds it and no picker offers it (both compare the kind). The
+  # facts check names it by key in AGENT_FACT_CHECK_SECOND_JUDGE_MODEL_KEY and sends it the decision
+  # question of FRE-2009 in its own pass after the first judge. It sleeps after 60 s idle and needs
+  # about 1.3 s for its first call.
   nemotron-3.5-decision-8b:
+    kind: decision
     provider: slm_local
-    dialect: llamacpp_qwen
     id: "nvidia/nemotron-3.5-decision-8b"
     status: preview
     summary: "Nemotron 3.5 Decision 8B, second judge of the facts check (FRE-2011 trial), systemone only"
     context_length: 32768
-    min_concurrency: 1
     max_concurrency: 1
     default_timeout: 30
-    max_tokens: 16384            # the bound of every local entry (the catalog guard); systemone does not read it
-    default_mode: default
-    modes:
-      default:
-        enable_thinking: false
-        temperature: 0.0
-      worker:
-        enable_thinking: false
-        temperature: 0.0
     supports_function_calling: false
-    supports_vision: false
-    supports_pdf_document: false
     endpoint: "https://slm.example.com/v1"
 
   # ── Embedding Model (Seshat Memory — ADR-0035) ─────────────────

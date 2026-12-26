@@ -313,8 +313,6 @@ class TestOpenSelectionWalksEverySelectableEntry:
         (qwen3.6, the two MTPLX deployments and Gemma), lowering it to twelve.
         FRE-1909 added the nemochonk study entry (bound to no role), raising it to thirteen.
         FRE-1970 removed qwen3.8-flash-next, lowering it to twelve.
-        FRE-2011 added nemotron-3.5-decision-8b (the second judge of the facts check, bound to no
-        role), raising it to thirteen.
         """
         catalog = _load_yaml(_REPO_ROOT / "config" / "models.yaml")
         bindings = load_matrix(_REPO_ROOT).get("bindings")
@@ -323,7 +321,6 @@ class TestOpenSelectionWalksEverySelectableEntry:
         assert reachable == {
             "qwen4-35b-a3b",
             "nemochonk",
-            "nemotron-3.5-decision-8b",
             "qwen3.8-27b-ovh",
             "claude_sonnet",
             "claude_haiku",

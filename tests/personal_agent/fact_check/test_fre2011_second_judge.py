@@ -471,3 +471,21 @@ def test_a_key_that_is_not_usable_writes_one_log_line_and_leaves_the_first_judge
     (line,) = logs
     assert line["event"] == "fact_check_second_judge_unusable"
     assert line["session_id"] == str(session_id) and line["reason"] == "not_local"
+
+
+# -- the decision model is no chat model ----------------------------------------------------------------------------
+
+
+def test_the_decision_deployment_is_no_candidate_of_the_chat_picker_or_of_any_chat_role() -> None:
+    from personal_agent.config import load_model_config  # noqa: PLC0415
+    from personal_agent.config.model_loader import role_candidates  # noqa: PLC0415
+    from personal_agent.llm_client.models import ModelKind  # noqa: PLC0415
+
+    config = load_model_config()
+    key = "nemotron-3.5-decision-8b"
+    assert config.models[key].kind is ModelKind.DECISION
+    availability = {provider: True for provider in config.providers}
+    served = {"slm_local": {m.id for m in config.models.values()}}  # the server lists it
+    for role in config.roles:
+        assert key not in role_candidates(role, config, availability, served_model_ids=served)
+    assert not [r for r, binding in config.roles.items() if binding.deployment == key]

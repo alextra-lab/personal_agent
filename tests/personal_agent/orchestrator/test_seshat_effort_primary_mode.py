@@ -69,9 +69,8 @@ def _expected(level: str, key: str) -> str:
     return _declared_mode(level, key) or "default"
 
 
-def test_there_are_thirteen_pickable_deployments() -> None:
-    # FRE-2011 added nemotron-3.5-decision-8b (the second judge of the facts check), 12 to 13.
-    assert len(_PICKABLE) == 13
+def test_there_are_twelve_pickable_deployments() -> None:
+    assert len(_PICKABLE) == 12
     assert _FAST <= set(_PICKABLE)
 
 

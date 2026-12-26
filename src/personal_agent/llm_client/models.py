@@ -489,6 +489,9 @@ class ModelKind(str, Enum):
     LLM = "llm"
     EMBEDDING = "embedding"
     RERANKER = "reranker"
+    #: A decision judge: it answers only ``POST /v1/systemone`` (FRE-2011). It is no chat model, so no chat
+    #: role binds it and no picker offers it. The facts check names it by key.
+    DECISION = "decision"
 
 
 #: Which deployment kinds each role may legally bind to (ADR-0121 §6, AC-2).

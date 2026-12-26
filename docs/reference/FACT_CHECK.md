@@ -42,7 +42,8 @@ only.
 ## Trial of a second judge
 
 The owner runs a trial with two judges: Qwen4 and Nemotron 3.5 Decision 8B (`nemotron-3.5-decision-8b` in
-`config/models.yaml`, model name `nvidia/nemotron-3.5-decision-8b`). Both answer `POST /v1/systemone`. The second
+`config/models.yaml`, model name `nvidia/nemotron-3.5-decision-8b`, `kind: decision`: it answers only
+`/v1/systemone`, so no chat role binds it and no picker offers it). Both answer `POST /v1/systemone`. The second
 one starts when `AGENT_FACT_CHECK_SECOND_JUDGE_MODEL_KEY` names it. With the default (empty) the check is the one
 above.
 

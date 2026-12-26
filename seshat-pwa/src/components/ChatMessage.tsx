@@ -9,6 +9,7 @@ import { buildMarks } from '@/lib/fact-marks';
 import { checkForMessage } from '@/lib/facts';
 import { FactsLine } from './FactsLine';
 import { MarkdownContent } from './MarkdownContent';
+import { MessagePictures, turnShowedPictures } from './MessagePictures';
 import { TurnNotes } from './TurnNotes';
 import { TurnRating } from './TurnRating';
 import { TurnSummaryPanel } from './TurnSummaryPanel';
@@ -173,6 +174,8 @@ export function ChatMessage({ message, sessionId, liveTools }: ChatMessageProps)
         </div>
       )}
       {check && <FactsLine traceId={message.traceId} />}
+
+      <MessagePictures sessionId={sessionId} traceId={message.traceId} expected={turnShowedPictures(message.phaseSummary?.tools)} />
 
       {/* Tool call badges — message.toolCalls is not populated by the live
           stream today (useAgentStream routes tool state through activeTools /

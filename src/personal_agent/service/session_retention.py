@@ -42,6 +42,14 @@ async def prune_expired_sessions(db_factory: DbFactory, retention_days: int | No
         count = await repo.prune_expired(days)
     if count:
         log.info("session_retention_pruned", count=count, retention_days=days)
+    if get_settings().pictures_enabled:
+        # FRE-2006: the prune above is soft, so the pictures of a purged conversation need their own
+        # delete, and a picture goes after its own end date.
+        from personal_agent.pictures.store import purge_expired  # noqa: PLC0415
+
+        pictures = await purge_expired()
+        if pictures:
+            log.info("pictures_retention_pruned", count=pictures)
     return count
 
 

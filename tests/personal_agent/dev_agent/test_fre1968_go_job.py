@@ -286,5 +286,6 @@ class TestGoIsLive:
         """
         from tests.personal_agent.orchestrator.test_fre1944_base_prompt_size import LIMIT_CHARS
 
-        # 62,414 before stage 4, the 168 of the outline skill (FRE-2015), and the 40 of the web_search rule (FRE-2005).
-        assert LIMIT_CHARS <= 62_414 + 168 + 40
+        # 62,414 before stage 4, the 168 of the outline skill (FRE-2015), the 40 of the web_search rule (FRE-2005), and the
+        # 152 of the skill show-pictures (FRE-2006).
+        assert LIMIT_CHARS <= 62_414 + 168 + 40 + 152

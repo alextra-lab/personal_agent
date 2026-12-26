@@ -287,6 +287,8 @@ NEXT_TURN_SETTINGS: frozenset[str] = frozenset(
         "turn_observed_stream_maxlen",
         "upload_max_size_bytes",
         "version",
+        "pictures_deadline_seconds",
+        "pictures_retention_days",
         "weather_timeout_seconds",
         "web_search_monthly_budget_usd",
         "within_session_compression_enabled",
@@ -450,6 +452,7 @@ READ_ONLY_SETTINGS: Mapping[str, str] = {
     "cors_allowed_origins": _IMPORT,
     "database_echo": _IMPORT,
     "gateway_mount_local": _IMPORT,
+    "pictures_enabled": _IMPORT,  # FRE-2006: the read_skill name list is built at import
     "log_dir": _IMPORT,
     "agent_id": _EARLY_START,
     "otel_exporter_endpoint": _EARLY_START,

@@ -2615,6 +2615,10 @@ from personal_agent.service.session_outline_router import (  # noqa: E402
 )
 
 app.include_router(session_outline_router)  # FRE-2015: the outline of a conversation
+
+from personal_agent.service.pictures_router import router as pictures_router  # noqa: E402
+
+app.include_router(pictures_router)  # FRE-2006: pictures in the chat
 from personal_agent.service.facts_router import router as facts_router  # noqa: E402
 
 app.include_router(facts_router)  # FRE-2011: the facts check

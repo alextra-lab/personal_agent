@@ -152,7 +152,9 @@ class TestConversationContextRule:
         assert carries_conversation_context(widened) is False
 
     def test_the_outbound_set_names_every_tool_that_sends_a_query_or_url_out(self) -> None:
-        assert OUTBOUND_TOOLS == frozenset({"web_search", "fetch_url", "get_library_docs"})
+        assert OUTBOUND_TOOLS == frozenset(
+            {"web_search", "fetch_url", "get_library_docs", "show_pictures"}
+        )
 
 
 class TestToolsReachTheWorkers:

@@ -228,6 +228,17 @@ sub_agent_tools:
       that skill, because a skill is visible to a worker only when the worker holds every tool
       that the skill provides.
 
+  show_pictures:
+    granted: false
+    reason: >-
+      FRE-2006, 2026-12-26. It sends the subjects to Brave Image Search, downloads the pictures of
+      any site that the results name, and stores them as rows of the conversation's user. The tool
+      is outbound like web_search and fetch_url, and its rows belong to the user whose turn made
+      them. A worker task is written by the planner, and the app shows the pictures under the
+      answer of the primary only. The primary holds the tool, after it loads the `show-pictures`
+      skill. A worker never sees that skill, because a skill is visible to a worker only when the
+      worker holds every tool that the skill provides.
+
   calendar_list:
     granted: false
     reason: >-
@@ -354,6 +365,16 @@ tools:
   # set. Whether a call runs or asks is decided in permissions.yaml: calendar_update and
   # calendar_delete have explicit ask rules. Reads stay open in ALERT and DEGRADED; writes are
   # NORMAL only.
+  # FRE-2006: pictures in the chat. One Brave Image Search request for each subject (paid, $5 per 1,000),
+  # then bounded downloads through the guarded client; rows of one user in Postgres only. Skill-provided:
+  # the primary sees the tool after it loads the `show-pictures` skill. Not in probe_tools: it bills.
+  show_pictures:
+    allowed_in_modes: ["NORMAL", "ALERT", "DEGRADED"]
+    risk_level: "low"
+    timeout_seconds: 15
+    loop_max_per_signature: 2
+    loop_max_consecutive: 3
+
   # FRE-2015: the outline of a conversation. One JSON value of the session row, Postgres only.
   # Skill-provided: the primary sees the tool after it loads the `outline` skill.
   outline:

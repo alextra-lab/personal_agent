@@ -43,7 +43,12 @@ from uuid import UUID, uuid4
 import httpx
 from scripts.eval.fre2004_outline import score as scorer
 
-from personal_agent.turn_message_context import bind_turn_message, reset_turn_message
+from personal_agent.turn_message_context import (
+    bind_session_visibility,
+    bind_turn_message,
+    reset_session_visibility,
+    reset_turn_message,
+)
 
 _HERE = Path(__file__).parent
 _STORY = _HERE / "life_story.json"
@@ -592,6 +597,8 @@ async def play_conversation(
     history: list[dict[str, Any]] = []
     raw: list[dict[str, Any]] = []
     restore = bind_turn_message(None)
+    # The driver is a private conversation of an invented person: the tools refuse any other value.
+    restore_visibility = bind_session_visibility("private")
     try:
         for turn in turns:
             # The tool checks the quote of a correction against the message of this turn.
@@ -655,6 +662,7 @@ async def play_conversation(
             record.questions = sum(text.count("?") for text in texts)
     finally:
         reset_turn_message(restore)
+        reset_session_visibility(restore_visibility)
     return raw
 
 

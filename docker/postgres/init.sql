@@ -587,7 +587,7 @@ CREATE TABLE IF NOT EXISTS outlines (
     id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id     UUID NOT NULL REFERENCES users (user_id),
     title       TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 200),
-    visibility  TEXT NOT NULL DEFAULT 'private' CHECK (visibility IN ('private', 'group')),
+    visibility  TEXT NOT NULL DEFAULT 'private' CHECK (visibility = 'private'),
     next_num    INTEGER NOT NULL DEFAULT 1,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()

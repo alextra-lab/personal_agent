@@ -1,8 +1,8 @@
 """Postgres store of the living outline (FRE-2004, migration 0063).
 
-Every statement reaches an outline through its user: the owner for a change, the owner or the group
-(``visibility = 'group'``) for a read. There is no row-level security on these tables, as on the other
-session tables. A change locks the outline row (``FOR UPDATE``), so two calls on one outline run one
+Every statement reaches an outline through its user: only the owner reads or changes an outline. An outline
+is always private (the column ``visibility`` holds ``private`` only, by a CHECK). There is no row-level
+security on these tables, as on the other session tables. A change locks the outline row (``FOR UPDATE``), so two calls on one outline run one
 after the other, the version check is exact and the entry numbers have no gap race.
 
 The rules are in :mod:`personal_agent.outline.engine`. This module loads the entries, runs the rules,
@@ -41,7 +41,7 @@ from personal_agent.telemetry import get_logger
 
 log = get_logger(__name__)
 
-Access = Literal["owner", "group"]
+Access = Literal["owner"]
 
 _ENTRY_COLUMNS = (
     "id, outline_id, n, kind, section, position, title, text, when_text, when_from, when_to, "
@@ -81,11 +81,11 @@ class OutlineRow:
         id: The row id.
         user_id: The owner.
         title: The title.
-        visibility: ``private`` or ``group``.
+        visibility: Always ``private``: an outline is read and changed by its owner only.
         next_num: The number of the next new entry.
         created_at: When it was made.
         updated_at: When it changed last.
-        access: ``owner`` for the owner, ``group`` for another user who reads a group outline.
+        access: Always ``owner``.
     """
 
     id: UUID
@@ -270,7 +270,7 @@ def _outline(row: Row[Any], uid: UUID) -> OutlineRow:
         next_num=int(data["next_num"]),
         created_at=data["created_at"],
         updated_at=data["updated_at"],
-        access="owner" if data["user_id"] == uid else "group",
+        access="owner",
     )
 
 
@@ -332,7 +332,7 @@ _OUTLINE_COLUMNS = "id, user_id, title, visibility, next_num, created_at, update
 
 
 async def list_outlines(user_id: UUID) -> list[OutlineSummary]:
-    """List the outlines that the user may read: their own and the group outlines of others.
+    """List the outlines of the user. An outline is private: nobody else reads it.
 
     Args:
         user_id: The caller.
@@ -351,7 +351,7 @@ async def list_outlines(user_id: UUID) -> list[OutlineSummary]:
                     "count(*) FILTER (WHERE e.kind = 'contradiction' AND e.state = 'active') "
                     "AS contradictions "
                     "FROM outlines o LEFT JOIN outline_entries e ON e.outline_id = o.id "
-                    "WHERE o.user_id = :uid OR o.visibility = 'group' "
+                    "WHERE o.user_id = :uid "
                     "GROUP BY o.id ORDER BY (o.user_id = :uid) DESC, lower(o.title)"
                 ),
                 {"uid": user_id},
@@ -379,7 +379,7 @@ async def get_outline(user_id: UUID, outline_id: UUID, *, write: bool = False) -
     Returns:
         The outline, or ``None`` when there is none or the caller has no access. The two cases look alike.
     """
-    clause = "user_id = :uid" if write else "(user_id = :uid OR visibility = 'group')"
+    clause = "user_id = :uid"
     async with AsyncSessionLocal() as db:
         row = (
             await db.execute(
@@ -390,6 +390,16 @@ async def get_outline(user_id: UUID, outline_id: UUID, *, write: bool = False) -
     return _outline(row, user_id) if row is not None else None
 
 
+def _only_private(visibility: object) -> None:
+    """Refuse any visibility but ``private`` (or none): an outline is always private (FRE-2004).
+
+    Raises:
+        OutlineError: ``invalid`` for another value.
+    """
+    if visibility not in (None, "private"):
+        raise OutlineError("invalid", "An outline is always private.")
+
+
 async def create_outline(
     user_id: UUID, title: str, visibility: Visibility = "private"
 ) -> OutlineRow:
@@ -398,7 +408,7 @@ async def create_outline(
     Args:
         user_id: The owner.
         title: The title. It is unique for the owner, case aside.
-        visibility: ``private`` (the default) or ``group``.
+        visibility: Always ``private`` (the column holds nothing else).
 
     Returns:
         The new outline.
@@ -407,6 +417,7 @@ async def create_outline(
         OutlineError: ``invalid`` for a bad title, ``exists`` when the owner has this title,
             ``too_many_outlines`` at the limit.
     """
+    _only_private(visibility)
     try:
         clean = clean_text(title, "title", MAX_OUTLINE_TITLE_CHARS, required=True)
     except OpInvalid as exc:
@@ -461,8 +472,10 @@ async def update_outline(
         The outline after the change.
 
     Raises:
-        OutlineError: ``not_found`` when the caller does not own it, ``invalid`` or ``exists`` for a bad title.
+        OutlineError: ``not_found`` when the caller does not own it, ``invalid`` or ``exists`` for a bad title
+            or for a visibility other than ``private``.
     """
+    _only_private(visibility)
     clean: str | None = None
     if title is not None:
         try:
@@ -553,10 +566,7 @@ async def load_entries(user_id: UUID, outline_id: UUID) -> list[Entry] | None:
     async with AsyncSessionLocal() as db:
         allowed = (
             await db.execute(
-                text(
-                    "SELECT 1 FROM outlines WHERE id = :oid "
-                    "AND (user_id = :uid OR visibility = 'group')"
-                ),
+                text("SELECT 1 FROM outlines WHERE id = :oid AND user_id = :uid"),
                 {"oid": outline_id, "uid": user_id},
             )
         ).first()
@@ -610,7 +620,7 @@ async def search_entries(
                 text(
                     f"SELECT {_ENTRY_COLUMNS_E} "  # noqa: S608
                     "FROM outline_entries e JOIN outlines o ON o.id = e.outline_id "
-                    "WHERE e.outline_id = :oid AND (o.user_id = :uid OR o.visibility = 'group') "
+                    "WHERE e.outline_id = :oid AND o.user_id = :uid "
                     f"{state} AND {where} ORDER BY e.n LIMIT :lim"
                 ),
                 params,
@@ -618,10 +628,7 @@ async def search_entries(
         ).all()
         allowed = (
             await db.execute(
-                text(
-                    "SELECT 1 FROM outlines WHERE id = :oid "
-                    "AND (user_id = :uid OR visibility = 'group')"
-                ),
+                text("SELECT 1 FROM outlines WHERE id = :oid AND user_id = :uid"),
                 {"oid": outline_id, "uid": user_id},
             )
         ).first()
@@ -845,10 +852,7 @@ async def history(user_id: UUID, outline_id: UUID, n: int) -> list[ChangeRecord]
     async with AsyncSessionLocal() as db:
         allowed = (
             await db.execute(
-                text(
-                    "SELECT 1 FROM outlines WHERE id = :oid "
-                    "AND (user_id = :uid OR visibility = 'group')"
-                ),
+                text("SELECT 1 FROM outlines WHERE id = :oid AND user_id = :uid"),
                 {"oid": outline_id, "uid": user_id},
             )
         ).first()
@@ -881,10 +885,7 @@ async def all_changes(user_id: UUID, outline_id: UUID) -> list[ChangeRecord] | N
     async with AsyncSessionLocal() as db:
         allowed = (
             await db.execute(
-                text(
-                    "SELECT 1 FROM outlines WHERE id = :oid "
-                    "AND (user_id = :uid OR visibility = 'group')"
-                ),
+                text("SELECT 1 FROM outlines WHERE id = :oid AND user_id = :uid"),
                 {"oid": outline_id, "uid": user_id},
             )
         ).first()

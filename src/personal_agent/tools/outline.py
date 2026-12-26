@@ -28,16 +28,16 @@ from personal_agent.outline.model import MAX_OPS_PER_CALL, OpInvalid, parse_ops
 from personal_agent.telemetry import TraceContext, get_logger
 from personal_agent.tools.contract import ToolError, error_codes
 from personal_agent.tools.types import ToolDefinition, ToolParameter
-from personal_agent.turn_message_context import current_turn_message
+from personal_agent.turn_message_context import current_session_visibility, current_turn_message
 
 log = get_logger(__name__)
 
 OutlineCode = Literal[
+    "outline_is_private",
     "missing_user_id",
     "invalid_arguments",
     "no_outline",
     "no_such_outline",
-    "several_outlines",
     "outline_limit",
     "outline_unavailable",
 ]
@@ -52,6 +52,26 @@ MAX_SEARCH_RESULTS = 200
 
 class OutlineToolError(ToolError[OutlineCode]):
     """An ``outline_read`` or ``outline_change`` failure (ADR-0156 D6.1)."""
+
+
+def _require_private_conversation() -> None:
+    """Refuse the call unless the session row says the conversation is private (FRE-2004).
+
+    The assistant's words about an outline become group memory in a group conversation (the
+    consolidator reads them), so the tools do not run there. A value that no turn set (a background
+    task) is refused too: only a row that says ``private`` opens the tools. The page of the app is not
+    affected: it has no conversation.
+
+    Raises:
+        OutlineToolError: ``outline_is_private`` for a group conversation or an unknown value.
+    """
+    if current_session_visibility() != "private":
+        raise OutlineToolError(
+            "outline_is_private",
+            "The outline is private. Open a private conversation for it.",
+            retryable=False,
+            next_action="Tell the person: the outline is private. Open a private conversation for it.",
+        )
 
 
 def _user(ctx: TraceContext) -> UUID:
@@ -82,22 +102,47 @@ def _unavailable(exc: Exception, ctx: TraceContext) -> OutlineToolError:
     )
 
 
+async def _outline_list(user_id: UUID, note: str) -> dict[str, Any]:
+    """Return the outlines of the person as a normal result, with a note (FRE-2004).
+
+    The titles are the words of the person. They go in a result, which the model reads and the
+    capture masks, and not in an error text, which a log line carries.
+    """
+    return {
+        "outlines": [
+            {
+                "title": s.outline.title,
+                "entries": s.entries,
+                "open_questions": s.open_questions,
+                "open_contradictions": s.open_contradictions,
+            }
+            for s in await store.list_outlines(user_id)
+        ],
+        "note": note,
+    }
+
+
 async def _pick(
     ctx: TraceContext, ref: str | None, *, create: bool
-) -> tuple[store.OutlineRow, bool]:
-    """Find the outline that a call names, or make it when asked. Raises the right tool error."""
+) -> tuple[store.OutlineRow, bool] | dict[str, Any]:
+    """Find the outline that a call names, or make it when asked.
+
+    Returns:
+        ``(outline, created)``, or a normal result (a dict) that lists the outlines when the call
+        names none or a wrong one. The caller returns that dict as its own result.
+
+    Raises:
+        OutlineToolError: No user, no outline at all, or the outline could not be made.
+    """
     user_id = _user(ctx)
     found, own = await store.find_own(user_id, ref)
     if found is not None:
         return found, False
-    titles = [o.title for o in own]
     if ref is None:
         if own:
-            raise OutlineToolError(
-                "several_outlines",
-                "The person has several outlines: " + "; ".join(titles) + ".",
-                retryable=True,
-                next_action="Call again with outline set to one of these titles.",
+            return await _outline_list(
+                user_id,
+                "Several outlines. Nothing was done. Call again with outline=<title>.",
             )
         raise OutlineToolError(
             "no_outline",
@@ -118,11 +163,10 @@ async def _pick(
             raise OutlineToolError(
                 code, exc.message, retryable=False, next_action="Use an existing outline."
             ) from exc
-    raise OutlineToolError(
-        "no_such_outline",
-        "No outline has this title. The person's outlines: " + ("; ".join(titles) or "none") + ".",
-        retryable=True,
-        next_action="Call again with one of these titles, or with create=true to start a new one.",
+    return await _outline_list(
+        user_id,
+        "No outline has this title. Nothing was done. Call again with one of these titles, "
+        "or with create=true to start a new one.",
     )
 
 
@@ -158,6 +202,7 @@ async def outline_read_executor(
     Raises:
         OutlineToolError: No user, several outlines and none named, a bad argument, or the store failed.
     """
+    _require_private_conversation()
     modes = [
         name
         for name, value in (("section", section), ("ids", ids), ("search", search), ("kind", kind))
@@ -188,21 +233,9 @@ async def outline_read_executor(
                     "note": "The person has no outline yet. Nothing to read. To start one, call "
                     "outline_change with outline=<short title> and create=true.",
                 }
-            if exc.code == "several_outlines":
-                own = [s for s in await store.list_outlines(user_id) if s.outline.access == "owner"]
-                return {
-                    "outlines": [
-                        {
-                            "title": s.outline.title,
-                            "entries": s.entries,
-                            "open_questions": s.open_questions,
-                            "open_contradictions": s.open_contradictions,
-                        }
-                        for s in own
-                    ],
-                    "note": "Several outlines. Call again with outline=<title>.",
-                }
             raise
+        if isinstance(found, dict):
+            return found
         row, _ = found
         entries = await store.load_entries(user_id, row.id)
         if entries is None:  # lost access between two statements
@@ -511,6 +544,7 @@ async def outline_change_executor(
     Raises:
         OutlineToolError: No user, a malformed list, no outline, or the store failed.
     """
+    _require_private_conversation()
     try:
         parsed = parse_ops(ops)
     except OpInvalid as exc:
@@ -522,7 +556,10 @@ async def outline_change_executor(
         ) from exc
     user_id = _user(ctx)
     try:
-        row, created = await _pick(ctx, outline, create=create)
+        picked = await _pick(ctx, outline, create=create)
+        if isinstance(picked, dict):
+            return picked
+        row, created = picked
         call = await store.apply_ops(
             user_id,
             row.id,

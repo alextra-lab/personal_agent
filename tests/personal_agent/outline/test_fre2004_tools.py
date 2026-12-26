@@ -345,13 +345,12 @@ async def test_another_person_sees_and_changes_nothing(memory: _Memory, ctx: Tra
     other = TraceContext(trace_id="c" * 32, user_id=uuid4())
     read = await tool.outline_read_executor(ctx=other)
     assert SECRET not in json.dumps(read) and read["outlines"] == []
-    with pytest.raises(ToolError) as refused:
-        await _change(
-            other,
-            [{"op": "retire", "n": 1, "v": 1, "basis": "said", "reason": "r"}],
-            outline="Life",
-        )
-    assert refused.value.code == "no_such_outline"
+    refused = await _change(
+        other,
+        [{"op": "retire", "n": 1, "v": 1, "basis": "said", "reason": "r"}],
+        outline="Life",
+    )
+    assert refused["outlines"] == [] and "Nothing was done" in refused["note"]
     mine = await tool.outline_read_executor(ctx=ctx, ids=[1])
     assert mine["entries"][0]["state"] if "state" in mine["entries"][0] else True
     assert mine["entries"][0]["v"] == 1
@@ -508,8 +507,9 @@ async def test_no_log_line_holds_the_text_of_an_entry(
         [{"op": "correct", "n": 9, "v": 1, "basis": "said", "text": SECRET, "reason": SECRET}],
     )
     assert refused["refused"] == 1
-    with pytest.raises(ToolError):
-        await _change(ctx, [_add("x")], outline=SECRET + " other")
+    # A wrong name is a normal result now, not an error that carries the titles (FRE-2004).
+    listed = await _change(ctx, [_add("x")], outline=SECRET + " other")
+    assert "Nothing was done" in listed["note"]
     assert recorder.lines, "the read logs a line"
     assert SECRET.split()[1] not in repr(recorder.lines)
     assert "plum" not in repr(recorder.lines)

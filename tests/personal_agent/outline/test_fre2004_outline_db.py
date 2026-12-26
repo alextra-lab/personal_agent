@@ -370,33 +370,27 @@ async def test_another_user_reads_and_changes_nothing_of_a_private_outline(
     assert (await store.get_outline(owner, outline.id)).title == "Private life"  # type: ignore[union-attr]
 
 
-async def test_a_group_outline_is_read_by_others_and_changed_by_the_owner_only(
+async def test_an_outline_is_always_private_the_store_and_the_table_refuse_group(
     maker: async_sessionmaker[AsyncSession],
 ) -> None:
     owner, other = await _user(maker), await _user(maker)
-    outline = await store.create_outline(owner, "Shared story", "group")
-    await _call(owner, outline, [_add("A shared fact", text="Plum bread.")])
-    seen = await store.get_outline(other, outline.id)
-    assert seen is not None and seen.access == "group"
-    assert [e.title for e in await store.load_entries(other, outline.id) or []] == ["A shared fact"]
-    assert [s.outline.title for s in await store.list_outlines(other)] == ["Shared story"]
-    hits = await store.search_entries(other, outline.id, ["plum"], include_retired=False, limit=5)
-    assert hits and hits[0].n == 1
-    assert await store.get_outline(other, outline.id, write=True) is None
-    assert (
-        await store.apply_ops(
-            other,
-            outline.id,
-            parse_ops([{**_add("Not allowed"), "basis": "said", "reason": "r"}]),
-            author="owner",
-            session_id=None,
-            trace_id=None,
-        )
-        is None
-    )
-    with pytest.raises(store.OutlineError):
-        await store.undo(other, outline.id, (await store.history(owner, outline.id, 1) or [])[0].id)
-    # The tool reaches only the outlines that the person owns, also a group one of another person.
+    with pytest.raises(store.OutlineError) as made:
+        await store.create_outline(owner, "Shared story", "group")  # type: ignore[arg-type]
+    assert made.value.code == "invalid"
+    outline = await store.create_outline(owner, "Own story")
+    with pytest.raises(store.OutlineError) as changed:
+        await store.update_outline(owner, outline.id, title=None, visibility="group")  # type: ignore[arg-type]
+    assert changed.value.code == "invalid"
+    # The CHECK of the table refuses a group row also for a statement that bypasses the store.
+    async with maker() as db, db.begin():
+        with pytest.raises(DBAPIError):
+            await db.execute(
+                text("UPDATE outlines SET visibility = 'group' WHERE id = :i"), {"i": outline.id}
+            )
+    # Another user reads nothing of it, however it is asked.
+    assert await store.get_outline(other, outline.id) is None
+    assert await store.load_entries(other, outline.id) is None
+    assert [s.outline.title for s in await store.list_outlines(other)] == []
     ctx = TraceContext(trace_id="d" * 32, user_id=other)
     read = await tool.outline_read_executor(ctx=ctx)
     assert read["outlines"] == []
@@ -677,8 +671,13 @@ async def test_the_routes_list_read_change_history_undo_and_export(
         assert [e["n"] for e in exported["entries"]] == [1, 2, 3, 4, 5, 6]
         assert len(exported["changes"]) == 8
         assert {e["id"] for e in exported["entries"]} and exported["outline"]["title"] == "My life"
-        patched = await client.patch(f"/api/outlines/{oid}", json={"visibility": "group"})
-        assert patched.json()["visibility"] == "group"
+        group = await client.patch(f"/api/outlines/{oid}", json={"visibility": "group"})
+        assert group.status_code == 422, "an outline is always private"
+        assert (
+            await client.post("/api/outlines", json={"title": "Shared", "visibility": "group"})
+        ).status_code == 422
+        patched = await client.patch(f"/api/outlines/{oid}", json={"visibility": "private"})
+        assert patched.json()["visibility"] == "private"
         again = await client.post("/api/outlines", json={"title": "my LIFE"})
         assert again.status_code == 409
         bad = await client.post(
@@ -690,19 +689,17 @@ async def test_the_routes_list_read_change_history_undo_and_export(
         assert (await client.get("/api/outlines/not-a-uuid")).status_code == 422
 
 
-async def test_the_routes_of_another_user_see_no_private_outline_and_a_group_one_only_to_read(
+async def test_the_routes_of_another_user_see_no_outline_of_the_owner(
     maker: async_sessionmaker[AsyncSession], as_user: list[RequestUser]
 ) -> None:
     owner, other = await _user(maker), await _user(maker)
     sid = await _session(maker, owner)
     private = await store.create_outline(owner, "Private")
-    shared = await store.create_outline(owner, "Shared", "group")
     await _call(owner, private, [_add("Secret words", text="Plum bread.")], session_id=sid)
-    await _call(owner, shared, [_add("Shared words", text="Plum bread.")], session_id=sid)
+    change_id = (await store.history(owner, private.id, 1) or [])[0].id
     as_user.append(_who(other))
     async with _client() as client:
-        listing = (await client.get("/api/outlines")).json()["outlines"]
-        assert [o["title"] for o in listing] == ["Shared"] and listing[0]["mine"] is False
+        assert (await client.get("/api/outlines")).json()["outlines"] == []
         for path in (
             f"/api/outlines/{private.id}",
             f"/api/outlines/{private.id}/export?format=md",
@@ -710,27 +707,19 @@ async def test_the_routes_of_another_user_see_no_private_outline_and_a_group_one
             f"/api/outlines/{private.id}/entries/1/history",
         ):
             assert (await client.get(path)).status_code == 404, path
-        for path, body in (
-            (f"/api/outlines/{private.id}/changes", {"ops": [_add("Mine now") | {"reason": "r"}]}),
-            (f"/api/outlines/{shared.id}/changes", {"ops": [_add("Mine now") | {"reason": "r"}]}),
-        ):
-            assert (await client.post(path, json=body)).status_code == 404, path
         assert (
-            await client.patch(f"/api/outlines/{shared.id}", json={"title": "Mine"})
+            await client.post(
+                f"/api/outlines/{private.id}/changes",
+                json={"ops": [_add("Mine now") | {"reason": "r"}]},
+            )
         ).status_code == 404
-        read = await client.get(f"/api/outlines/{shared.id}")
-        assert read.status_code == 200 and read.json()["entries"][0]["title"] == "Shared words"
-        exported = (await client.get(f"/api/outlines/{shared.id}/export?format=json")).json()
-        assert exported["changes"] and all(
-            c["session_id"] is None and c["trace_id"] is None for c in exported["changes"]
-        ), "a reader of a group outline gets no conversation id of the owner"
-        history = (await client.get(f"/api/outlines/{shared.id}/entries/1/history")).json()
-        assert all(c["session_id"] is None for c in history["changes"])
-        change_id = exported["changes"][0]["id"]
         assert (
-            await client.post(f"/api/outlines/{shared.id}/changes/{change_id}/undo")
+            await client.patch(f"/api/outlines/{private.id}", json={"title": "Mine"})
         ).status_code == 404
-    assert [e.title for e in await store.load_entries(owner, shared.id) or []] == ["Shared words"]
+        assert (
+            await client.post(f"/api/outlines/{private.id}/changes/{change_id}/undo")
+        ).status_code == 404
+    assert [e.title for e in await store.load_entries(owner, private.id) or []] == ["Secret words"]
 
 
 async def test_with_the_switch_off_the_routes_are_closed_and_no_table_is_named(

@@ -5,8 +5,8 @@
 -- the whole document: it adds, corrects, moves or retires one entry at a time (study FRE-1986: a
 -- model that rewrites a whole notebook loses most of it). The program renders the document.
 --
--- outlines         One document. `visibility` is 'private' (the owner only, the default) or 'group'
---                  (every signed-in user may read it, only the owner changes it). `next_num` is the
+-- outlines         One document. It is always private: only its owner reads and changes it. The
+--                  column `visibility` stays, and a CHECK allows 'private' only. `next_num` is the
 --                  counter of the entry numbers.
 -- outline_entries  One entry of one outline. `n` is its short number inside the outline (the model
 --                  and the page use it, not the UUID). `version` goes up by one with each change.
@@ -21,9 +21,9 @@
 --                  value. It gives the versions, the undo and "where does this come from". seshat_app
 --                  has no UPDATE and no DELETE on it.
 --
--- Access: every statement of the gateway reaches an outline through its user_id (the owner), or
--- through visibility = 'group' for a read. There is no row-level security on these tables (there is
--- none on `sessions` either).
+-- Access: every statement of the gateway reaches an outline through its user_id (the owner), for a
+-- read and for a change. There is no row-level security on these tables (there is none on
+-- `sessions` either).
 --
 -- ON DELETE: an outline removes its entries and changes (nothing deletes an outline in this stage).
 -- A deleted conversation must not delete entries: outline_changes.session_id is cleared (SET NULL),
@@ -53,7 +53,7 @@ CREATE TABLE IF NOT EXISTS outlines (
     id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id     UUID NOT NULL REFERENCES users (user_id),
     title       TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 200),
-    visibility  TEXT NOT NULL DEFAULT 'private' CHECK (visibility IN ('private', 'group')),
+    visibility  TEXT NOT NULL DEFAULT 'private' CHECK (visibility = 'private'),
     next_num    INTEGER NOT NULL DEFAULT 1,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()

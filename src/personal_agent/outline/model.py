@@ -25,7 +25,7 @@ State = Literal["active", "retired", "resolved"]
 Author = Literal["owner", "assistant"]
 OpName = Literal["add", "correct", "move", "retire", "ask", "contradict", "resolve"]
 Basis = Literal["said", "inferred"]
-Visibility = Literal["private", "group"]
+Visibility = Literal["private"]
 
 OP_NAMES: Final[tuple[str, ...]] = (
     "add",
@@ -74,6 +74,9 @@ CORRECTABLE: Final[tuple[str, ...]] = (
 )
 
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+#: A line break or a tab. A one-line field (a title, a section, a name, a date) holds none, so a stored
+#: value cannot start a new line in a list, a heading or a table when a program renders it (FRE-2004).
+_LINE_BREAK = re.compile(r"[\n\r\t\x85\u2028\u2029]")
 _DATE = re.compile(r"^(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?$")
 _MIN_YEAR: Final = 1000
 _MAX_YEAR: Final = 2200
@@ -245,7 +248,9 @@ class Op:
         return replace(self, fields={**self.fields, **changes})
 
 
-def clean_text(value: object, name: str, limit: int, *, required: bool = False) -> str:
+def clean_text(
+    value: object, name: str, limit: int, *, required: bool = False, multiline: bool = False
+) -> str:
     """Check a text field and return it stripped.
 
     Args:
@@ -253,18 +258,23 @@ def clean_text(value: object, name: str, limit: int, *, required: bool = False) 
         name: The field name, for the message.
         limit: The longest accepted length in characters.
         required: Whether an empty text is refused.
+        multiline: True for a field that may hold line breaks (the text of an entry, a note, a
+            quote). A one-line field (the default) refuses a line break and a tab.
 
     Returns:
         The stripped text.
 
     Raises:
-        OpInvalid: Not a string, too long, holds a control character, or empty when required.
+        OpInvalid: Not a string, too long, holds a control character, holds a line break in a
+            one-line field, or empty when required.
     """
     if not isinstance(value, str):
         raise OpInvalid(f"{name} must be text")
     text = value.strip()
     if _CONTROL.search(text):
         raise OpInvalid(f"{name} holds a control character")
+    if not multiline and _LINE_BREAK.search(text):
+        raise OpInvalid(f"{name} must be one line, without a line break or a tab")
     if len(text) > limit:
         raise OpInvalid(f"{name} has {len(text)} characters, the limit is {limit}")
     if required and not text:
@@ -355,7 +365,7 @@ def _entry_fields(raw: Mapping[str, Any]) -> dict[str, Any]:
     if "title" in raw:
         fields["title"] = clean_text(raw["title"], "title", MAX_TITLE_CHARS)
     if "text" in raw:
-        fields["text"] = clean_text(raw["text"], "text", MAX_TEXT_CHARS)
+        fields["text"] = clean_text(raw["text"], "text", MAX_TEXT_CHARS, multiline=True)
     if "when" in raw:
         fields["when_text"] = clean_text(raw["when"], "when", MAX_WHEN_CHARS)
     if "people" in raw:
@@ -475,8 +485,8 @@ def parse_op(raw: object, index: int) -> Op:
         b=_int(raw, "b", minimum=1),
         about=_int(raw, "about", minimum=1),
         keep=_int(raw, "keep", minimum=1),
-        note=clean_text(raw.get("note", ""), "note", MAX_TEXT_CHARS),
-        quote=clean_text(raw.get("quote", ""), "quote", MAX_QUOTE_CHARS),
+        note=clean_text(raw.get("note", ""), "note", MAX_TEXT_CHARS, multiline=True),
+        quote=clean_text(raw.get("quote", ""), "quote", MAX_QUOTE_CHARS, multiline=True),
     )
     return _check_shape(op)
 

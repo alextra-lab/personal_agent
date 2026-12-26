@@ -216,8 +216,35 @@ class AppConfig(BaseSettings):
         default="qwen4-35b-a3b",
         description=(
             "Deployment key (config/models.yaml) of the local model that splits the answer, writes "
-            "the queries and judges the passages (FRE-2011). It must be a local deployment: the "
-            "check refuses a paid one."
+            "the queries and finds the deciding sentence (FRE-2011). It must be a local deployment: "
+            "the check refuses a paid one."
+        ),
+    )
+    fact_check_judge_model_key: str = Field(
+        default="qwen4-35b-a3b",
+        description=(
+            "Deployment key of the local model that judges each passage through the decision "
+            "endpoint /v1/systemone (FRE-2011). Another judge needs this setting and the two "
+            "thresholds below, and no code change. The key is stored with each check. It must be a "
+            "local deployment."
+        ),
+    )
+    fact_check_against: float = Field(
+        default=0.5,
+        ge=0.0,
+        le=1.0,
+        description=(
+            "A passage votes against a statement when the judge gives contradicted at this value "
+            "or more (FRE-2011). Two such passages, and none for the statement, make it wrong."
+        ),
+    )
+    fact_check_for: float = Field(
+        default=0.9,
+        ge=0.0,
+        le=1.0,
+        description=(
+            "A passage votes for a statement when the judge gives supported at this value or more "
+            "(FRE-2011). One such passage, and none against, confirms it."
         ),
     )
 

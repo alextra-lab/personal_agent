@@ -1,0 +1,321 @@
+"""Routes of the facts check for the app (FRE-2011, the server).
+
+* ``GET  /api/facts?session_id=``              the checks of one conversation, with their items
+* ``GET  /api/facts/open``                     every conversation of the caller with open items, and a count each
+* ``POST /api/facts/items/{id}/decision``      ``{"decision", "correction"}``: open | corrected | kept | unimportant
+* ``POST /api/facts/check``                    ``{"session_id", "message_id", "text"}``: check a selected text
+* ``GET|POST /api/facts/settings``             the user's lookup setting: ``on`` | ``on_demand`` | ``off``
+
+The facts check is an aid, not a verdict. Own rows only, for every route: a row of another user answers 404,
+as for a row that was never made. A probe identity reaches none of these routes (the allow-list of
+``service.auth``). With ``fact_check_enabled`` off, ``GET /api/facts`` answers ``enabled: false`` and every other
+route answers 404, and no statement names a table.
+
+Log lines carry counts and ids, never the text of a statement, a quote or a source.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from datetime import UTC, datetime
+from typing import Annotated, Any, Literal
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, ConfigDict, Field
+
+from personal_agent.config import settings
+from personal_agent.fact_check import corrections, runner, store
+from personal_agent.fact_check.quote import spans
+from personal_agent.fact_check.views import check_json, open_count
+from personal_agent.service.auth import RequestUser, get_request_user
+from personal_agent.telemetry import get_logger
+
+log = get_logger(__name__)
+
+router = APIRouter(prefix="/api/facts", tags=["facts"])
+
+#: The shortest and the longest selected text of a check on demand, in characters.
+MIN_SELECTION_CHARS = 8
+
+
+class DecisionBody(BaseModel):
+    """Body of ``POST /api/facts/items/{id}/decision``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    decision: Literal["open", "corrected", "kept", "unimportant"]
+    correction: str | None = Field(default=None, max_length=1000)
+
+
+class CheckBody(BaseModel):
+    """Body of ``POST /api/facts/check``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    session_id: UUID
+    message_id: str = Field(min_length=1, max_length=128)
+    text: str = Field(min_length=MIN_SELECTION_CHARS, max_length=runner.MAX_SELECTION_CHARS)
+
+
+class SettingsBody(BaseModel):
+    """Body of ``POST /api/facts/settings``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    lookup: Literal["on", "on_demand", "off"]
+
+
+def _require_enabled() -> None:
+    if not settings.fact_check_enabled:
+        raise HTTPException(status_code=404, detail="the facts check is off")
+
+
+def _uuid(raw: str) -> UUID:
+    try:
+        return UUID(raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="the id must be a valid UUID") from exc
+
+
+def _refuse(status: int, code: str, message: str) -> HTTPException:
+    return HTTPException(status_code=status, detail={"code": code, "message": message})
+
+
+async def _limits(user_id: UUID) -> dict[str, Any]:
+    spent = await store.spent_today(user_id, datetime.now(UTC).date())
+    cap = settings.fact_check_daily_usd_per_user
+    return {
+        "searches_per_answer": settings.fact_check_searches_per_answer,
+        "daily_usd": cap,
+        "spent_usd": round(spent, 6),
+        "paused": "daily_limit" if spent >= cap else None,
+    }
+
+
+@router.get("")
+async def list_checks(
+    request_user: Annotated[RequestUser, Depends(get_request_user)],  # noqa: B008
+    session_id: Annotated[str, Query()],
+) -> dict[str, Any]:
+    """Return the checks of one conversation of the caller.
+
+    Args:
+        request_user: The caller.
+        session_id: The conversation.
+
+    Returns:
+        ``enabled``, ``lookup`` (the setting), ``limits`` (with ``paused``) and ``checks``: one for each
+        checked answer, each with its ``items`` (the main claim first), ``icon`` and ``open_count``.
+    """
+    if not settings.fact_check_enabled:
+        return {"enabled": False, "lookup": "off", "limits": None, "checks": []}
+    rows = await store.checks_with_items(request_user.user_id, session_id=_uuid(session_id))
+    return {
+        "enabled": True,
+        "lookup": await store.get_lookup(request_user.user_id),
+        "limits": await _limits(request_user.user_id),
+        "checks": [check_json(c, i) for c, i in rows],
+    }
+
+
+@router.get("/open")
+async def list_open(
+    request_user: Annotated[RequestUser, Depends(get_request_user)],  # noqa: B008
+) -> dict[str, Any]:
+    """Return every conversation of the caller that has an open item that needs a look.
+
+    Args:
+        request_user: The caller.
+
+    Returns:
+        ``enabled``, ``lookup``, ``limits``, ``total_open`` and ``sessions``: for each conversation its
+        ``session_id``, ``open_count`` (open ``wrong`` and ``values_differ`` items, as the red icon counts) and
+        its ``checks``, each with only its open items that are not ``confirmed``.
+    """
+    if not settings.fact_check_enabled:
+        return {"enabled": False, "lookup": "off", "limits": None, "total_open": 0, "sessions": []}
+    rows = await store.checks_with_items(request_user.user_id, open_only=True)
+    by_session: dict[UUID, list[dict[str, Any]]] = defaultdict(list)
+    counts: dict[UUID, int] = defaultdict(int)
+    for check, items in rows:
+        by_session[check.session_id].append(check_json(check, items))
+        counts[check.session_id] += open_count(items)
+    return {
+        "enabled": True,
+        "lookup": await store.get_lookup(request_user.user_id),
+        "limits": await _limits(request_user.user_id),
+        "total_open": sum(counts.values()),
+        "sessions": [
+            {"session_id": str(sid), "open_count": counts[sid], "checks": by_session[sid]}
+            for sid in by_session
+        ],
+    }
+
+
+@router.get("/settings")
+async def read_settings(
+    request_user: Annotated[RequestUser, Depends(get_request_user)],  # noqa: B008
+) -> dict[str, Any]:
+    """Return the lookup setting of the caller.
+
+    Args:
+        request_user: The caller.
+
+    Returns:
+        ``enabled`` (the server switch), ``lookup`` (``on``, ``on_demand`` or ``off``) and ``options``.
+    """
+    lookup = await store.get_lookup(request_user.user_id) if settings.fact_check_enabled else "off"
+    return {
+        "enabled": settings.fact_check_enabled,
+        "lookup": lookup,
+        "options": list(store.LOOKUPS),
+    }
+
+
+@router.post("/settings")
+async def write_settings(
+    body: SettingsBody,
+    request_user: Annotated[RequestUser, Depends(get_request_user)],  # noqa: B008
+) -> dict[str, Any]:
+    """Store the lookup setting of the caller.
+
+    Args:
+        body: ``lookup``: ``on`` (check each answer by itself), ``on_demand`` (only when I ask), ``off``.
+        request_user: The caller.
+
+    Returns:
+        The setting after the change.
+
+    Raises:
+        HTTPException: 404 when the switch is off.
+    """
+    _require_enabled()
+    await store.set_lookup(request_user.user_id, body.lookup)
+    return {"enabled": True, "lookup": body.lookup, "options": list(store.LOOKUPS)}
+
+
+@router.post("/items/{item_id}/decision")
+async def decide_item(
+    item_id: str,
+    body: DecisionBody,
+    request_user: Annotated[RequestUser, Depends(get_request_user)],  # noqa: B008
+) -> dict[str, Any]:
+    """Store the decision of the caller on one item.
+
+    ``corrected`` stores the correction (the text of the body, else the sentence that the check found) and gives
+    it to the memory: the facts of that turn that cover the statement take the correction as their text. The
+    stored message is not rewritten. ``memory_facts_corrected`` says how many facts the correction reached.
+
+    Args:
+        item_id: The item.
+        body: The decision and, for ``corrected``, the correction.
+        request_user: The caller.
+
+    Returns:
+        The item after the change.
+
+    Raises:
+        HTTPException: 404 when the switch is off or the item is not the caller's. 422 ``correction_needed``
+            when ``corrected`` has no text and the item found none.
+    """
+    _require_enabled()
+    pair = await store.get_item(request_user.user_id, _uuid(item_id))
+    if pair is None:
+        raise HTTPException(status_code=404, detail="Item not found")
+    check, item = pair
+    correction: str | None = None
+    reached = 0
+    if body.decision == "corrected":
+        correction = (body.correction or item.found or "").strip() or None
+        if correction is None:
+            raise _refuse(422, "correction_needed", "Send the corrected value in `correction`.")
+        reached = await _correct_memory(
+            request_user.user_id, check.message_id, item.statement, correction
+        )
+    changed = await store.set_decision(
+        request_user.user_id, item.id, body.decision, correction, reached
+    )
+    if changed is None:  # pragma: no cover - the item was read a moment ago
+        raise HTTPException(status_code=404, detail="Item not found")
+    log.info(
+        "fact_item_decided", item_id=str(item.id), decision=body.decision, memory_facts=reached
+    )
+    return {"item": changed.as_json()}
+
+
+async def _correct_memory(user_id: UUID, turn_id: str, statement: str, correction: str) -> int:
+    """Give a correction to the memory. A fault is logged and the decision is stored all the same."""
+    from personal_agent.service import app as app_module  # noqa: PLC0415
+
+    memory = app_module.memory_service
+    if memory is None:
+        return 0
+    try:
+        return await corrections.apply_to_memory(
+            memory, user_id=user_id, turn_id=turn_id, statement=statement, correction=correction
+        )
+    except Exception:  # noqa: BLE001 - the decision is in Postgres first and must not fail for Neo4j
+        log.warning("fact_correction_memory_failed", turn_id=turn_id)
+        return 0
+
+
+@router.post("/check", status_code=202)
+async def check_selection(
+    body: CheckBody,
+    request_user: Annotated[RequestUser, Depends(get_request_user)],  # noqa: B008
+) -> dict[str, Any]:
+    """Check a selected text of one of the caller's answers, on demand.
+
+    The check runs in the background like the automatic one. The route answers at once with the check in
+    state ``running``, and the ``fact_check`` event carries the result.
+
+    Args:
+        body: The conversation, the answer (``message_id``, its trace id) and the selected text.
+        request_user: The caller.
+
+    Returns:
+        ``check``: the check of the answer, in state ``running``.
+
+    Raises:
+        HTTPException: 404 when the switch is off, or the conversation or answer is not the caller's.
+            403 ``lookup_off``. 409 ``no_lookup_outline``, ``search_limit``, ``daily_limit`` or ``running``.
+            422 ``text_not_in_answer``.
+    """
+    _require_enabled()
+    user_id = request_user.user_id
+    if request_user.is_probe:
+        raise HTTPException(status_code=403, detail="not for this identity")
+    answer = await store.read_answer(body.session_id, user_id, body.message_id)
+    if answer is None or (answer.channel or "").upper() == "EVAL":
+        raise HTTPException(status_code=404, detail="Answer not found")
+    if not runner.lookup_allows(await store.get_lookup(user_id), "ask"):
+        raise _refuse(403, "lookup_off", "The lookup is off in your settings.")
+    if await store.outline_in_session(body.session_id, user_id):
+        raise _refuse(409, "no_lookup_outline", "This conversation is never looked up.")
+    if not spans(answer.answer, body.text):
+        raise _refuse(422, "text_not_in_answer", "The selected text is not in the answer.")
+    limits = await _limits(user_id)
+    if limits["paused"]:
+        raise _refuse(409, "daily_limit", "The daily limit of the facts check is spent.")
+    existing = [
+        c
+        for c, _ in await store.checks_with_items(user_id, session_id=body.session_id)
+        if c.message_id == body.message_id
+    ]
+    if existing and existing[0].searches >= settings.fact_check_searches_per_answer:
+        raise _refuse(409, "search_limit", "This answer used all its searches.")
+    row = await store.begin_check(
+        body.session_id, body.message_id, user_id, rerun=True, **runner.judge_fields()
+    )
+    if row is None:
+        raise _refuse(409, "running", "A check of this answer is running.")
+    runner.enqueue(
+        runner.Job(
+            body.session_id, user_id, body.message_id, "ask", selection=body.text, row_id=row.id
+        )
+    )
+    log.info("fact_check_requested", session_id=str(body.session_id), text_chars=len(body.text))
+    rows = await store.checks_with_items(user_id, session_id=body.session_id)
+    pair = next(((c, i) for c, i in rows if c.id == row.id), (row, []))
+    return {"check": check_json(*pair)}

@@ -6024,6 +6024,66 @@ class MemoryService:
         )
         return stored
 
+    async def correct_turn_facts(
+        self,
+        *,
+        user_id: UUID,
+        turn_id: str,
+        matches: Callable[[str], bool],
+        correction: str,
+    ) -> int:
+        """Replace the text of the owner's facts of one turn that a correction covers (FRE-2011).
+
+        The person marked an item of the facts check "corrected". The facts of that turn (owned by the
+        caller) whose text ``matches`` take ``correction`` as their text. The old text stays in
+        ``content_before_correction``, so nothing is lost. The full-text index follows the new text. Only
+        the owner's own facts are read and changed. Nothing else is touched (see
+        ``personal_agent.fact_check.corrections`` for what this does not reach).
+
+        Args:
+            user_id: The owner of the turn.
+            turn_id: The trace id of the turn.
+            matches: Whether a fact text covers the statement that was checked.
+            correction: The corrected text.
+
+        Returns:
+            The number of facts changed. 0 when none matches or the service is disconnected.
+        """
+        if not self.connected or not self.driver or not correction.strip():
+            return 0
+        user_id_str = str(user_id)
+        try:
+            async with self.driver.session() as session:
+                read = await session.run(
+                    "MATCH (f:Fact {turn_id: $turn_id, user_id: $user_id}) "
+                    "RETURN f.fact_id AS fact_id, f.content AS content",
+                    turn_id=turn_id,
+                    user_id=user_id_str,
+                )
+                rows = list(await read.data())
+                ids = [str(r["fact_id"]) for r in rows if matches(str(r.get("content") or ""))]
+                if not ids:
+                    return 0
+                write = await session.run(
+                    """
+                    UNWIND $ids AS fact_id
+                    MATCH (f:Fact {fact_id: fact_id, turn_id: $turn_id, user_id: $user_id})
+                    SET f.content_before_correction = coalesce(f.content_before_correction, f.content),
+                        f.content = $correction, f.corrected_at = $now
+                    RETURN count(f) AS changed
+                    """,
+                    ids=ids,
+                    turn_id=turn_id,
+                    user_id=user_id_str,
+                    correction=correction.strip(),
+                    now=datetime.now(timezone.utc).isoformat(),
+                )
+                record = await write.single()
+        except Exception as e:
+            log.warning("fact_correction_failed", error_type=type(e).__name__, turn_id=turn_id)
+            return 0
+        return int(record["changed"]) if record else 0
+
     @_blind_to_probe(list)
     async def fact_candidates(
         self,

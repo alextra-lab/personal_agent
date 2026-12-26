@@ -8,7 +8,8 @@
 -- fact_settings     One row for each user who chose a setting: lookup `on` (check each answer by
 --                   itself), `on_demand` (only when the person asks) or `off`. No row reads as
 --                   `on_demand`.
--- fact_checks       One row for each answer: (session_id, message_id). message_id is the trace id of
+-- fact_checks       One row for each answer (with the judge: its deployment key and the two thresholds of the
+--                   last run): (session_id, message_id). message_id is the trace id of
 --                   the assistant row of the session. `state` is running | done | failed. A failed
 --                   check says why in `reason` (restart, crash, daily_limit, search_limit,
 --                   model_unavailable, no_search). `searches` counts the web searches of the answer, over the
@@ -58,6 +59,9 @@ CREATE TABLE IF NOT EXISTS fact_checks (
     searches     INTEGER NOT NULL DEFAULT 0 CHECK (searches >= 0),
     cost_usd     NUMERIC(10, 6) NOT NULL DEFAULT 0 CHECK (cost_usd >= 0),
     seconds      DOUBLE PRECISION NOT NULL DEFAULT 0,
+    judge        TEXT NOT NULL DEFAULT '',
+    against_limit DOUBLE PRECISION,
+    for_limit    DOUBLE PRECISION,
     created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     finished_at  TIMESTAMPTZ,

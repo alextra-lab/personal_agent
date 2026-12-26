@@ -1199,6 +1199,28 @@ async def emit_dev_job(*, session_id: str, payload: dict[str, object]) -> bool:
     )
 
 
+async def emit_fact_check(*, session_id: str, payload: Mapping[str, object]) -> bool:
+    """Persist + enqueue a ``fact_check`` STATE_DELTA event (FRE-2011).
+
+    The background job of the facts check sends it from the gateway process, outside any turn: once when a
+    check starts (``state: "running"``, grey icon) and once when it ends (``done`` or ``failed``, with every
+    item). The payload is the whole check of one answer, so the newest event of a ``message_id`` wins. A
+    client that reconnects with a ``last_seq`` replays it. The text of the statements goes to the owner's own
+    stream only: the session stream is the owner's.
+
+    Args:
+        session_id: Target session identifier.
+        payload: The check, from :func:`personal_agent.fact_check.views.check_json`.
+
+    Returns:
+        ``True`` when the event was persisted (see :func:`_persist_and_enqueue`).
+    """
+    return await _push_event(
+        StateUpdateEvent(key="fact_check", value=dict(payload), session_id=session_id),
+        session_id,
+    )
+
+
 async def emit_queued_messages(*, session_id: str, items: Sequence[Mapping[str, object]]) -> bool:
     """Persist + enqueue a ``queued_messages`` STATE_DELTA event (FRE-1997).
 

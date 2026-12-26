@@ -1,0 +1,366 @@
+"""The background worker of the facts check (FRE-2011).
+
+One worker task for each process takes the jobs from a queue, one at a time. So the daily limit of a user is
+checked and counted without a race, and the local model gets one check at a time. A job is tied to nothing in
+the request: it starts in a clean context (no probe mark, no turn recorder, no selection of the turn).
+
+Rules, decided on the server:
+
+* The switch ``fact_check_enabled`` is off by default. Off: nothing starts, no search is paid.
+* The automatic check runs only when the user's setting is ``on``. A check on demand runs when it is ``on`` or
+  ``on_demand``. ``off`` runs none.
+* A conversation in which the living outline was used is never looked up. The check looks again when the job
+  starts. A probe turn, an eval conversation and a conversation of another user are never checked.
+* The split runs before any row is made. An answer with nothing to check leaves no row.
+* A turn that starts first goes first: every model call waits while a chat turn is live, and takes a
+  ``BACKGROUND`` slot of the deployment (see :mod:`~personal_agent.fact_check.slm`).
+* A crash or a restart never leaves ``running``: the task sets ``failed`` in its own ``except`` and the start of
+  the gateway sets every ``running`` row to ``failed`` with the reason ``restart``.
+* Telemetry: one log line for each check, with counts, seconds and cost. No text of a statement or a source.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextvars
+import time
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any
+from uuid import UUID
+
+import structlog
+
+from personal_agent.config import settings
+from personal_agent.fact_check import store
+from personal_agent.fact_check.pipeline import (
+    Counts,
+    Model,
+    SearchResult,
+    Statement,
+    check_answer,
+    split_answer,
+)
+from personal_agent.fact_check.rule import Limits
+from personal_agent.fact_check.slm import ModelUnavailableError, SlmClient
+from personal_agent.fact_check.views import check_json
+from personal_agent.telemetry.trace import SystemTraceContext
+
+log = structlog.get_logger(__name__)
+
+#: How long a job waits for the answer row of its turn, and how often it looks.
+ANSWER_WAIT_S = 60.0
+ANSWER_POLL_S = 0.5
+#: The longest text that a check on demand accepts, in characters.
+MAX_SELECTION_CHARS = 600
+
+
+class _Stop(Exception):
+    """A job that must not run (the switch, the setting, no answer). ``reason`` ends a row that exists."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+@dataclass(frozen=True)
+class Job:
+    """One check to run.
+
+    Attributes:
+        session_id: The conversation.
+        user_id: The owner.
+        message_id: The trace id of the assistant row.
+        trigger: ``auto`` (after the answer) or ``ask`` (the person asked for a selection).
+        selection: The selected text of a check on demand.
+        row_id: The check row, for a job that the route already made (``ask``).
+    """
+
+    session_id: UUID
+    user_id: UUID
+    message_id: str
+    trigger: store.Origin
+    selection: str | None = None
+    row_id: UUID | None = None
+
+
+_queue: asyncio.Queue[Job] | None = None
+_worker: asyncio.Task[None] | None = None
+_tasks: set[asyncio.Task[None]] = set()
+
+
+def current_limits() -> Limits:
+    """Return the two thresholds of the judge from the settings."""
+    return Limits(against=settings.fact_check_against, support=settings.fact_check_for)
+
+
+def judge_fields() -> dict[str, Any]:
+    """Return the judge name and thresholds that a check row stores."""
+    limits = current_limits()
+    return {
+        "judge": settings.fact_check_judge_model_key,
+        "against": limits.against,
+        "support": limits.support,
+    }
+
+
+def lookup_allows(lookup: str, trigger: store.Origin) -> bool:
+    """Tell whether the user's setting allows a trigger: ``on`` both, ``on_demand`` only ``ask``."""
+    return lookup == "on" or (lookup == "on_demand" and trigger == "ask")
+
+
+async def _emit(check: store.CheckRow, items: list[store.ItemRow]) -> None:
+    """Send the ``fact_check`` state event of a check. A fault is logged and never raised."""
+    try:
+        from personal_agent.transport.agui.transport import emit_fact_check  # noqa: PLC0415
+
+        await emit_fact_check(session_id=str(check.session_id), payload=check_json(check, items))
+    except Exception:  # noqa: BLE001 - the event is an extra
+        log.warning("fact_check_event_failed", session_id=str(check.session_id))
+
+
+async def _snapshot(session_id: UUID, user_id: UUID, message_id: str) -> None:
+    """Read the check of an answer and send it as the state event."""
+    for check, items in await store.checks_with_items(user_id, session_id=session_id):
+        if check.message_id == message_id:
+            await _emit(check, items)
+            return
+
+
+class DbBudget:
+    """The limits of the searches of one check, kept in the rows (see :mod:`store`)."""
+
+    def __init__(self, check_id: UUID, user_id: UUID) -> None:
+        """Bind the budget to a check row and its owner."""
+        self._check_id = check_id
+        self._user_id = user_id
+
+    async def reserve(self) -> str | None:
+        """Take one search. ``None`` when allowed, else ``search_limit`` or ``daily_limit``."""
+        return await store.reserve_search(
+            self._check_id,
+            self._user_id,
+            datetime.now(UTC).date(),
+            per_answer=settings.fact_check_searches_per_answer,
+            daily_usd=settings.fact_check_daily_usd_per_user,
+        )
+
+    async def charge(self, usd: float) -> None:
+        """Add the cost of a search."""
+        await store.charge_search(self._check_id, self._user_id, datetime.now(UTC).date(), usd)
+
+
+def _web_search(session_id: UUID, user_id: UUID) -> Any:
+    """Return the search function: the web search code, with the cost recorded as ``fact_check``."""
+    from personal_agent.tools.web import search_for_fact_check  # noqa: PLC0415
+
+    ctx = SystemTraceContext.new("fact_check", session_id=str(session_id), user_id=user_id)
+
+    async def search(query: str) -> SearchResult:
+        found = await search_for_fact_check(query, ctx=ctx)
+        hits = [
+            {
+                "title": h.title,
+                "url": h.url,
+                "content": h.content,
+                "published_date": h.published_date,
+            }
+            for h in found.hits
+        ]
+        return SearchResult(hits=hits, cost_usd=found.cost_usd, providers_ok=found.providers_ok)
+
+    return search
+
+
+async def _wait_for_answer(job: Job) -> store.AnswerRow | None:
+    """Read the answer of the job, waiting for its row to be stored."""
+    deadline = time.monotonic() + ANSWER_WAIT_S
+    while True:
+        answer = await store.read_answer(job.session_id, job.user_id, job.message_id)
+        if answer is not None or time.monotonic() >= deadline:
+            return answer
+        await asyncio.sleep(ANSWER_POLL_S)
+
+
+async def _allowed(job: Job) -> bool:
+    """Tell whether the job may run now: the switch, the user's setting and the outline rule."""
+    if not settings.fact_check_enabled:
+        return False
+    if not lookup_allows(await store.get_lookup(job.user_id), job.trigger):
+        return False
+    return not await store.outline_in_session(job.session_id, job.user_id)
+
+
+async def run_job(job: Job, model: Model | None = None, search: Any = None) -> None:
+    """Run one check from the first read to the last event. It never raises.
+
+    Args:
+        job: The job.
+        model: The local model. Defaults to :class:`~personal_agent.fact_check.slm.SlmClient`.
+        search: The search function. Defaults to the web search code.
+    """
+    started = time.monotonic()
+    counts = Counts()
+    row: store.CheckRow | None = None
+    state, reason = "failed", "error"
+    try:
+        if job.row_id is not None:
+            row = await store.get_check(job.user_id, job.row_id)
+        if not await _allowed(job):
+            raise _Stop("not_allowed")
+        answer = await _wait_for_answer(job)
+        if answer is None or (answer.channel or "").upper() == "EVAL":
+            raise _Stop("no_answer")
+        client: Model = model or SlmClient()
+        if job.trigger == "ask":
+            statements = await _selection_statements(client, answer, job)
+        else:
+            statements = await split_answer(client, answer.question, answer.answer)
+        if row is None and statements:
+            row = await store.begin_check(
+                job.session_id, job.message_id, job.user_id, rerun=False, **judge_fields()
+            )
+        if row is None:
+            return  # an answer with nothing to check leaves no row; an answer already checked is left alone
+        await _snapshot(job.session_id, job.user_id, job.message_id)
+        if not statements:
+            state, reason = "done", "nothing_to_check"
+        else:
+            spent = await store.spent_today(job.user_id, datetime.now(UTC).date())
+            if spent >= settings.fact_check_daily_usd_per_user:
+                counts.reason = "daily_limit"
+            else:
+                items = await check_answer(
+                    client,
+                    search or _web_search(job.session_id, job.user_id),
+                    DbBudget(row.id, job.user_id),
+                    statements,
+                    answer.answer,
+                    counts,
+                    current_limits(),
+                )
+                await store.add_items(row.id, job.user_id, items, origin=job.trigger)
+            state, reason = ("failed", counts.reason) if counts.reason else ("done", "")
+    except _Stop as stop:
+        state, reason = "failed", stop.reason
+    except asyncio.CancelledError:
+        state, reason = "failed", "restart"
+        await _finish(row, state, reason, started)
+        raise
+    except ModelUnavailableError as exc:
+        state, reason = "failed", f"model_{exc}"[:64]
+    except Exception as exc:  # noqa: BLE001 - one reason code, never the text
+        state, reason = "failed", type(exc).__name__[:64]
+    await _finish(row, state, reason, started)
+    if row is not None:
+        await _snapshot(job.session_id, job.user_id, job.message_id)
+        log.info(
+            "fact_check_completed",
+            session_id=str(job.session_id),
+            trigger=job.trigger,
+            judge=settings.fact_check_judge_model_key,
+            state=state,
+            reason=reason,
+            statements=counts.statements,
+            searches=counts.searches,
+            judge_calls=counts.judge_calls,
+            chat_calls=counts.chat_calls,
+            loops=counts.loops,
+            verdicts=counts.verdicts,
+            cost_usd=round(counts.cost_usd, 6),
+            seconds=round(time.monotonic() - started, 2),
+        )
+
+
+async def _finish(row: store.CheckRow | None, state: str, reason: str, started: float) -> None:
+    """Set the end state of a row, shielded from a cancel. A fault is logged and never raised."""
+    if row is None:
+        return
+    try:
+        await asyncio.shield(store.finish_check(row.id, state, reason, time.monotonic() - started))
+    except Exception:  # noqa: BLE001 - the start sweep still turns a stray ``running`` into ``failed``
+        log.warning("fact_check_finish_failed", check_id=str(row.id))
+
+
+async def _selection_statements(model: Model, answer: store.AnswerRow, job: Job) -> list[Statement]:
+    """Make the one statement of a selection: the split reads the selected text alone."""
+    selection = (job.selection or "")[:MAX_SELECTION_CHARS]
+    found = await split_answer(model, answer.question, selection)
+    if not found:
+        return []
+    return [Statement(found[0].statement, selection, False)]
+
+
+async def _work() -> None:
+    """The worker loop: one job after the other, for the life of the process."""
+    assert _queue is not None  # noqa: S101 - set before the task starts
+    while True:
+        job = await _queue.get()
+        try:
+            await run_job(job)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - run_job does not raise; this keeps the worker alive
+            log.exception("fact_check_job_crashed")
+        finally:
+            _queue.task_done()
+
+
+def _ensure_worker() -> asyncio.Queue[Job]:
+    """Start the worker task on first use, in a clean context, and return the queue."""
+    global _queue, _worker
+    if _queue is None:
+        _queue = asyncio.Queue()
+    if _worker is None or _worker.done():
+        _worker = asyncio.get_running_loop().create_task(_work(), context=contextvars.Context())
+    return _queue
+
+
+def enqueue(job: Job) -> None:
+    """Put a job on the queue of the worker. Never raises. Starts the worker when needed.
+
+    Args:
+        job: The job.
+    """
+    try:
+        _ensure_worker().put_nowait(job)
+    except Exception:  # noqa: BLE001 - an aid never reaches the turn
+        log.warning("fact_check_enqueue_failed", session_id=str(job.session_id))
+
+
+def schedule_after_answer(
+    session_id: UUID, user_id: UUID, trace_id: str, *, probe_turn: bool, eval_channel: bool = False
+) -> None:
+    """Queue the automatic check of an answer, at the end of a turn that ended well.
+
+    Decided here and again when the job starts: the switch, a probe turn, an eval conversation. The user's
+    setting and the outline rule are read by the job (they need the database).
+
+    Args:
+        session_id: The conversation.
+        user_id: The owner.
+        trace_id: The trace id of the turn: the ``message_id`` of the answer.
+        probe_turn: Whether the turn is a probe turn.
+        eval_channel: Whether the conversation belongs to an evaluation run.
+    """
+    if not settings.fact_check_enabled or probe_turn or eval_channel:
+        return
+    enqueue(Job(session_id, user_id, trace_id, "auto"))
+
+
+async def recover_after_restart() -> int:
+    """Set every ``running`` check to ``failed`` at the start of the gateway. No check survives a restart.
+
+    Returns:
+        The number of rows changed.
+    """
+    return await store.fail_running("restart")
+
+
+async def stop_worker() -> None:
+    """Cancel the worker at shutdown. The job that runs sets its row to ``failed`` (reason ``restart``)."""
+    global _worker
+    worker, _worker = _worker, None
+    if worker is not None and not worker.done():
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)

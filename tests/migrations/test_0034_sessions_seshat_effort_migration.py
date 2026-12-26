@@ -63,6 +63,9 @@ def pre_0062_statement() -> str:
     assert count == 1, "visibility column not found in the init.sql sessions statement"
     stripped, count = re.subn(r",\n\s*CONSTRAINT ck_sessions_visibility[^\n]*\n", "\n", stripped)
     assert count == 1, "ck_sessions_visibility not found in the init.sql sessions statement"
+    # The outline column (0067) came after it.
+    stripped, count = re.subn(r"\n(?:\s*--[^\n]*\n)*\s*outline JSONB,\n", "\n", stripped)
+    assert count == 1, "outline column not found in the init.sql sessions statement"
     return stripped
 
 

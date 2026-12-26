@@ -71,6 +71,8 @@ async def test_migration_matches_init_sql(two_schemas) -> None:
     await conn.execute(f"SET search_path TO {schema_b}")
     await conn.execute(pre_0062_statement())
     await conn.execute(_MIGRATION.read_text())
+    # init.sql is the state after every migration, so the column that came later (0067) is added too.
+    await conn.execute((_MIGRATION.parent / "0067_sessions_outline.sql").read_text())
 
     from_init = await _shape(conn, schema_a)
     assert await _shape(conn, schema_b) == from_init

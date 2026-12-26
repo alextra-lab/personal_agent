@@ -6,9 +6,10 @@ fetchable without direct SQL. The row shape is the seam-neutral
 :class:`~personal_agent.observability.route_trace.types.RouteTraceRow` DTO, serialized
 as-is (ADR-0088 keeps this row stable across the future ``observe_topology`` seam).
 
-Three endpoints, all requiring the ``observations:read`` scope (these are system
-observability rows, not user content — consistent with the sibling ES ``/observations/*``
-endpoints; the table has no ``user_id`` so there is no per-user ownership check):
+Three endpoints, all requiring the ``observations:read`` scope. A row has no ``user_id``, so
+its session decides whose turn it was (FRE-2007, ``gateway/observation_scope.py``): a person
+reads the rows of the sessions of its own user, the owner also the rows of no session, and a
+token with ``observations:read_all`` (server to server) reads all:
 
 - ``GET /{trace_id}`` — a single row by trace id.
 - ``GET /session/{session_id}`` — a session's rows, newest first.
@@ -29,11 +30,16 @@ from typing import Any, cast
 from uuid import UUID
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.encoders import jsonable_encoder
 
 from personal_agent.gateway.auth import TokenInfo, require_scope
 from personal_agent.gateway.errors import not_found, service_unavailable
+from personal_agent.gateway.observation_scope import (
+    ObservationScope,
+    observation_scope,
+    visible_rows,
+)
 from personal_agent.observability.route_trace.ledger import (
     RouteTraceLedger,
     get_route_trace_ledger,
@@ -116,20 +122,24 @@ def _serialize_row(row: RouteTraceRow) -> dict[str, Any]:
 
 @router.get("/recent")
 async def list_recent_route_traces(
+    request: Request,
     limit: int = 50,
     label_lie: bool = False,
     fallback_triggered: bool = False,
     not_reconciled: bool = False,
     token: TokenInfo = Depends(require_scope("observations:read")),  # noqa: B008
+    scope: ObservationScope = Depends(observation_scope),  # noqa: B008
 ) -> list[dict[str, Any]]:
     """Return the most recent route-trace rows, with optional boundary filters.
 
     Args:
+        request: The request, for the lookup of the session owners (FRE-2007).
         limit: Maximum rows to return (clamped to ``_MAX_LIMIT``; must be >= 1).
         label_lie: Restrict to label-lie candidates (declared expansion vs actual event).
         fallback_triggered: Restrict to turns that escalated to the primary.
         not_reconciled: Restrict to turns whose live/authoritative cost disagreed.
         token: Validated bearer token with ``observations:read`` scope.
+        scope: The rows that the caller may read (FRE-2007).
 
     Returns:
         List of serialized route-trace rows, newest first.
@@ -151,22 +161,27 @@ async def list_recent_route_traces(
         label_lie=label_lie,
         fallback_triggered=fallback_triggered,
         not_reconciled=not_reconciled,
+        viewer=scope.viewer,
     )
-    return [_serialize_row(r) for r in rows]
+    return await visible_rows(request, [_serialize_row(r) for r in rows], scope)
 
 
 @router.get("/session/{session_id}")
 async def list_route_traces_by_session(
+    request: Request,
     session_id: str,
     limit: int = 50,
     token: TokenInfo = Depends(require_scope("observations:read")),  # noqa: B008
+    scope: ObservationScope = Depends(observation_scope),  # noqa: B008
 ) -> list[dict[str, Any]]:
     """Return a session's route-trace rows, newest first.
 
     Args:
+        request: The request, for the lookup of the session owners (FRE-2007).
         session_id: The owning session identifier (UUID string).
         limit: Maximum rows to return (clamped to ``_MAX_LIMIT``; must be >= 1).
         token: Validated bearer token with ``observations:read`` scope.
+        scope: The rows that the caller may read (FRE-2007).
 
     Returns:
         List of serialized route-trace rows for the session, newest first.
@@ -195,14 +210,16 @@ async def list_route_traces_by_session(
         token_name=token.name,
         trace_id=ctx.trace_id,
     )
-    rows = await ledger.list_by_session_id(sid, limit=bounded)
-    return [_serialize_row(r) for r in rows]
+    rows = await ledger.list_by_session_id(sid, limit=bounded, viewer=scope.viewer)
+    return await visible_rows(request, [_serialize_row(r) for r in rows], scope)
 
 
 @router.get("/{trace_id}")
 async def get_route_trace(
+    request: Request,
     trace_id: str,
     token: TokenInfo = Depends(require_scope("observations:read")),  # noqa: B008
+    scope: ObservationScope = Depends(observation_scope),  # noqa: B008
 ) -> list[dict[str, Any]]:
     """Return all route-trace rows for a trace — turn-level + segments (FRE-517).
 
@@ -210,8 +227,10 @@ async def get_route_trace(
     plus one segment row per sub-agent, so this returns a list (turn-level first).
 
     Args:
+        request: The request, for the lookup of the session owners (FRE-2007).
         trace_id: The turn trace identifier (UUID string).
         token: Validated bearer token with ``observations:read`` scope.
+        scope: The rows that the caller may read (FRE-2007).
 
     Returns:
         The serialized route-trace rows for the trace, turn-level first.
@@ -232,7 +251,9 @@ async def get_route_trace(
         token_name=token.name,
         request_trace_id=ctx.trace_id,
     )
-    rows = await ledger.get_by_trace_id(tid)
-    if not rows:
+    rows = await ledger.get_by_trace_id(tid, viewer=scope.viewer)
+    visible = await visible_rows(request, [_serialize_row(r) for r in rows], scope)
+    if not visible:
+        # The same answer for a trace that is absent and a trace of another user.
         raise not_found("route_trace")
-    return [_serialize_row(r) for r in rows]
+    return visible

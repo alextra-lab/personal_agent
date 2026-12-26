@@ -26,6 +26,7 @@ nightly = [
   "tests/observability/*",
   "tests/personal_agent/*",
   "tests/scripts/*",
+  "tests/security/*",
   "tests/test_brainstem/*",
   "tests/test_memory/*",
   "tests/test_substrate_isolation.py",

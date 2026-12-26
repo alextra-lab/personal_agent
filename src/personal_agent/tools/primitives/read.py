@@ -83,6 +83,7 @@ class ReadError(ToolError[ReadCode]):
 read_tool = ToolDefinition(
     result_retention="session",  # FRE-1990
     name="read",
+    closed_to_other_users=True,  # FRE-2007: it reaches text of other users
     description=(
         "Read a text file and return its lines. By default it returns the first 200 lines "
         "(about 8 KB) with truncated=true and a marker that names the next call. "

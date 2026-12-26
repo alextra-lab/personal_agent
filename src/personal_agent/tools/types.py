@@ -123,6 +123,16 @@ class ToolDefinition(BaseModel):
             "from any other identity (not_available_to_identity)."
         ),
     )
+    closed_to_other_users: bool = Field(
+        False,
+        description=(
+            "True for a tool that reaches the text of other users: logs, captures, telemetry "
+            "files, a database, the network inside the stack (FRE-2007). The registry lists it "
+            "and the execution layer runs it for the owner's turn, and for every turn while the "
+            "gateway does not check identities (dev, the eval stack). A turn of another identity, "
+            "or of none, with identities checked, gets not_available_to_identity."
+        ),
+    )
     skill_provided: bool = Field(
         False,
         description=(

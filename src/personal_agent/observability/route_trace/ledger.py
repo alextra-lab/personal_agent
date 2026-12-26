@@ -103,6 +103,36 @@ _SELECT_BY_SESSION_SQL = (
     "ORDER BY created_at DESC LIMIT $2"
 )
 
+#: A viewer of the rows: the user who reads and whether that user is the deployment owner (FRE-2007).
+#: A route-trace row has no ``user_id``. Its session says whose turn it was.
+Viewer = tuple[UUID, bool]
+
+
+def _viewer_sql(viewer: Viewer | None, param: int) -> str | None:
+    """Return the SQL predicate that keeps the rows of one viewer (FRE-2007).
+
+    A user reads the rows of the sessions that the user owns. The owner also reads the rows with
+    no session and the rows of a session that no user owns (system rows). Nobody reads the rows of
+    a session that another user owns.
+
+    Args:
+        viewer: The user and the owner flag, or ``None`` for a caller with no person behind it
+            (server to server), which reads every row.
+        param: The number of the SQL parameter that holds the user id.
+
+    Returns:
+        The predicate, or ``None`` when every row is allowed.
+    """
+    if viewer is None:
+        return None
+    if viewer[1]:
+        return (
+            f"(session_id IS NULL OR session_id NOT IN "
+            f"(SELECT session_id FROM sessions WHERE user_id <> ${param}))"
+        )
+    return f"session_id IN (SELECT session_id FROM sessions WHERE user_id = ${param})"
+
+
 # Deterministic "label-lie candidate" predicate (FRE-514): the gateway-declared expansion
 # plan disagrees with what orchestration actually did — the "lying gateway label" gap
 # (FRE-452). It is a *candidate* heuristic, not an authoritative classifier. Kept
@@ -341,7 +371,9 @@ class RouteTraceLedger:
         record = await self.pool.fetchrow(_SET_FIRST_TOKEN_SQL, trace_id, first_token_ms)
         return None if record is None else _row_from_record(record)
 
-    async def get_by_trace_id(self, trace_id: UUID) -> list[RouteTraceRow]:
+    async def get_by_trace_id(
+        self, trace_id: UUID, *, viewer: Viewer | None = None
+    ) -> list[RouteTraceRow]:
         """Read all route-trace rows for a ``trace_id`` — turn-level + segments (FRE-517).
 
         Generalizes the FRE-452 one-row-per-trace read to the ADR-0088 per-topology fan-out:
@@ -350,21 +382,30 @@ class RouteTraceLedger:
 
         Args:
             trace_id: The turn trace identifier.
+            viewer: The user who reads (FRE-2007), or ``None`` for a caller with no person.
 
         Returns:
             All rows for the trace (turn-level first), or an empty list when absent/unconnected.
         """
         if not self.pool:
             return []
-        records = await self.pool.fetch(_SELECT_SQL, trace_id)
+        predicate = _viewer_sql(viewer, 2)
+        if predicate is None or viewer is None:
+            records = await self.pool.fetch(_SELECT_SQL, trace_id)
+        else:
+            sql = _SELECT_SQL.replace(" ORDER BY", f" AND {predicate} ORDER BY", 1)
+            records = await self.pool.fetch(sql, trace_id, viewer[0])
         return [_row_from_record(r) for r in records]
 
-    async def list_by_session_id(self, session_id: UUID, limit: int = 50) -> list[RouteTraceRow]:
+    async def list_by_session_id(
+        self, session_id: UUID, limit: int = 50, *, viewer: Viewer | None = None
+    ) -> list[RouteTraceRow]:
         """Read a session's route-trace rows, newest first (FRE-514).
 
         Args:
             session_id: The owning session identifier.
             limit: Maximum number of rows to return (caller is responsible for clamping).
+            viewer: The user who reads (FRE-2007), or ``None`` for a caller with no person.
 
         Returns:
             Route-trace rows ordered by ``created_at`` descending; empty when no rows or
@@ -372,7 +413,12 @@ class RouteTraceLedger:
         """
         if not self.pool:
             return []
-        records = await self.pool.fetch(_SELECT_BY_SESSION_SQL, session_id, limit)
+        predicate = _viewer_sql(viewer, 3)
+        if predicate is None or viewer is None:
+            records = await self.pool.fetch(_SELECT_BY_SESSION_SQL, session_id, limit)
+        else:
+            sql = _SELECT_BY_SESSION_SQL.replace(" ORDER BY", f" AND {predicate} ORDER BY", 1)
+            records = await self.pool.fetch(sql, session_id, limit, viewer[0])
         return [_row_from_record(r) for r in records]
 
     async def list_recent(
@@ -382,6 +428,7 @@ class RouteTraceLedger:
         label_lie: bool = False,
         fallback_triggered: bool = False,
         not_reconciled: bool = False,
+        viewer: Viewer | None = None,
     ) -> list[RouteTraceRow]:
         """Read the most recent route-trace rows, with optional boundary filters (FRE-514).
 
@@ -399,6 +446,7 @@ class RouteTraceLedger:
             fallback_triggered: When ``True``, restrict to turns that escalated to the primary.
             not_reconciled: When ``True``, restrict to turns whose live/authoritative cost
                 disagreed.
+            viewer: The user who reads (FRE-2007), or ``None`` for a caller with no person.
 
         Returns:
             Route-trace rows ordered by ``created_at`` descending; empty when no rows or
@@ -415,10 +463,16 @@ class RouteTraceLedger:
             clauses.append("cost_reconciled = FALSE")
         if label_lie:
             clauses.append(_LABEL_LIE_SQL)
+        predicate = _viewer_sql(viewer, 2)
+        if predicate is not None:
+            clauses.append(predicate)
         where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
         # Only fixed module-level fragments are interpolated; ``limit`` is a bound param.
         sql = f"SELECT * FROM route_traces{where} ORDER BY created_at DESC LIMIT $1"
-        records = await self.pool.fetch(sql, limit)
+        args: list[object] = [limit]
+        if predicate is not None and viewer is not None:
+            args.append(viewer[0])
+        records = await self.pool.fetch(sql, *args)
         return [_row_from_record(r) for r in records]
 
 

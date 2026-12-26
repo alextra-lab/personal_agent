@@ -27,6 +27,7 @@ from personal_agent.orchestrator.executor import execute_task_safe
 from personal_agent.orchestrator.prefix_warmup import schedule_prefix_warmup, warm_primary_prefix
 from personal_agent.orchestrator.session import SessionManager
 from personal_agent.orchestrator.types import ExecutionContext
+from personal_agent.owner_context import bind_owner_turn, reset_owner_turn
 from personal_agent.telemetry.trace import TraceContext
 from tests.test_orchestrator.conftest import configure_mock_llm_client_model_configs
 
@@ -141,12 +142,23 @@ async def test_warmup_prefix_matches_a_real_turns_prefix(recorder: _Recorder) ->
         channel=Channel.CHAT,
         operator_stanza=_STANZA,
     )
-    with patch("personal_agent.llm_client.factory.get_llm_client", return_value=mock_client):
-        await execute_task_safe(ctx, manager)
+    # FRE-2007: the warm-up builds the owner's prefix, so the real turn is the owner's turn. Another
+    # identity gets a smaller tool array and its own prefix.
+    owner_token = bind_owner_turn(True)
+    try:
+        with patch("personal_agent.llm_client.factory.get_llm_client", return_value=mock_client):
+            await execute_task_safe(ctx, manager)
+    finally:
+        reset_owner_turn(owner_token)
     real = mock_client.respond.call_args_list[0].kwargs
 
     # The warm-up builds its client with the real factory.
-    assert await _warm("fast") == "sent"
+    # The warm-up builds the owner's tools when the identity is the owner's (FRE-1747, FRE-2007).
+    with (
+        patch.object(settings, "gateway_auth_enabled", True),
+        patch.object(settings, "agent_owner_email", "owner@example.invalid"),
+    ):
+        assert await _warm("fast") == "sent"
     warm = recorder.calls[0]
     assert warm["system_prompt"] == real["system_prompt"]
     assert json.dumps(warm["tools"]) == json.dumps(real["tools"])

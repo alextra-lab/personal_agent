@@ -1,9 +1,13 @@
 'use client';
 
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 
 import type { ChatMessage as ChatMessageType, ToolCall } from '@/lib/types';
 import type { NoteToolStep } from '@/lib/turn-notes';
+import { useFacts } from '@/hooks/useSessionFacts';
+import { buildMarks } from '@/lib/fact-marks';
+import { checkForMessage } from '@/lib/facts';
+import { FactsLine } from './FactsLine';
 import { MarkdownContent } from './MarkdownContent';
 import { TurnNotes } from './TurnNotes';
 import { TurnRating } from './TurnRating';
@@ -96,6 +100,15 @@ function CopyButton({ content }: { content: string }) {
 export function ChatMessage({ message, sessionId, liveTools }: ChatMessageProps) {
   const isUser = message.role === 'user';
 
+  // FRE-2011: the checked statements of this answer. Marks only for a finished answer, never while it
+  // streams. Without a check, `marks` stays undefined and the answer renders as before.
+  const facts = useFacts();
+  const check = !isUser && message.complete === true ? checkForMessage(facts?.checks ?? [], message.traceId) : undefined;
+  const marks = useMemo(
+    () => (check ? buildMarks(message.content, check.items) : undefined),
+    [check, message.content],
+  );
+
   // Gate: show TurnRating only for completed assistant turns with a traceId.
   // Never renders mid-stream (complete is only set on DONE) or for user messages.
   const showRating =
@@ -154,8 +167,12 @@ export function ChatMessage({ message, sessionId, liveTools }: ChatMessageProps)
         <TurnNotes notes={message.notes} tools={noteToolSteps(message, liveTools)} />
       )}
       {(message.content.length > 0 || !message.notes?.length) && (
-        <MarkdownContent content={message.content} />
+        // data-answer-trace: "Check this" (FRE-2010) accepts a selection only inside a finished answer.
+        <div data-answer-trace={message.complete === true ? message.traceId : undefined}>
+          <MarkdownContent content={message.content} marks={marks} />
+        </div>
       )}
+      {check && <FactsLine traceId={message.traceId} />}
 
       {/* Tool call badges — message.toolCalls is not populated by the live
           stream today (useAgentStream routes tool state through activeTools /

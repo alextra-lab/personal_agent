@@ -144,6 +144,8 @@ export interface QueueSink {
   onRefresh: () => void;
   /** A send was refused because a turn runs (409): queue the message instead. */
   onTurnRunning: (text: string, attachments: UploadedAttachment[]) => void;
+  /** A `fact_check` event: a facts check started or finished (FRE-2011). The facts hook asks the server. */
+  onFactCheck?: () => void;
 }
 
 // --------------------------------------------------------------------------
@@ -788,6 +790,8 @@ export function useAgentStream(
           const list = parseQueueListEvent(value);
           if (list !== null) queueSinkRef.current?.onQueueEvent();
         }
+        // FRE-2011: a facts check started or finished. The event carries no data that the screen uses.
+        if (key === 'fact_check') queueSinkRef.current?.onFactCheck?.();
         // FRE-1997: the server started a turn with the waiting messages. No send of this tab is in
         // front of it, so the user message and the state of the turn are set here, as sendMessage
         // does for a send. The event comes before any text of the turn.

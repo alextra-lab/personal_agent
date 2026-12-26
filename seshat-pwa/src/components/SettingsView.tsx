@@ -57,6 +57,7 @@ import {
   updateLocationPreference,
 } from '@/lib/agui-client';
 import { LAST_SESSION_KEY, resolveLastSessionId } from '@/lib/session';
+import { FactCheckSetting } from './FactCheckSetting';
 import type { SeshatEffort, SettingRow, SettingsGroup, SettingsMenu, SettingValue } from '@/lib/types';
 
 const SAVED_CHOICE_PREFIX = 'saved_choice.';
@@ -660,6 +661,8 @@ export function SettingsView({ view }: { view: 'menu' | 'system' }) {
               with no rebuild, at the next turn or at the next gateway restart, as the row states. Clear
               restores the default.
             </p>
+            {/* FRE-2011: shows only when the server has the facts check on. */}
+            <FactCheckSetting />
             {menu.groups.map((group) => (
               <Group key={group.id} group={group} onClear={handleClear} onSave={handleSave} />
             ))}

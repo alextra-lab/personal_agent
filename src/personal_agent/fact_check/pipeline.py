@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Awaitable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from importlib import resources
@@ -368,7 +368,7 @@ async def check_statement(
     sentence: str | None = None
     if result in ("wrong", "values_differ"):
         sentence = await _deciding_sentence(
-            model, statement.statement, first_passages, first, counts
+            model, statement.statement, first_passages, first, counts, limits
         )
     counts.verdicts[result] = counts.verdicts.get(result, 0) + 1
     return ItemResult(
@@ -392,6 +392,7 @@ async def check_answer(
     limits: Limits,
     *,
     today: date | None = None,
+    on_item: Callable[[ItemResult], Awaitable[None]] | None = None,
 ) -> list[ItemResult]:
     """Check each statement one after the other, inside the limits of the budget.
 
@@ -407,6 +408,7 @@ async def check_answer(
         counts: The counts of the run.
         limits: The thresholds of the judge.
         today: The date of today. Defaults to the UTC date.
+        on_item: Called with each finished item, so that a crash later in the run keeps what is done.
 
     Returns:
         The items, in the order of the statements.
@@ -426,11 +428,12 @@ async def check_answer(
             return result
 
         try:
-            items.append(
-                await check_statement(
-                    model, metered, statement, answer, today=day, counts=counts, limits=limits
-                )
+            item = await check_statement(
+                model, metered, statement, answer, today=day, counts=counts, limits=limits
             )
+            items.append(item)
+            if on_item is not None:
+                await on_item(item)
         except SearchUnavailableError:
             counts.reason = "search_unavailable"
             break

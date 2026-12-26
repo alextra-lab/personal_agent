@@ -203,8 +203,10 @@ async def get_lookup(user_id: UUID) -> Lookup:
                 text("SELECT lookup FROM fact_settings WHERE user_id = :u"), {"u": user_id}
             )
         ).scalar_one_or_none()
-    if value == "on" or value == "off":
-        return value
+    if value == "on":
+        return "on"
+    if value == "off":
+        return "off"
     return DEFAULT_LOOKUP
 
 

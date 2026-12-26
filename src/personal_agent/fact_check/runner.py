@@ -35,6 +35,7 @@ from personal_agent.config import settings
 from personal_agent.fact_check import store
 from personal_agent.fact_check.pipeline import (
     Counts,
+    ItemResult,
     Model,
     SearchResult,
     Statement,
@@ -230,7 +231,12 @@ async def run_job(job: Job, model: Model | None = None, search: Any = None) -> N
             if spent >= settings.fact_check_daily_usd_per_user:
                 counts.reason = "daily_limit"
             else:
-                items = await check_answer(
+                check_id = row.id
+
+                async def keep(item: ItemResult) -> None:
+                    await store.add_items(check_id, job.user_id, [item], origin=job.trigger)
+
+                await check_answer(
                     client,
                     search or _web_search(job.session_id, job.user_id),
                     DbBudget(row.id, job.user_id),
@@ -238,8 +244,8 @@ async def run_job(job: Job, model: Model | None = None, search: Any = None) -> N
                     answer.answer,
                     counts,
                     current_limits(),
+                    on_item=keep,
                 )
-                await store.add_items(row.id, job.user_id, items, origin=job.trigger)
             state, reason = ("failed", counts.reason) if counts.reason else ("done", "")
     except _Stop as stop:
         state, reason = "failed", stop.reason

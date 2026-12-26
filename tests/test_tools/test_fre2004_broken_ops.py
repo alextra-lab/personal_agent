@@ -228,6 +228,7 @@ async def test_one_bad_operation_does_not_refuse_the_call(
 
 def test_the_model_still_reads_the_full_schema_of_an_operation() -> None:
     registry = ToolRegistry()
+
     async def executor(**kwargs: Any) -> dict[str, Any]:
         return {}
 

@@ -501,9 +501,12 @@ def remove(outline: Outline | None, n: object) -> Change:
         if len(path) == 1:
             result = (*result[: path[0]], *result[path[0] + 1 :])
         else:
-            result = _put(
-                result, path[:1], lambda t, k=path[1]: replace(t, sub=(*t.sub[:k], *t.sub[k + 1 :]))
-            )
+            k = path[1]
+
+            def drop(top: Item, k: int = k) -> Item:
+                return replace(top, sub=(*top.sub[:k], *top.sub[k + 1 :]))
+
+            result = _put(result, path[:1], drop)
         lines.append(f"Removed {number_of(path)}: {item.text}")
     lines.reverse()
     return Change(result or None, tuple(lines), True)

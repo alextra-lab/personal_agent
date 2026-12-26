@@ -37,7 +37,11 @@ from personal_agent.transport.agui import transport
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 _MIGRATION = (
-    Path(__file__).resolve().parents[3] / "docker" / "postgres" / "migrations" / "0067_sessions_outline.sql"
+    Path(__file__).resolve().parents[3]
+    / "docker"
+    / "postgres"
+    / "migrations"
+    / "0067_sessions_outline.sql"
 )
 
 ALICE = UUID("20150000-0000-4000-8000-0000000000a1")
@@ -57,7 +61,9 @@ async def maker(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[async_sessionm
     admin = create_async_engine(settings.database_admin_url, poolclass=NullPool)
     async with admin.begin() as conn:
         code = "\n".join(
-            line for line in _MIGRATION.read_text().splitlines() if not line.lstrip().startswith("--")
+            line
+            for line in _MIGRATION.read_text().splitlines()
+            if not line.lstrip().startswith("--")
         )
         for statement in code.split(";"):
             if statement.strip():
@@ -112,7 +118,9 @@ def _ctx(user: UUID, session: UUID) -> TraceContext:
 async def _stored(maker: async_sessionmaker[AsyncSession], session: UUID) -> Any:
     async with maker() as db:
         return (
-            await db.execute(text("SELECT outline FROM sessions WHERE session_id = :s"), {"s": session})
+            await db.execute(
+                text("SELECT outline FROM sessions WHERE session_id = :s"), {"s": session}
+            )
         ).scalar_one()
 
 

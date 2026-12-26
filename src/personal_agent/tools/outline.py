@@ -184,9 +184,7 @@ async def _announce(ctx: TraceContext, session_id: UUID, outline: ol.Outline | N
 
         await emit_session_outline(session_id=str(session_id), outline=outline)
     except Exception as exc:  # noqa: BLE001 - the change is stored; only the live update is lost
-        log.warning(
-            "outline_event_failed", trace_id=ctx.trace_id, error_type=type(exc).__name__
-        )
+        log.warning("outline_event_failed", trace_id=ctx.trace_id, error_type=type(exc).__name__)
 
 
 outline_tool = ToolDefinition(

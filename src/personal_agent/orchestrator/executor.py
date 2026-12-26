@@ -900,9 +900,7 @@ async def _load_outline_block(ctx: ExecutionContext) -> str:
     except session_outline.NoSession:
         return ""  # a new conversation has no row yet
     except Exception as exc:  # noqa: BLE001 - the outline is an aid; a turn goes on without it
-        log.warning(
-            "outline_load_failed", trace_id=ctx.trace_id, error_type=type(exc).__name__
-        )
+        log.warning("outline_load_failed", trace_id=ctx.trace_id, error_type=type(exc).__name__)
         return ""
     return turn_block(outline) if outline else ""
 

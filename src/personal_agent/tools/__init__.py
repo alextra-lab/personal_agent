@@ -49,6 +49,7 @@ from personal_agent.tools.notes_tools import (
     notes_write_executor,
     notes_write_tool,
 )
+from personal_agent.tools.outline import outline_executor, outline_tool
 from personal_agent.tools.perplexity import (
     perplexity_query_executor,
     perplexity_query_tool,
@@ -57,7 +58,6 @@ from personal_agent.tools.personal_history import (
     recall_personal_history_executor,
     recall_personal_history_tool,
 )
-from personal_agent.tools.outline import outline_executor, outline_tool
 from personal_agent.tools.price_check import price_check_executor, price_check_tool
 from personal_agent.tools.registry import ToolRegistry
 from personal_agent.tools.service_probe import (

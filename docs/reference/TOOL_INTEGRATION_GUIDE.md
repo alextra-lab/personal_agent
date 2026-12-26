@@ -460,10 +460,15 @@ MCP tools inject their full JSON schema into every request. Native tools use the
 
 **Who may hold the tool (FRE-2007).** Decide this for every new tool. Ask: can a second signed-in
 user reach the text of another user with it (logs, captures, telemetry files, a database, the
-network inside the stack, the owner's accounts)? If yes, set `owner_only=True` on the
-`ToolDefinition`. The registry then lists it only in the owner's turn, the execution layer refuses it
-for any other identity (a helper too), and the skill catalog of another identity leaves out every
-skill that needs it. A tool of another identity needs no flag when it is scoped by `ctx.user_id`.
+network inside the stack)? If yes, set `closed_to_other_users=True` on the
+`ToolDefinition`. While `gateway_auth_enabled` is true, the registry then lists it only in the
+owner's turn, the execution layer refuses it for any other identity or for none (a helper too), and
+the skill catalog of another identity leaves out every skill that needs it. While the gateway does
+not check identities (dev, the eval stack), the tool stays open, so the eval stack measures the
+production tool set. A tool for the owner's own accounts (the calendar, FRE-1747) uses `owner_only=True`
+instead: it is closed to every turn but a verified owner's, authentication on or off. One predicate,
+`owner_context.tool_is_hidden`, decides both. A tool of another identity needs no flag when it is
+scoped by `ctx.user_id`.
 `tests/personal_agent/tools/test_fre2007_second_user_tools.py` holds the table of all tools and fails
 for a tool that is in neither set. An argument that only the owner may set (the network of
 `run_python`) goes in `OWNER_ONLY_ARGUMENTS` (`owner_context.py`).

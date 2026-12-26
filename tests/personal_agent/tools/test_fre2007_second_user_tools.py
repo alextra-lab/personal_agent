@@ -95,6 +95,12 @@ OPEN: dict[str, str] = {
 CALENDAR = {"calendar_list", "calendar_create", "calendar_update", "calendar_delete"}
 
 
+@pytest.fixture(autouse=True)
+def _identities_are_checked(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The gateway checks identities, as in production: a second user is a restricted turn."""
+    monkeypatch.setattr(settings, "gateway_auth_enabled", True)
+
+
 @pytest.fixture
 def registry(monkeypatch: pytest.MonkeyPatch) -> Iterator[ToolRegistry]:
     """The production registry with every gated tool on, as the owner's largest turn has it."""
@@ -140,7 +146,8 @@ def test_every_tool_is_in_the_table_and_the_marker_agrees_with_it(registry: Tool
     for name in names - CALENDAR:
         definition = registry.get_tool(name)
         assert definition is not None
-        assert definition[0].owner_only is (name in CLOSED), name
+        assert definition[0].closed_to_other_users is (name in CLOSED), name
+        assert definition[0].owner_only is False, name
     for name in CALENDAR:
         assert registry.get_tool(name)[0].owner_only is True  # type: ignore[index]
 
@@ -473,3 +480,101 @@ def test_a_helper_of_a_second_user_holds_no_closed_tool_and_no_skill_that_needs_
         "parameters"
     ]["properties"]["name"]["enum"]
     assert set(enum) < set(owner_enum)
+
+
+# -- identities are not checked (dev, the eval stack) -----------------------------------------------
+
+
+def _array(reg: ToolRegistry, owner: bool) -> list[dict[str, Any]]:
+    token = _as(owner)
+    try:
+        return primary_tool_definitions(reg, Mode.NORMAL, ())
+    finally:
+        reset_owner_turn(token)
+
+
+def test_with_auth_off_the_eval_gateway_holds_the_owner_tool_array_without_the_calendar(
+    registry: ToolRegistry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The eval stack measures the production tool set: no closed tool is lost there."""
+    owner = _array(registry, True)  # auth on, the owner's turn: the production array
+    monkeypatch.setattr(settings, "gateway_auth_enabled", False)
+    eval_array = _array(registry, False)  # auth off, nobody is the owner
+    without_calendar = [d for d in owner if d["function"]["name"] not in CALENDAR]
+    assert eval_array == without_calendar
+    assert set(CLOSED) - {"search_logs", "measure_model_latency", "probe_services"} <= {
+        d["function"]["name"] for d in eval_array
+    }
+    system_prompt, _, catalog = _first_call(registry)
+    assert catalog is None  # the skill catalog is not narrowed either
+
+
+def test_with_auth_off_the_calendar_tools_stay_owner_only(
+    registry: ToolRegistry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """FRE-1747: the calendar needs a verified owner, which auth off never gives."""
+    monkeypatch.setattr(settings, "gateway_auth_enabled", False)
+    names = {d["function"]["name"] for d in _array(registry, False)}
+    assert not names & CALENDAR
+    token = _as(True)
+    try:
+        assert CALENDAR <= {d.name for d in registry.list_tools(revealed=None)}
+    finally:
+        reset_owner_turn(token)
+
+
+@pytest.mark.asyncio
+async def test_with_auth_off_a_closed_tool_runs_and_network_reaches_the_card(
+    registry: ToolRegistry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "gateway_auth_enabled", False)
+    token = _as(False)
+    try:
+        ran = await _dispatch(_layer(registry, _transport()), "bash", _ARGUMENTS["bash"])
+        transport = _transport()
+        layer, executor = _run_python_layer(transport)
+        asked = await _dispatch(layer, "run_python", {"script": "print(1)", "network": True})
+    finally:
+        reset_owner_turn(token)
+    assert "not_available_to_identity" not in json.dumps(ran)
+    assert "not_available_to_identity" not in json.dumps(asked)
+    transport.request_tool_approval.assert_awaited_once()
+
+
+def test_with_auth_on_a_context_with_no_identity_is_closed(registry: ToolRegistry) -> None:
+    """Fail closed: nothing bound the owner mark, so the turn holds no closed tool."""
+    import contextvars
+
+    from personal_agent.owner_context import is_owner_turn, is_restricted_turn
+
+    def _in_an_empty_context() -> tuple[bool, bool, set[str]]:
+        names = {d.name for d in registry.list_tools(revealed=None)}
+        return is_owner_turn(), is_restricted_turn(), names
+
+    owner_mark, restricted, names = contextvars.Context().run(_in_an_empty_context)
+    assert owner_mark is False and restricted is True
+    assert not names & set(CLOSED)
+
+
+def test_a_helper_run_python_of_a_second_user_has_no_network_and_names_no_closed_tool(
+    registry: ToolRegistry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    layer = SimpleNamespace(registry=registry, governance_config=load_governance_config())
+    monkeypatch.setattr(sub_agent, "get_shared_tool_execution_layer", lambda: layer)
+    token = _as(False)
+    try:
+        second = sub_agent._build_tool_defs(["run_python", "web_search"]) or []
+    finally:
+        reset_owner_turn(token)
+    token = _as(True)
+    try:
+        owner = sub_agent._build_tool_defs(["run_python", "web_search"]) or []
+    finally:
+        reset_owner_turn(token)
+    cut = next(d for d in second if d["function"]["name"] == "run_python")["function"]
+    full = next(d for d in owner if d["function"]["name"] == "run_python")["function"]
+    assert "network" not in cut["parameters"]["properties"]
+    assert "network" in full["parameters"]["properties"]
+    text = json.dumps(second)
+    for form in _CLOSED_FORMS:
+        assert not re.search(form, text), f"{form!r} is in the helper definitions of a second user"

@@ -124,10 +124,6 @@ def _auth_on(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(scope_module, "_lookup_user_id", _lookup)
     monkeypatch.setattr(scope_module, "session_owners", _owners)
     monkeypatch.setattr(scope_module, "session_ids_of", _sessions_of)
-    # The sub-agent module imported the helper by name.
-    from personal_agent.gateway import sub_agent_capture_api
-
-    monkeypatch.setattr(sub_agent_capture_api, "session_ids_of", _sessions_of)
     yield
     gateway_auth._reset_token_registry()
 
@@ -160,6 +156,9 @@ def _logs() -> list[dict[str, Any]]:
             "message": "second user row on the same trace",
         },
         {"trace_id": "t-other", "user_id": str(OTHER), "message": "second user question"},
+        # FRE-2007 repair 3: rows that name a session and no user.
+        {"trace_id": "t-s1", "session_id": OWNER_SESSION, "message": "owner session, no user"},
+        {"trace_id": "t-s2", "session_id": OTHER_SESSION, "message": "second session, no user"},
     ]
 
 
@@ -171,7 +170,11 @@ def test_logs_a_second_user_reads_only_their_own_rows() -> None:
     with _client(FakeEs(_logs())) as client:
         resp = client.get("/api/v1/observations/recent", headers=_headers(PWA, OTHER_EMAIL))
     assert resp.status_code == 200
-    assert _messages(resp.json()) == {"second user question", "second user row on the same trace"}
+    assert _messages(resp.json()) == {
+        "second user question",
+        "second user row on the same trace",
+        "second session, no user",
+    }
 
 
 def test_logs_the_owner_reads_theirs_and_the_system_rows_but_not_the_second_user() -> None:
@@ -181,7 +184,43 @@ def test_logs_the_owner_reads_theirs_and_the_system_rows_but_not_the_second_user
         "owner question",
         "legacy owner row",
         "system row with no user",
+        "owner session, no user",
     }
+
+
+def test_logs_the_size_cut_does_not_swallow_a_row_of_a_second_user_with_a_session_and_no_user() -> (
+    None
+):
+    """Layer 1 keeps the rows of the caller's sessions, so thirty rows of others cannot crowd it."""
+    docs = [
+        *[
+            {"trace_id": f"a{i}", "session_id": OWNER_SESSION, "message": f"x{i}"}
+            for i in range(30)
+        ],
+        {"trace_id": "b", "session_id": OTHER_SESSION, "message": "mine"},
+    ]
+    with _client(FakeEs(docs)) as client:
+        resp = client.get(
+            "/api/v1/observations/recent?limit=20", headers=_headers(PWA, OTHER_EMAIL)
+        )
+    assert _messages(resp.json()) == {"mine"}
+
+
+def test_logs_the_size_cut_does_not_swallow_a_system_row_of_the_owner() -> None:
+    """The owner's query leaves out the sessions of others, so their rows cannot crowd it."""
+    docs = [
+        *[
+            {"trace_id": f"a{i}", "session_id": OTHER_SESSION, "message": f"x{i}"}
+            for i in range(30)
+        ],
+        {"trace_id": "b", "message": "system"},
+        {"trace_id": "c", "session_id": OWNER_SESSION, "message": "owner own"},
+    ]
+    with _client(FakeEs(docs)) as client:
+        resp = client.get(
+            "/api/v1/observations/recent?limit=20", headers=_headers(PWA, OWNER_EMAIL)
+        )
+    assert _messages(resp.json()) == {"system", "owner own"}
 
 
 def test_logs_a_trace_of_the_owner_gives_the_second_user_only_a_404() -> None:

@@ -36,7 +36,7 @@ from personal_agent.gateway.errors import service_unavailable
 from personal_agent.gateway.observation_scope import (
     ObservationScope,
     observation_scope,
-    session_ids_of,
+    session_clause,
     visible_rows,
     with_filter,
 )
@@ -117,25 +117,6 @@ def _flatten_hit(hit: dict[str, Any]) -> dict[str, Any]:
     return doc
 
 
-async def _scope_clause(request: Request, scope: ObservationScope) -> dict[str, Any] | None:
-    """Return the Elasticsearch filter that keeps the captures of the caller's sessions.
-
-    Args:
-        request: FastAPI request, for the session lookup.
-        scope: The rows that the caller may read.
-
-    Returns:
-        ``None`` for a service. For a user: the user's sessions. For the owner: every session
-        that another user does not own.
-    """
-    if scope.system:
-        return None
-    if scope.is_owner:
-        others = await session_ids_of(request, scope, others=True)
-        return {"bool": {"must_not": {"terms": {"session_id": others}}}} if others else None
-    return {"terms": {"session_id": await session_ids_of(request, scope, others=False)}}
-
-
 async def _search(
     es: Any,
     body: dict[str, Any],
@@ -159,7 +140,7 @@ async def _search(
         HTTPException(503): When the ES query fails.
     """
     try:
-        scoped = {**body, "query": with_filter(body["query"], await _scope_clause(request, scope))}
+        scoped = {**body, "query": with_filter(body["query"], await session_clause(request, scope))}
         resp = await es.search(index=_INDEX, body={**scoped, "_source": {"excludes": _NOT_SERVED}})
         hits = resp.get("hits", {}).get("hits", [])
         return await visible_rows(request, [_flatten_hit(h) for h in hits], scope)

@@ -34,7 +34,7 @@ class ExpandToolResultError(ToolError[ExpandCode]):
 
 expand_tool_result_tool = ToolDefinition(
     name="expand_tool_result",
-    owner_only=True,  # FRE-2007: it reaches text of other users
+    closed_to_other_users=True,  # FRE-2007: it reaches text of other users
     description=(
         "Retrieve the full verbatim bytes of a previously digested tool result from "
         "durable storage. Pass the `key` and `content_hash` shown in the digest "

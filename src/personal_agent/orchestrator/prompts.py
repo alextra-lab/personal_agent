@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
 from personal_agent.geo.turn_place import TurnPlace
-from personal_agent.owner_context import is_owner_turn
+from personal_agent.owner_context import is_owner_turn, is_restricted_turn
 
 if TYPE_CHECKING:
     from collections.abc import Collection
@@ -538,7 +538,7 @@ TOOL_USE_SYSTEM_PROMPT = TOOL_USE_NATIVE_PROMPT
 # Cache for tool awareness prompt (regenerated periodically)
 _tool_awareness_cache: str | None = None
 _tool_awareness_cache_time: float = 0.0
-_tool_awareness_cache_key: tuple[frozenset[str] | None, bool] | None = None
+_tool_awareness_cache_key: tuple[frozenset[str] | None, bool, bool] | None = None
 _TOOL_AWARENESS_CACHE_TTL = 60.0  # seconds
 # Safety valve, not a routine truncation path (FRE-1290) — every category in the
 # current registry is well under this; only a category that grows unboundedly
@@ -569,7 +569,11 @@ def get_tool_awareness_prompt(tool_names: Collection[str] | None = None) -> str:
     now = time.time()
     # FRE-2007: the registry lists a different set of tools in an owner turn, so the identity is
     # part of the key. A cached owner list is never served to another identity.
-    cache_key = (None if tool_names is None else frozenset(tool_names), is_owner_turn())
+    cache_key = (
+        None if tool_names is None else frozenset(tool_names),
+        is_owner_turn(),
+        is_restricted_turn(),
+    )
     if (
         _tool_awareness_cache
         and _tool_awareness_cache_key == cache_key

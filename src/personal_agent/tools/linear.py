@@ -104,7 +104,7 @@ _rate_log: dict[str, list[float]] = defaultdict(list)
 
 create_linear_issue_tool = ToolDefinition(
     name="create_linear_issue",
-    owner_only=True,  # FRE-2007: it reaches text of other users
+    closed_to_other_users=True,  # FRE-2007: it reaches text of other users
     description=(
         "Create a Linear issue in the FrenchForest team, in 'Needs Approval' state with the "
         "'PersonalAgent' and 'agent-filed' labels, so a human approves it before any work. "
@@ -172,7 +172,7 @@ create_linear_issue_tool = ToolDefinition(
 
 find_linear_issues_tool = ToolDefinition(
     name="find_linear_issues",
-    owner_only=True,  # FRE-2007: it reaches text of other users
+    closed_to_other_users=True,  # FRE-2007: it reaches text of other users
     description=(
         "Search Linear issues by title text, or list the issues in one workflow state, "
         "newest-updated first, with identifier, title, state, priority and URL. "
@@ -221,7 +221,7 @@ find_linear_issues_tool = ToolDefinition(
 
 list_linear_projects_tool = ToolDefinition(
     name="list_linear_projects",
-    owner_only=True,  # FRE-2007: it reaches text of other users
+    closed_to_other_users=True,  # FRE-2007: it reaches text of other users
     description=(
         "List the FrenchForest team's Linear projects with id, name, state, URL and the first "
         "200 characters of each description. "
@@ -243,7 +243,7 @@ list_linear_projects_tool = ToolDefinition(
 
 create_linear_project_tool = ToolDefinition(
     name="create_linear_project",
-    owner_only=True,  # FRE-2007: it reaches text of other users
+    closed_to_other_users=True,  # FRE-2007: it reaches text of other users
     description=(
         "Create a new Linear project in the FrenchForest team and return its id, name and URL. "
         "Use it only when a body of related issues needs a container that does not exist yet. "

@@ -187,31 +187,73 @@ async def session_ids_of(request: Request, scope: ObservationScope, *, others: b
         return [str(row[0]) for row in result]
 
 
-def user_clause(scope: ObservationScope) -> dict[str, Any] | None:
-    """Return the Elasticsearch filter for the rows that carry a ``user_id``.
+async def session_clause(request: Request, scope: ObservationScope) -> dict[str, Any] | None:
+    """Return the Elasticsearch filter for rows that name only a ``session_id``.
+
+    A user reads the rows of the user's own sessions. The owner reads every row except those of
+    the sessions of other users, so a row of no session stays visible. Nobody reads the rows of
+    a session that another user owns.
 
     Args:
+        request: The request, for the session lookup.
         scope: The caller's scope.
 
     Returns:
-        ``None`` for a service. A ``term`` for a user. For the owner a ``bool`` that also lets
-        through a row with no ``user_id`` and a row with the legacy zero user.
+        ``None`` for a service (and for an owner with no other user's session).
+    """
+    if scope.system or scope.user_id is None:
+        return None
+    if scope.is_owner:
+        others = await session_ids_of(request, scope, others=True)
+        return {"bool": {"must_not": {"terms": {"session_id": others}}}} if others else None
+    return {"terms": {"session_id": await session_ids_of(request, scope, others=False)}}
+
+
+async def user_clause(request: Request, scope: ObservationScope) -> dict[str, Any] | None:
+    """Return the Elasticsearch filter for rows that may carry a ``user_id`` (agent-logs).
+
+    A row with a ``user_id`` belongs to that user. A row with none goes by its session, as in
+    :func:`row_visible`, so the query keeps the same rows that the second check keeps and the
+    size cut of the session list cannot hide a row of the caller:
+
+    * a user: the user's rows, and the rows with no ``user_id`` in a session of the user;
+    * the owner: the owner's rows, the legacy zero user, and the rows with no ``user_id`` that are
+      in no session of another user.
+
+    Args:
+        request: The request, for the session lookup.
+        scope: The caller's scope.
+
+    Returns:
+        ``None`` for a service, otherwise the filter.
     """
     if scope.system or scope.user_id is None:
         return None
     own = {"term": {"user_id": str(scope.user_id)}}
     if not scope.is_owner:
-        return own
+        mine = await session_ids_of(request, scope, others=False)
+        in_my_session = {
+            "bool": {
+                "must_not": [{"exists": {"field": "user_id"}}],
+                "filter": [{"terms": {"session_id": mine}}],
+            }
+        }
+        return {"bool": {"should": [own, in_my_session], "minimum_should_match": 1}}
+    others = await session_ids_of(request, scope, others=True)
     return {
         "bool": {
-            "should": [
-                own,
-                {"term": {"user_id": _LEGACY_ZERO_USER}},
-                {"bool": {"must_not": {"exists": {"field": "user_id"}}}},
-            ],
+            "should": [own, {"term": {"user_id": _LEGACY_ZERO_USER}}, _no_user_row(others)],
             "minimum_should_match": 1,
         }
     }
+
+
+def _no_user_row(others: list[str]) -> dict[str, Any]:
+    """Match a row with no ``user_id`` that is in no session of another user."""
+    must_not: list[dict[str, Any]] = [{"exists": {"field": "user_id"}}]
+    if others:
+        must_not.append({"terms": {"session_id": others}})
+    return {"bool": {"must_not": must_not}}
 
 
 def with_filter(query: dict[str, Any], clause: dict[str, Any] | None) -> dict[str, Any]:

@@ -24,7 +24,7 @@ from personal_agent.brainstem import ModeManager, get_mode_manager
 from personal_agent.config import load_governance_config, settings
 from personal_agent.config.governance_loader import LiveGovernanceConfig
 from personal_agent.governance.models import GovernanceConfig, Mode
-from personal_agent.owner_context import OWNER_ONLY_ARGUMENTS, is_owner_turn
+from personal_agent.owner_context import closed_arguments, tool_is_hidden
 from personal_agent.probe_context import is_probe_turn
 from personal_agent.telemetry import (
     POLICY_VIOLATION,
@@ -1295,7 +1295,9 @@ class ToolExecutionLayer:
         # 1a. FRE-1747: a tool of the owner's own account runs for the owner's turn only. This is
         # the one call path of the primary and of every sub-agent, so a call from any other
         # identity is refused here even when the model names a tool it was never offered.
-        if tool_def.owner_only and not is_owner_turn():
+        if tool_is_hidden(
+            owner_only=tool_def.owner_only, closed_to_other_users=tool_def.closed_to_other_users
+        ):
             log.warning(
                 POLICY_VIOLATION,
                 tool_name=tool_name,
@@ -1318,11 +1320,7 @@ class ToolExecutionLayer:
         # Docker network of the services) is for the owner's turn only. The sandbox with no
         # network stays open to every identity. The refusal comes before the permission card, so
         # no one is asked to approve a call that cannot run.
-        if (
-            tool_name in OWNER_ONLY_ARGUMENTS
-            and not is_owner_turn()
-            and any(_argument_is_on(arguments.get(arg)) for arg in OWNER_ONLY_ARGUMENTS[tool_name])
-        ):
+        if any(_argument_is_on(arguments.get(arg)) for arg in closed_arguments(tool_name)):
             log.warning(
                 POLICY_VIOLATION,
                 tool_name=tool_name,

@@ -15,7 +15,7 @@ from collections.abc import AsyncIterator
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -112,6 +112,19 @@ async def world(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[_World, 
         {"trace_id": "t-owner", "user_id": str(w.owner), "event": "owner_q", "@timestamp": now},
         {"trace_id": "t-other", "user_id": str(w.other), "event": "other_q", "@timestamp": now},
         {"trace_id": "t-system", "event": "system_row", "@timestamp": now},
+        # Rows with a session and no user: the owner of the session decides (FRE-2007).
+        {
+            "trace_id": "t-so",
+            "session_id": str(w.owner_session),
+            "event": "owner_session_row",
+            "@timestamp": now,
+        },
+        {
+            "trace_id": "t-sx",
+            "session_id": str(w.other_session),
+            "event": "other_session_row",
+            "@timestamp": now,
+        },
     ]
     captures = [
         {
@@ -211,9 +224,15 @@ async def test_logs_on_a_real_index(world: tuple[_World, FastAPI]) -> None:
     second = await _call(app, "/observations/recent", PWA, OTHER_EMAIL)
     owner = await _call(app, "/observations/recent", PWA, OWNER_EMAIL)
     service = await _call(app, "/observations/recent", SERVICE)
-    assert {r["event"] for r in second.json()} == {"other_q"}
-    assert {r["event"] for r in owner.json()} == {"owner_q", "system_row"}
-    assert {r["event"] for r in service.json()} == {"owner_q", "other_q", "system_row"}
+    assert {r["event"] for r in second.json()} == {"other_q", "other_session_row"}
+    assert {r["event"] for r in owner.json()} == {"owner_q", "system_row", "owner_session_row"}
+    assert {r["event"] for r in service.json()} == {
+        "owner_q",
+        "other_q",
+        "system_row",
+        "owner_session_row",
+        "other_session_row",
+    }
     foreign = await _call(app, "/observations/t-owner", PWA, OTHER_EMAIL)
     assert foreign.status_code == 404
 

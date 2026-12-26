@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any
 
 from personal_agent.config import settings
 from personal_agent.config.env_loader import Environment
-from personal_agent.owner_context import OWNER_ONLY_ARGUMENTS, is_owner_turn
+from personal_agent.owner_context import closed_arguments, is_restricted_turn
 from personal_agent.telemetry import get_logger
 
 if TYPE_CHECKING:
@@ -143,7 +143,7 @@ def _without_owner_only_arguments(definitions: list[dict[str, Any]]) -> list[dic
     """
     out: list[dict[str, Any]] = []
     for definition in definitions:
-        closed = OWNER_ONLY_ARGUMENTS.get(definition["function"]["name"], ())
+        closed = closed_arguments(definition["function"]["name"])
         parameters = definition["function"].get("parameters", {})
         properties = parameters.get("properties", {})
         if any(arg in properties for arg in closed):
@@ -156,6 +156,26 @@ def _without_owner_only_arguments(definitions: list[dict[str, Any]]) -> list[dic
             }
         out.append(definition)
     return out
+
+
+def without_closed_text(
+    definitions: list[dict[str, Any]], held: Collection[str]
+) -> list[dict[str, Any]]:
+    """Cut from tool definitions what a restricted turn must not read (FRE-2007).
+
+    The arguments that only the owner's turn may set go, and so do the sentences that name a tool
+    the turn does not hold. A turn that is not restricted gets the definitions back unchanged.
+
+    Args:
+        definitions: The tool definitions. Not mutated.
+        held: The names of the tools that the turn holds.
+
+    Returns:
+        The definitions for the turn.
+    """
+    if not is_restricted_turn():
+        return definitions
+    return _without_unheld_cross_references(_without_owner_only_arguments(definitions), held)
 
 
 def _without_unheld_cross_references(
@@ -215,13 +235,14 @@ def primary_tool_definitions(
             *base,
             *(tool for tool in with_revealed if tool["function"]["name"] not in base_names),
         ]
-    if probe_tools is None and is_owner_turn():
+    if probe_tools is None and not is_restricted_turn():
         return base
     # FRE-2007: a turn of another identity is offered the tools that the registry lists for it
     # (``owner_only`` tools are not in ``base``). It is not told to use a tool it does not hold, and
     # ``read_skill`` offers only the skills whose tools it holds, as a probe turn does.
+    base = _without_owner_only_arguments(base)
     probe = (
-        _without_owner_only_arguments(base)
+        base
         if probe_tools is None
         else [tool for tool in base if tool["function"]["name"] in set(probe_tools)]
     )
@@ -283,7 +304,7 @@ def catalog_tool_names(
         needs a tool that is closed to it.
     """
     if probe_tools is None:
-        if is_owner_turn():
+        if not is_restricted_turn():
             return None
         return frozenset(
             tool["function"]["name"]

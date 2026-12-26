@@ -119,7 +119,7 @@ async def get_recent_observations(
     query: dict[str, Any] = {
         "size": min(limit, 200),
         "sort": [{"@timestamp": {"order": "desc"}}],
-        "query": with_filter({"match_all": {}}, user_clause(scope)),
+        "query": with_filter({"match_all": {}}, await user_clause(request, scope)),
     }
 
     try:
@@ -159,7 +159,7 @@ async def get_observation(
     log.info("gateway_observations_get", trace_id=trace_id, token_name=token.name)
 
     query: dict[str, Any] = {
-        "query": with_filter({"term": {"trace_id": trace_id}}, user_clause(scope)),
+        "query": with_filter({"term": {"trace_id": trace_id}}, await user_clause(request, scope)),
         "sort": [{"@timestamp": {"order": "asc"}}],
         "size": 500,
     }
@@ -217,7 +217,7 @@ async def query_observations(
     query: dict[str, Any] = {
         "size": min(body.limit, 500),
         "sort": [{"@timestamp": {"order": "desc"}}],
-        "query": with_filter({"bool": {"must": must_clauses}}, user_clause(scope)),
+        "query": with_filter({"bool": {"must": must_clauses}}, await user_clause(request, scope)),
     }
 
     try:

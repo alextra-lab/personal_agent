@@ -416,7 +416,7 @@ _ES_MODES = ["NORMAL", "ALERT", "DEGRADED", "RECOVERY"]
 
 search_logs_tool = ToolDefinition(
     name="search_logs",
-    owner_only=True,  # FRE-2007: it reaches text of other users
+    closed_to_other_users=True,  # FRE-2007: it reaches text of other users
     description=_render_search_description(),
     category="read_only",
     parameters=[
@@ -513,7 +513,7 @@ search_logs_tool = ToolDefinition(
 
 measure_model_latency_tool = ToolDefinition(
     name="measure_model_latency",
-    owner_only=True,  # FRE-2007: it reaches text of other users
+    closed_to_other_users=True,  # FRE-2007: it reaches text of other users
     description=_render_latency_description(),
     category="read_only",
     parameters=[

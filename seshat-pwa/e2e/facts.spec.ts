@@ -184,6 +184,12 @@ const redItems = () => [
   item('c', 'World Fair of 1889', { verdict: 'confirmed', found: null }),
 ];
 
+/** The colour of the page, from the theme token. */
+async function pageBackground(page: Page): Promise<string> {
+  const triplet = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--bg').trim());
+  return `rgb(${triplet.split(/\s+/).join(', ')})`;
+}
+
 async function shot(page: Page, name: string): Promise<void> {
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/${name}.png` });
 }
@@ -243,6 +249,13 @@ for (const scheme of ['light', 'dark'] as const) {
       const box = (await icon.boundingBox())!;
       expect(box.width).toBeGreaterThanOrEqual(44);
       expect(box.height).toBeGreaterThanOrEqual(44);
+      // Small and without a background: an 18 px sign, a 12 px number, nothing behind them.
+      const look = await icon.evaluate((n) => {
+        const cs = getComputedStyle(n);
+        const svg = n.querySelector('svg')!.getBoundingClientRect();
+        return { bg: cs.backgroundColor, font: cs.fontSize, w: svg.width, h: svg.height };
+      });
+      expect(look).toEqual({ bg: 'rgba(0, 0, 0, 0)', font: '12px', w: 18, h: 18 });
       expect((await header.boundingBox())!.height).toBe(plainHeight);
       // The lock mark and the title stay inside the header, and nothing scrolls sideways.
       const title = (await page.getByTestId('header-title').boundingBox())!;
@@ -253,14 +266,14 @@ for (const scheme of ['light', 'dark'] as const) {
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
       await shot(page, `${scheme}-1-chat-red`);
 
-      // Contrast of the red icon and the red line, text on its own tint.
-      for (const el of [icon, page.getByTestId('facts-line')]) {
-        const [fg, bg] = await el.evaluate((n) => {
-          const cs = getComputedStyle(n);
-          return [cs.color, cs.backgroundColor];
-        });
-        expect(contrastRatio(fg, bg), `${scheme} red ${fg} on ${bg}`).toBeGreaterThanOrEqual(4.5);
-      }
+      // Contrast of the red sign and number on the page, and of the muted line text. No pill, no box.
+      const pageBg = await pageBackground(page);
+      const redFg = await icon.evaluate((n) => getComputedStyle(n).color);
+      expect(contrastRatio(redFg, pageBg), `${scheme} red ${redFg} on ${pageBg}`).toBeGreaterThanOrEqual(4.5);
+      const lineFg = await page.getByTestId('facts-line').evaluate((n) => getComputedStyle(n).color);
+      expect(contrastRatio(lineFg, pageBg), `${scheme} line ${lineFg} on ${pageBg}`).toBeGreaterThanOrEqual(4.5);
+      const warnFg = await page.getByTestId('facts-line').locator('span.text-bad').evaluate((n) => getComputedStyle(n).color);
+      expect(contrastRatio(warnFg, pageBg)).toBeGreaterThanOrEqual(4.5);
       const markBg = await page.locator('mark.fact-mark').first().evaluate((n) => getComputedStyle(n).backgroundColor);
       const markFg = await page.locator('mark.fact-mark').first().evaluate((n) => getComputedStyle(n).color);
       expect(contrastRatio(markFg, markBg)).toBeGreaterThanOrEqual(4.5);
@@ -275,13 +288,17 @@ for (const scheme of ['light', 'dark'] as const) {
       await expect(page.getByTestId('facts-line')).toHaveText('1 fact checked, all confirmed');
       expect((await icon.boundingBox())!.width).toBeGreaterThanOrEqual(44);
       await expect(page.locator('mark.fact-mark')).toHaveCount(0);
-      for (const el of [icon, page.getByTestId('facts-line')]) {
-        const [fg, bg] = await el.evaluate((n) => {
-          const cs = getComputedStyle(n);
-          return [cs.color, cs.backgroundColor];
-        });
-        expect(contrastRatio(fg, bg), `${scheme} green ${fg} on ${bg}`).toBeGreaterThanOrEqual(4.5);
-      }
+      const pageBg = await pageBackground(page);
+      const greenFg = await icon.evaluate((n) => getComputedStyle(n).color);
+      expect(contrastRatio(greenFg, pageBg), `${scheme} green ${greenFg} on ${pageBg}`).toBeGreaterThanOrEqual(4.5);
+      const lineGreen = await page.getByTestId('facts-line').locator('span.text-ok').evaluate((n) => getComputedStyle(n).color);
+      expect(contrastRatio(lineGreen, pageBg)).toBeGreaterThanOrEqual(4.5);
+      // The line is plain: no box, no background, no border.
+      const box = await page.getByTestId('facts-line').evaluate((n) => {
+        const cs = getComputedStyle(n);
+        return { bg: cs.backgroundColor, border: cs.borderTopWidth, size: cs.fontSize };
+      });
+      expect(box).toEqual({ bg: 'rgba(0, 0, 0, 0)', border: '0px', size: '12px' });
       await shot(page, `${scheme}-2-chat-green`);
 
       await page.unrouteAll({ behavior: 'ignoreErrors' });
@@ -305,6 +322,14 @@ for (const scheme of ['light', 'dark'] as const) {
       await expect(link).toHaveAttribute('href', 'https://example.org/tower');
       // The mark of a quote that is inside a link is never placed: the confirmed item has none anyway.
       await expect(page.getByTestId('facts-line')).toHaveText('3 facts checked, 2 to review');
+      // The touch area of the line is 44 px, and the line does not move the lines around it.
+      expect((await page.getByTestId('facts-line').boundingBox())!.height).toBeGreaterThanOrEqual(44);
+      const text = (await page.getByTestId('facts-line').locator('span').last().boundingBox())!;
+      const lastParagraph = (await page.locator('[data-answer-trace] p').last().boundingBox())!;
+      expect(text.height).toBeLessThanOrEqual(20);
+      const gap = text.y - (lastParagraph.y + lastParagraph.height);
+      expect(gap, 'the line sits close under the answer').toBeGreaterThanOrEqual(2);
+      expect(gap).toBeLessThanOrEqual(16);
 
       await page.getByTestId('facts-line').click();
       await expect(page).toHaveURL(/\/facts\?session=/);

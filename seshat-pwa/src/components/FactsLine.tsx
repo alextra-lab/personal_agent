@@ -1,6 +1,6 @@
 /**
  * The line under an answer (FRE-2011): "3 facts checked, 1 to review" or "... all confirmed". It opens the
- * Facts view of the conversation. Nothing shows while the check runs or when it found nothing to check.
+ * Facts view of the conversation. Plain text, no box. Nothing shows while the check runs or when it found nothing to check.
  */
 
 'use client';
@@ -21,19 +21,25 @@ export function FactsLine({ traceId }: { traceId: string | undefined }) {
 
   const open = check.items.some(needsReview);
   const confirmed = !open && check.items.every((i) => i.verdict === 'confirmed');
-  const tone = open
-    ? 'border-bad/30 bg-bad-bg text-bad'
-    : confirmed
-      ? 'border-ok/30 bg-ok-bg text-ok'
-      : 'border-line bg-surface text-ink-muted';
 
+  // One plain line, in the style of "Completed · 2 phases · 12s" (small, muted), with a 14 px sign in colour.
+  // The 44 px touch area is padding with an equal negative margin: it overlaps the free space around the
+  // line and moves no other line. Later siblings (the rating, the time) paint over the overlap.
   return (
     <Link
       href={`/facts?session=${encodeURIComponent(facts.sessionId)}`}
       data-testid="facts-line"
-      className={`mt-2 inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-3.5 text-[15px] font-semibold ${tone}`}
+      className="mt-[-6px] -mb-3.5 flex w-fit items-center gap-1.5 py-3.5 text-xs text-ink-muted hover:text-ink"
     >
-      {open ? <WarnGlyph size={18} /> : confirmed ? <OkGlyph size={18} /> : null}
+      {open ? (
+        <span className="text-bad">
+          <WarnGlyph size={14} />
+        </span>
+      ) : confirmed ? (
+        <span className="text-ok">
+          <OkGlyph size={14} />
+        </span>
+      ) : null}
       <span>{line}</span>
     </Link>
   );

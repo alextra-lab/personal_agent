@@ -260,6 +260,8 @@ const CODE_TEXT: Record<string, string> = {
   text_not_in_answer:
     'This text was not found in the answer as it was written. Select plain words inside one paragraph.',
   correction_needed: 'Write the correction first.',
+  ask_limit: 'The limit of checks on demand for this answer is reached.',
+  private_check_failed: 'The privacy check did not answer, so nothing was searched. Try again later.',
   private_text: 'This looks private, so it is not searched on the internet.',
 };
 

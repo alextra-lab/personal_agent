@@ -58,6 +58,7 @@ from personal_agent.memory.protocol_adapter import MemoryServiceAdapter
 from personal_agent.memory.service import MemoryService
 from personal_agent.request_gateway.context import assemble_context
 from personal_agent.request_gateway.types import Complexity, IntentResult, TaskType
+from tests.personal_agent.memory._stance_user import bind_stance_user
 
 pytestmark = pytest.mark.integration
 
@@ -97,7 +98,7 @@ async def owner_service():
         assert service.driver is not None
         async with service.driver.session() as s:
             await s.run(
-                "MATCH (:Person {is_owner: true})-[r:HAS_STANCE]->(e:Entity)"
+                "MATCH (:Person {user_id: '00000000-0000-0000-0000-00000000ad26'})-[r:HAS_STANCE]->(e:Entity)"
                 " WHERE e.name IN $names DELETE r",
                 names=names_to_clean,
             )
@@ -108,7 +109,9 @@ async def owner_service():
 
     await _cleanup()
     async with service.driver.session() as s:
-        result = await s.run("MATCH (p:Person {is_owner: true}) RETURN count(p) AS n")
+        result = await s.run(
+            "MATCH (p:Person {user_id: '00000000-0000-0000-0000-00000000ad26'}) RETURN count(p) AS n"
+        )
         record = await result.single()
         if record is None or record["n"] == 0:
             await s.run(
@@ -116,6 +119,7 @@ async def owner_service():
                 user_id=str(_OWNER_UID),
             )
 
+    await bind_stance_user(service, _OWNER_UID)
     yield service
 
     await _cleanup()

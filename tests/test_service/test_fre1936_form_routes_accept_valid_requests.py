@@ -60,6 +60,11 @@ def launched() -> Iterator[dict[str, Any]]:
         patch.object(
             app_module, "_resolve_session_effort", AsyncMock(return_value=("medium", "default"))
         ),
+        patch.object(
+            app_module,
+            "_resolve_session_visibility",
+            AsyncMock(side_effect=lambda _sid, supplied, _uid: supplied or "private"),
+        ),
     ):
         yield captured
 
@@ -99,4 +104,28 @@ def test_form_without_a_required_field_is_still_refused(launched: dict[str, Any]
     """Seeded negative: the parser change did not turn the route into one that accepts anything."""
     response = _client().post("/chat/stream", files={"message": (None, "no session")})
     assert response.status_code == 422
+    assert launched == {}
+
+
+def test_the_visibility_field_reaches_the_turn_and_a_wrong_value_is_refused(
+    launched: dict[str, Any],
+) -> None:
+    """FRE-674: ``group`` is parsed from the form (default ``private``); any other value is a 422."""
+    sid = str(uuid4())
+    ok = _client().post(
+        "/chat/stream", data={"message": "m", "session_id": sid, "visibility": "group"}
+    )
+    assert ok.status_code == 200, ok.text
+    assert launched["session_visibility"] == "group"
+    assert ok.json()["visibility"] == "group"
+    launched.clear()
+    default = _client().post("/chat/stream", data={"message": "m", "session_id": sid})
+    assert default.json()["visibility"] == "private"
+    assert launched["session_visibility"] == "private"
+    launched.clear()
+    for bad in ("public", "private:x", "Group"):
+        refused = _client().post(
+            "/chat/stream", data={"message": "m", "session_id": sid, "visibility": bad}
+        )
+        assert refused.status_code == 422
     assert launched == {}

@@ -15,8 +15,10 @@ class Visibility(str, Enum):
     """Memory node visibility scope (FRE-229 / ADR-0064 §D6).
 
     Stored as a plain string property on Neo4j nodes for cheap WHERE filtering.
-    The PRIVATE level is reserved for a follow-up classification ticket; nodes
-    are never tagged private in the current slice.
+    FRE-674: every writer marks a conversation (Turn, Session) ``private:<user_id>``; no
+    writer gives ``group`` by itself. ``group`` stays readable on purpose (the owner's rule:
+    a user reads ``group``, ``public`` and their own private nodes). A node with NO mark is
+    not readable by anyone: a missing mark is a fault, not a permission.
 
     Attributes:
         PUBLIC: Visible to everyone, including unauthenticated CLI paths.
@@ -27,6 +29,54 @@ class Visibility(str, Enum):
     PUBLIC = "public"
     GROUP = "group"
     PRIVATE = "private"
+
+
+# The mark of a node that nobody can read: a write with no known user, and a turn that has no
+# session. No caller has this id, and it never equals the empty id of an unauthenticated caller.
+UNOWNED_MARK = "private:none"
+_NIL_UUID = "00000000-0000-0000-0000-000000000000"
+
+
+# The value that belongs to one conversation (FRE-674). A new conversation is ``private``; its
+# user may choose ``group`` before the first message. After that the value is fixed.
+ConversationVisibility = Literal["private", "group"]
+DEFAULT_CONVERSATION_VISIBILITY: ConversationVisibility = "private"
+
+
+def conversation_mark(visibility: str | None, user_id: UUID | str | None) -> str:
+    """Return the graph mark of a conversation (FRE-674).
+
+    Args:
+        visibility: ``private`` or ``group``. ``None`` or any other value is ``private``
+            (a missing value is never a permission).
+        user_id: The user of the conversation.
+
+    Returns:
+        ``group`` when the conversation is shared and the user is known, ``private:<user_id>``
+        for a private conversation, and :data:`UNOWNED_MARK` when the user is not known (the
+        node is then readable by nobody, also in a group conversation).
+    """
+    mark = private_marker(user_id)
+    if mark == UNOWNED_MARK:
+        return mark
+    return "group" if visibility == "group" else mark
+
+
+def private_marker(user_id: UUID | str | None) -> str:
+    """Return the visibility mark of a node that belongs to one user (FRE-674).
+
+    Args:
+        user_id: The user of the conversation. ``None``, an empty value and the nil UUID (the
+            id that an old capture file without a user gets) are an unknown user.
+
+    Returns:
+        ``private:<user_id>``, or :data:`UNOWNED_MARK` when the user is not known (the node is
+        then readable by nobody).
+    """
+    text = str(user_id).strip() if user_id is not None else ""
+    if not text or text == _NIL_UUID:
+        return UNOWNED_MARK
+    return f"private:{text}"
 
 
 class Entity(BaseModel):

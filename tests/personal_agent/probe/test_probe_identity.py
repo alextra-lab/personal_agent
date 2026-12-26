@@ -274,6 +274,7 @@ def test_no_request_field_or_header_sets_the_marker_on_chat_stream() -> None:
             AsyncMock(return_value=("sel", "default")),
         ),
         patch.object(app_module, "_resolve_session_effort", AsyncMock(return_value=("low", "x"))),
+        patch.object(app_module, "_resolve_session_visibility", AsyncMock(return_value="private")),
         TestClient(_main_app(), raise_server_exceptions=False) as client,
     ):
         owner = client.post(

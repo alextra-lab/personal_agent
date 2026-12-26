@@ -373,6 +373,7 @@ def stream_stubs() -> Iterator[dict[str, Any]]:
         patch.object(
             app_module, "_resolve_session_effort", AsyncMock(return_value=("medium", "default"))
         ),
+        patch.object(app_module, "_resolve_session_visibility", AsyncMock(return_value="private")),
     ):
         yield {"spawned": spawned, "dedup": dedup, "registry": registry}
     app_module.app.dependency_overrides.pop(get_request_user, None)
@@ -466,6 +467,9 @@ async def test_the_started_turn_has_its_own_trace_id_in_the_claim_the_record_and
     )
     monkeypatch.setattr(
         app_module, "_resolve_session_effort", AsyncMock(return_value=("medium", "default"))
+    )
+    monkeypatch.setattr(
+        app_module, "_resolve_session_visibility", AsyncMock(return_value="private")
     )
 
     # The ending turn runs inside a span of its own request. The new turn must not inherit it.
@@ -586,6 +590,9 @@ async def test_the_started_turn_gets_the_place_of_the_newest_send(
     )
     monkeypatch.setattr(
         app_module, "_resolve_session_effort", AsyncMock(return_value=("standard", "default"))
+    )
+    monkeypatch.setattr(
+        app_module, "_resolve_session_visibility", AsyncMock(return_value="private")
     )
     launch = replace(_launch(str(uuid4())), client_timezone="Asia/Tokyo")
     assert await app_module._start_queued_turn(launch) is not None

@@ -3906,6 +3906,8 @@ def _write_task_capture(ctx: ExecutionContext, *, outcome: str) -> None:
             tool_results=ctx.tool_results,
             user_id=ctx.user_id,
             eval_mode=ctx.eval_mode,
+            # FRE-674: the value of the conversation, from its session row.
+            session_visibility="group" if ctx.session_visibility == "group" else "private",
             # ADR-0125 D3 (FRE-1004). The turn evidence is stamped with the
             # turn's real primary-call count here, at the only point it is
             # known; the record itself still describes call 0 alone.
@@ -7301,6 +7303,7 @@ async def step_init(
                                     stances = await memory_service.query_current_stances(
                                         entity_names,
                                         authenticated=ctx.authenticated,
+                                        user_id=ctx.user_id,
                                         trace_id=ctx.trace_id,
                                     )
                                     ctx.memory_context.extend(
@@ -7431,6 +7434,7 @@ async def step_init(
                         behavioural_stances = await memory_service.query_current_stances(
                             list(CURATED_BEHAVIOURAL_STANCE_TARGETS),
                             authenticated=ctx.authenticated,
+                            user_id=ctx.user_id,
                             trace_id=ctx.trace_id,
                         )
                         behavioural_items = _behavioural_stance_context_items(behavioural_stances)

@@ -23,6 +23,7 @@ import pytest_asyncio
 
 from personal_agent.memory.models import Stance
 from personal_agent.memory.service import MemoryService
+from tests.personal_agent.memory._stance_user import bind_stance_user
 
 pytestmark = pytest.mark.integration
 
@@ -41,12 +42,16 @@ async def owner_service():
     assert service.driver is not None
     async with service.driver.session() as s:
         await s.run(
-            "MATCH (:Person {is_owner: true})-[r:HAS_STANCE]->(:Entity {name: 'FRE1018_Sorbet'})"
+            "MATCH (:Person {user_id: '00000000-0000-0000-0000-00000000ad26'})-[r:HAS_STANCE]->(:Entity {name: 'FRE1018_Sorbet'})"
             " DELETE r"
         )
         await s.run("MATCH (e:Entity {name: 'FRE1018_Sorbet'}) DETACH DELETE e")
-        await s.run("MATCH (p:Person {is_owner: true}) RETURN p LIMIT 1")
-        result = await s.run("MATCH (p:Person {is_owner: true}) RETURN count(p) AS n")
+        await s.run(
+            "MATCH (p:Person {user_id: '00000000-0000-0000-0000-00000000ad26'}) RETURN p LIMIT 1"
+        )
+        result = await s.run(
+            "MATCH (p:Person {user_id: '00000000-0000-0000-0000-00000000ad26'}) RETURN count(p) AS n"
+        )
         record = await result.single()
         if record is None or record["n"] == 0:
             await s.run(
@@ -55,11 +60,12 @@ async def owner_service():
             )
         await s.run("CREATE (:Entity {name: 'FRE1018_Sorbet', class: 'World'})")
 
+    await bind_stance_user(service, _OWNER_UID)
     yield service
 
     async with service.driver.session() as s:
         await s.run(
-            "MATCH (:Person {is_owner: true})-[r:HAS_STANCE]->(:Entity {name: 'FRE1018_Sorbet'})"
+            "MATCH (:Person {user_id: '00000000-0000-0000-0000-00000000ad26'})-[r:HAS_STANCE]->(:Entity {name: 'FRE1018_Sorbet'})"
             " DELETE r"
         )
         await s.run("MATCH (e:Entity {name: 'FRE1018_Sorbet'}) DETACH DELETE e")
@@ -162,9 +168,7 @@ async def test_ac5_query_text_only_reaches_sorbet_history(owner_service: MemoryS
     fake_app.memory_service = owner_service
     with patch.dict("sys.modules", {"personal_agent.service.app": fake_app}):
         ctx = TraceContext(trace_id="ac5-qtext-trace", user_id=_OWNER_UID, authenticated=True)
-        output = await search_memory_executor(
-            query="FRE1018_Sorbet", include_history=True, ctx=ctx
-        )
+        output = await search_memory_executor(query="FRE1018_Sorbet", include_history=True, ctx=ctx)
 
     assert "FRE1018_Sorbet" in output["stance_history"]
     assert len(output["stance_history"]["FRE1018_Sorbet"]) == 2

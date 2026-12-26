@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
+from personal_agent.memory.models import conversation_mark
 from personal_agent.memory.passages import (
     RESULT_CHARS,
     Piece,
@@ -84,7 +85,7 @@ def fact_visibility(turn_visibility: str, user_id: str) -> str:
     Returns:
         ``"group"`` or ``"private:<user_id>"``.
     """
-    return "group" if turn_visibility == "group" else f"private:{user_id}"
+    return conversation_mark("group" if turn_visibility == "group" else "private", user_id)
 
 
 def fact_id_for(user_id: str, turn_id: str, content: str) -> str:

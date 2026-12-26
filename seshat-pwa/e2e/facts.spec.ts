@@ -45,6 +45,7 @@ interface Item {
   decided_at: string | null;
   correction: string | null;
   main: boolean;
+  origin: 'auto' | 'ask';
 }
 
 function item(id: string, quote: string, fields: Partial<Item> = {}): Item {
@@ -62,17 +63,21 @@ function item(id: string, quote: string, fields: Partial<Item> = {}): Item {
     decided_at: null,
     correction: null,
     main: false,
+    origin: 'auto',
     ...fields,
   };
 }
 
 interface Fake {
-  enabled: boolean;
   items: Item[];
   checkState: 'running' | 'done';
   lookup: string;
+  /** `off`: the server answers enabled false (the switch is off). `404`: every route answers 404. */
+  switch: 'on' | 'off' | '404';
   posts: { path: string; body: unknown }[];
   checkAnswer: Item;
+  /** The check on demand takes this many list requests before it is done. */
+  runningPolls: number;
 }
 
 async function setup(page: Page, fake: Fake, opts: { title?: string } = {}): Promise<void> {
@@ -101,40 +106,54 @@ async function setup(page: Page, fake: Fake, opts: { title?: string } = {}): Pro
     route.fulfill({ json: [{ session_id: TEST_SESSION, title: 'The Eiffel Tower', turn_count: 1, created_at: now, last_active_at: now, mode: 'NORMAL', channel: null, message_count: 2 }] }),
   );
   await page.route(`${BACKEND}/chat/stream`, (route) => route.fulfill({ status: 200, body: '' }));
+  let polls = 0;
+  const wire = (state: string, items: Item[]) => ({ id: 'c1', session_id: TEST_SESSION, message_id: 'trace-1', state, reason: '', searches: 1, items });
   await page.route(`${BACKEND}/api/facts**`, async (route) => {
     const req = route.request();
     const url = new URL(req.url());
     const path = url.pathname.slice('/api/facts'.length);
-    if (!fake.enabled) return route.fulfill({ status: 404, json: { detail: 'not found' } });
+    const limits = { searches_per_answer: 3, daily_usd: 1, spent_usd: 0, paused: null };
+    if (fake.switch === '404') return route.fulfill({ status: 404, json: { detail: 'not found' } });
+    if (fake.switch === 'off') {
+      if (req.method() === 'GET' && path === '/settings') return route.fulfill({ json: { enabled: false, lookup: 'off', options: [] } });
+      if (req.method() === 'GET' && path === '/open') return route.fulfill({ json: { enabled: false, lookup: 'off', limits: null, total_open: 0, sessions: [] } });
+      if (req.method() === 'GET') return route.fulfill({ json: { enabled: false, lookup: 'off', limits: null, checks: [] } });
+      return route.fulfill({ status: 404, json: { detail: 'not found' } });
+    }
     const body = req.postData() ? (JSON.parse(req.postData()!) as Record<string, string>) : null;
     if (req.method() === 'POST') fake.posts.push({ path, body });
     if (req.method() === 'GET' && path === '') {
-      return route.fulfill({
-        json: { checks: [{ id: 'c1', message_id: 'trace-1', state: fake.checkState, items: fake.checkState === 'done' ? fake.items : [] }] },
-      });
+      let state = fake.checkState;
+      if (polls > 0) {
+        polls -= 1;
+        state = 'running';
+      }
+      return route.fulfill({ json: { enabled: true, lookup: fake.lookup, limits, checks: fake.items.length || state === 'running' ? [wire(state, state === 'done' ? fake.items : [])] : [] } });
     }
     if (req.method() === 'GET' && path === '/open') {
-      const open = fake.items.filter((i) => i.decision === 'open' && (i.verdict === 'wrong' || i.verdict === 'values_differ'));
+      const open = fake.items.filter((i) => i.decision === 'open' && i.verdict !== 'confirmed');
+      const red = open.filter((i) => i.verdict === 'wrong' || i.verdict === 'values_differ').length;
       return route.fulfill({
-        json: {
-          items: open.map((i) => ({ ...i, session_id: TEST_SESSION, session_title: 'The Eiffel Tower', message_id: 'trace-1' })),
-          sessions: open.length ? [{ session_id: TEST_SESSION, open: open.length }] : [],
-        },
+        json: { enabled: true, lookup: fake.lookup, limits, total_open: red, sessions: open.length ? [{ session_id: TEST_SESSION, open_count: red, checks: [wire('done', open)] }] : [] },
       });
     }
-    if (req.method() === 'GET' && path === '/settings') return route.fulfill({ json: { lookup: fake.lookup } });
-    if (req.method() === 'PUT' && path === '/settings') {
+    if (req.method() === 'GET' && path === '/settings') return route.fulfill({ json: { enabled: true, lookup: fake.lookup, options: ['on', 'on_demand', 'off'] } });
+    if (req.method() === 'POST' && path === '/settings') {
       fake.lookup = body!.lookup;
-      return route.fulfill({ json: { lookup: fake.lookup } });
+      return route.fulfill({ json: { enabled: true, lookup: fake.lookup, options: ['on', 'on_demand', 'off'] } });
     }
-    if (req.method() === 'POST' && path === '/check') return route.fulfill({ json: fake.checkAnswer });
+    if (req.method() === 'POST' && path === '/check') {
+      fake.items.push(fake.checkAnswer);
+      polls = fake.runningPolls;
+      return route.fulfill({ status: 202, json: { check: wire('running', fake.items) } });
+    }
     const m = path.match(/^\/items\/([^/]+)\/decision$/);
     if (req.method() === 'POST' && m) {
       const found = fake.items.find((i) => i.id === m[1]);
-      if (!found) return route.fulfill({ status: 404, json: {} });
+      if (!found) return route.fulfill({ status: 404, json: { detail: 'Item not found' } });
       found.decision = body!.decision;
-      found.correction = body!.decision === 'corrected' ? (body!.correction ?? found.found) : null;
-      return route.fulfill({ json: found });
+      found.correction = body!.decision === 'corrected' ? body!.correction : null;
+      return route.fulfill({ json: { item: found } });
     }
     return route.fulfill({ status: 404, json: {} });
   });
@@ -143,12 +162,13 @@ async function setup(page: Page, fake: Fake, opts: { title?: string } = {}): Pro
 
 function makeFake(items: Item[]): Fake {
   return {
-    enabled: true,
+    switch: 'on',
     items,
     checkState: 'done',
-    lookup: 'ask',
+    lookup: 'on_demand',
     posts: [],
-    checkAnswer: item('chk', '10 years', { statement: 'The permit', found: '20 years' }),
+    checkAnswer: item('chk', '10 years', { statement: 'The permit', found: '20 years', origin: 'ask' }),
+    runningPolls: 0,
   };
 }
 
@@ -162,6 +182,31 @@ async function shot(page: Page, name: string): Promise<void> {
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/${name}.png` });
 }
 
+
+/** Selects the first text that contains `needle`, as a finger would. `root` limits where to look. */
+async function selectText(page: Page, needle: string, root = '[data-answer-trace]'): Promise<void> {
+  await page.evaluate(
+    ({ needle, root }) => {
+      const walker = document.createTreeWalker(document.querySelector(root)!, NodeFilter.SHOW_TEXT);
+      let node: Node | null;
+      while ((node = walker.nextNode())) {
+        const text = node as Text;
+        const at = text.data.indexOf(needle);
+        if (at === -1) continue;
+        const r = document.createRange();
+        r.setStart(text, at);
+        r.setEnd(text, at + needle.length);
+        const s = getSelection()!;
+        s.removeAllRanges();
+        s.addRange(r);
+        return;
+      }
+      throw new Error(`text not found: ${needle}`);
+    },
+    { needle, root },
+  );
+}
+
 test.use({ viewport: { width: 390, height: 844 } });
 
 for (const scheme of ['light', 'dark'] as const) {
@@ -173,6 +218,7 @@ for (const scheme of ['light', 'dark'] as const) {
     test('header icon: 44 px target, header keeps its height with lock and long title, red and green reach 4.5:1', async ({ page }) => {
       // The header height without any icon.
       const none = makeFake([]);
+      none.switch = 'off';
       await setup(page, none, { title: TITLE });
       await page.goto(CHAT_URL);
       await page.getByTestId('header-title').waitFor();
@@ -265,6 +311,9 @@ for (const scheme of ['light', 'dark'] as const) {
       const target = await card.getByRole('button', { name: 'Correct it' }).boundingBox();
       expect(target!.height).toBeGreaterThanOrEqual(44);
       await card.getByRole('button', { name: 'Correct it' }).click();
+      await expect(card.getByRole('textbox')).toHaveValue('20 years');
+      await shot(page, `${scheme}-4b-correct-field`);
+      await card.getByRole('button', { name: 'Save' }).click();
       await expect(page.getByText('Corrected: 20 years')).toBeVisible();
       expect(fake.posts[0]).toEqual({ path: '/items/a/decision', body: { decision: 'corrected', correction: '20 years' } });
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
@@ -303,7 +352,7 @@ test('text of the server never runs: <img onerror> in a statement, a quote, a fo
     ],
   });
   const fake = makeFake([bad]);
-  fake.checkAnswer = { ...bad, id: 'chk' };
+  fake.checkAnswer = { ...bad, id: 'chk', origin: 'ask' };
   await setup(page, fake);
   await page.goto(CHAT_URL);
   await page.getByTestId('facts-line').click();
@@ -315,17 +364,7 @@ test('text of the server never runs: <img onerror> in a statement, a quote, a fo
 
   // The same in the card of "Check this".
   await page.getByRole('link', { name: 'Back to the conversation' }).click();
-  await page.evaluate(() => {
-    const p = Array.from(document.querySelectorAll('[data-answer-trace] p')).find((n) => n.textContent?.includes('10 years'))!;
-    const text = p.firstChild as Text;
-    const start = text.data.indexOf('10 years');
-    const r = document.createRange();
-    r.setStart(text, start);
-    r.setEnd(text, start + 8);
-    const s = getSelection()!;
-    s.removeAllRanges();
-    s.addRange(r);
-  });
+  await selectText(page, '10 years');
   await page.getByTestId('check-this').click();
   await expect(page.getByRole('dialog', { name: 'Result of the check' })).toBeVisible();
   expect(await page.locator('img[src="x"]').count()).toBe(0);
@@ -340,28 +379,11 @@ test('"Check this": the button shows for a selection in an answer, keeps the tex
   await page.getByTestId('header-title').waitFor();
   await expect(page.getByTestId('check-this')).toHaveCount(0);
 
-  const select = (needle: string, inAnswer = true) =>
-    page.evaluate(
-      ({ needle, inAnswer }) => {
-        const root = inAnswer ? '[data-answer-trace] p' : 'main main p';
-        const p = Array.from(document.querySelectorAll(root)).find((n) => n.textContent?.includes(needle))!;
-        const text = Array.from(p.childNodes).find((n) => n.nodeType === 3 && (n as Text).data.includes(needle)) as Text;
-        const start = text.data.indexOf(needle);
-        const r = document.createRange();
-        r.setStart(text, start);
-        r.setEnd(text, start + needle.length);
-        const s = getSelection()!;
-        s.removeAllRanges();
-        s.addRange(r);
-      },
-      { needle, inAnswer },
-    );
-
   // The text of the person is not an answer: no button.
-  await select('Tell me the short history', false);
+  await selectText(page, 'Tell me the short history', 'main main');
   await expect(page.getByTestId('check-this')).toHaveCount(0);
 
-  await select('10 years');
+  await selectText(page, '10 years');
   const button = page.getByTestId('check-this');
   await expect(button).toBeVisible();
   expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(44);
@@ -411,17 +433,20 @@ test('settings: "Check facts on the internet" with three choices', async ({ page
   await page.goto('/settings');
   const section = page.getByTestId('fact-check-setting');
   await expect(section.getByText('Check facts on the internet')).toBeVisible();
-  await expect(section.getByRole('radio', { name: 'Only when I ask' })).toBeChecked();
+  await expect(section.getByRole('radio', { name: 'Only when I ask' })).toBeChecked(); // on_demand
   await section.getByRole('radio', { name: 'Off' }).check();
   await expect.poll(() => fake.lookup).toBe('off');
-  const label = (await section.getByText('Off', { exact: true }).boundingBox())!;
-  expect(label.height).toBeGreaterThan(0);
+  expect(fake.posts.at(-1)).toEqual({ path: '/settings', body: { lookup: 'off' } });
+  for (const radio of await section.getByRole('radio').all()) {
+    expect((await radio.locator('xpath=ancestor::label').boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  }
   await shot(page, 'light-9-settings');
 });
 
-test('with the server switch off (404) nothing of the facts check shows', async ({ page }) => {
+for (const mode of ['404', 'off'] as const) {
+test(`with the server switch off (${mode === '404' ? '404' : 'enabled false'}) nothing of the facts check shows`, async ({ page }) => {
   const fake = makeFake(redItems());
-  fake.enabled = false;
+  fake.switch = mode;
   await setup(page, fake);
   await page.goto(CHAT_URL);
   await page.getByTestId('header-title').waitFor();
@@ -434,4 +459,32 @@ test('with the server switch off (404) nothing of the facts check shows', async 
   await expect(page.getByRole('link', { name: /Facts/ })).toHaveCount(0);
   await page.goto('/settings');
   await expect(page.getByTestId('fact-check-setting')).toHaveCount(0);
+});
+}
+
+test('Facts view of a conversation that was never checked, with the setting "only when I ask": one line and a button', async ({ page }) => {
+  const fake = makeFake([]);
+  await setup(page, fake);
+  await page.goto(`/facts?session=${TEST_SESSION}`);
+  await expect(page.getByTestId('facts-help')).toBeVisible();
+  const offer = page.getByTestId('facts-auto-offer');
+  await expect(offer).toBeVisible();
+  await shot(page, 'light-10-facts-never-checked');
+  const button = offer.getByRole('button', { name: 'Check answers automatically' });
+  expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await button.click();
+  await expect(page.getByTestId('facts-auto-done')).toBeVisible();
+  expect(fake.lookup).toBe('on');
+});
+
+test('"Check this" waits while the check runs and then opens the card', async ({ page }) => {
+  const fake = makeFake([]);
+  fake.runningPolls = 1;
+  await setup(page, fake);
+  await page.goto(CHAT_URL);
+  await page.getByTestId('header-title').waitFor();
+  await selectText(page, '10 years');
+  await page.getByTestId('check-this').click();
+  await expect(page.getByRole('dialog', { name: 'Result of the check' })).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByRole('dialog').getByText('The permit')).toBeVisible();
 });

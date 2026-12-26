@@ -22,7 +22,7 @@ let fake: FakeFacts;
 
 function Page({ content = 'The permit was for 10 years only.' }: { content?: string }) {
   return (
-    <FactsContext.Provider value={{ sessionId: 's1', enabled: true, checks: [], paused: null, refresh }}>
+    <FactsContext.Provider value={{ sessionId: 's1', enabled: true, checks: [], paused: null, lookup: 'on', refresh }}>
       <ChatMessage
         message={{ id: 'm', role: 'assistant', content, timestamp: new Date(), traceId: 'trace-1', complete: true }}
         sessionId="s1"
@@ -61,7 +61,7 @@ const answerText = () => screen.getByText('The permit was for 10 years only.').f
 
 describe('CheckThis', () => {
   it('shows the button for a selection inside an answer, and sends the selected text, the session and the answer', async () => {
-    fake.checkAnswer = item('x', { statement: 'The permit', quote: '10 years', found: '20 years' });
+    fake.checkAnswer = item('x', { statement: 'The permit', quote: '10 years', found: '20 years', origin: 'ask' });
     render(<Page />);
     expect(screen.queryByTestId('check-this')).toBeNull();
     select(answerText(), 19, 27);
@@ -74,7 +74,7 @@ describe('CheckThis', () => {
   });
 
   it('keeps the text when the selection is gone at the tap (iOS)', async () => {
-    fake.checkAnswer = item('x');
+    fake.checkAnswer = item('x', { origin: 'ask' });
     render(<Page />);
     select(answerText(), 19, 27);
     const button = screen.getByTestId('check-this');
@@ -123,7 +123,7 @@ describe('CheckThis', () => {
   });
 
   it('sends exactly 300 characters', async () => {
-    fake.checkAnswer = item('x');
+    fake.checkAnswer = item('x', { origin: 'ask' });
     const text = 'a'.repeat(300);
     render(<Page content={text} />);
     select(screen.getByText(text).firstChild!, 0, 300);
@@ -131,15 +131,57 @@ describe('CheckThis', () => {
   });
 
   it('shows the reason of the server when the check is refused', async () => {
-    fake.checkError = { status: 403, message: 'Facts check is off in the settings.' };
+    fake.checkError = { status: 403, detail: { code: 'lookup_off', message: 'Lookup is off.' } };
     render(<Page />);
     select(answerText(), 19, 27);
     fireEvent.click(screen.getByTestId('check-this'));
-    expect(await screen.findByRole('alert')).toHaveTextContent('Facts check is off in the settings.');
+    expect(await screen.findByRole('alert')).toHaveTextContent('The facts check is off. Turn it on in the settings.');
+  });
+
+  it('explains a text that is not in the answer as it was written (422 text_not_in_answer)', async () => {
+    fake.checkError = { status: 422, detail: { code: 'text_not_in_answer', message: 'x' } };
+    render(<Page />);
+    select(answerText(), 19, 27);
+    fireEvent.click(screen.getByTestId('check-this'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('not found in the answer as it was written');
+  });
+
+  it('waits while the check runs, then opens the new item of this selection, not an older one', async () => {
+    const older = item('old', { origin: 'ask', statement: 'An older check' });
+    fake.checks = [{ id: 'c1', message_id: 'trace-1', state: 'done', items: [older] }];
+    fake.checkAnswer = item('new', { origin: 'ask', statement: 'The new check' });
+    fake.runningPolls = 1;
+    render(<Page />);
+    select(answerText(), 19, 27);
+    fireEvent.click(screen.getByTestId('check-this'));
+    await waitFor(() => expect(fake.calls.filter((c) => c.method === 'GET').length).toBe(1));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    await screen.findByRole('dialog', { name: 'Result of the check' });
+    expect(screen.getByText('The new check')).toBeInTheDocument();
+    expect(screen.queryByText('An older check')).toBeNull();
+  });
+
+  it('says why when the check ended with no item (the limit of the day)', async () => {
+    fake.checks = [{ id: 'c1', message_id: 'trace-1', state: 'failed', reason: 'daily_limit', items: [] }];
+    render(<Page />);
+    select(answerText(), 19, 27);
+    fireEvent.click(screen.getByTestId('check-this'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('limit of the day');
+  });
+
+  it('refuses fewer than 8 characters', () => {
+    render(<Page />);
+    select(answerText(), 4, 10);
+    expect(screen.getByTestId('check-this')).toBeDisabled();
+    expect(screen.getByText(/at least 8 characters/)).toBeInTheDocument();
   });
 
   it('renders the result as text and runs nothing from it', async () => {
     fake.checkAnswer = item('x', {
+      origin: 'ask',
       statement: '<img src=x onerror="window.__pwned=1">',
       sources: [{ title: '<img src=x onerror="window.__pwned=1">', url: 'javascript:alert(1)', site: '' }],
     });
@@ -152,13 +194,13 @@ describe('CheckThis', () => {
   });
 
   it('lets the person correct the checked text from the card', async () => {
-    fake.checkAnswer = item('x', { quote: '10 years', found: '20 years' });
-    fake.open = [{ ...fake.checkAnswer, session_id: 's1', session_title: null, message_id: 'trace-1' }];
+    fake.checkAnswer = item('x', { origin: 'ask', quote: '10 years', found: '20 years' });
     render(<Page />);
     select(answerText(), 19, 27);
     fireEvent.click(screen.getByTestId('check-this'));
     await screen.findByRole('dialog');
     fireEvent.click(screen.getByRole('button', { name: 'Correct it' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await screen.findByText('Corrected: 20 years');
   });
 });

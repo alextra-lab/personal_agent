@@ -10,7 +10,7 @@
 
 import { useState } from 'react';
 
-import { needsReview, safeHref } from '@/lib/facts';
+import { MAX_CORRECTION, needsReview, safeHref } from '@/lib/facts';
 import type { FactDecision, FactItem, FactSource } from '@/lib/facts';
 import { OkGlyph } from './FactIcons';
 
@@ -83,11 +83,15 @@ export function FactCard({
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // "Correct it" opens a small field, filled with what the sources say. One tap on Save sends it.
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState('');
 
   const run = (decision: FactDecision, correction?: string) => {
     setBusy(true);
     setError(null);
     onDecide(item, decision, correction)
+      .then(() => setEditing(false))
       .catch((err: unknown) => setError(err instanceof Error ? err.message : 'Could not save. Try again.'))
       .finally(() => setBusy(false));
   };
@@ -135,12 +139,15 @@ export function FactCard({
         </div>
       </div>
       <Sources sources={item.sources} />
-      {decidable && item.verdict === 'wrong' && (
+      {decidable && item.verdict === 'wrong' && !editing && (
         <div className="flex gap-2.5">
           <button
             type="button"
             disabled={busy}
-            onClick={() => run('corrected', item.found ?? undefined)}
+            onClick={() => {
+              setDraft(item.found ?? '');
+              setEditing(true);
+            }}
             className={`${BTN} bg-accent text-bg hover:bg-accent-hover`}
           >
             Correct it
@@ -153,6 +160,39 @@ export function FactCard({
           >
             Keep as it is
           </button>
+        </div>
+      )}
+      {decidable && item.verdict === 'wrong' && editing && (
+        <div className="space-y-2">
+          <label className="block text-[13px] text-ink-muted" htmlFor={`correction-${item.id}`}>
+            The correction. It replaces the value in the answer and goes into the memory.
+          </label>
+          <textarea
+            id={`correction-${item.id}`}
+            value={draft}
+            maxLength={MAX_CORRECTION}
+            rows={2}
+            onChange={(e) => setDraft(e.target.value)}
+            className="w-full rounded-[10px] border border-line bg-bg px-3 py-2 text-base text-ink focus:outline-none focus:ring-1 focus:ring-accent"
+          />
+          <div className="flex gap-2.5">
+            <button
+              type="button"
+              disabled={busy || draft.trim() === ''}
+              onClick={() => run('corrected', draft.trim())}
+              className={`${BTN} bg-accent text-bg hover:bg-accent-hover`}
+            >
+              Save
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => setEditing(false)}
+              className={`${BTN} border border-line bg-surface text-ink hover:bg-bg`}
+            >
+              Cancel
+            </button>
+          </div>
         </div>
       )}
       {decidable && item.verdict === 'values_differ' && (

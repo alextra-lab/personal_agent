@@ -2,12 +2,12 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { iconState, parseItem, parseOpenFacts, parseSessionFacts, safeHref, summaryLine } from '@/lib/facts';
+import { iconState, parseItem, parseOpenFacts, parseSessionFacts, safeHref, summaryLine, upsertCheck } from '@/lib/facts';
 import type { FactCheck } from '@/lib/facts';
 import { item } from './facts-fake-server';
 
 function check(items: ReturnType<typeof item>[], state: FactCheck['state'] = 'done', id = 'c1'): FactCheck {
-  return { id, message_id: `t-${id}`, state, created_at: null, items };
+  return { id, message_id: `t-${id}`, state, reason: '', created_at: null, items };
 }
 
 describe('safeHref', () => {
@@ -67,10 +67,11 @@ describe('summaryLine', () => {
       '2 facts checked, none to review',
     );
   });
-  it('says nothing while the check runs, when it failed, or when it has no items', () => {
-    expect(summaryLine(check([item('a')], 'running'))).toBeNull();
-    expect(summaryLine(check([item('a')], 'failed'))).toBeNull();
+  it('says nothing when there are no items, and keeps the line while a check on demand runs again', () => {
     expect(summaryLine(check([]))).toBeNull();
+    expect(summaryLine(check([], 'running'))).toBeNull();
+    expect(summaryLine(check([item('a')], 'running'))).toBe('1 fact checked, 1 to review');
+    expect(summaryLine(check([item('a', { verdict: 'confirmed' })], 'failed'))).toBe('1 fact checked, all confirmed');
   });
 });
 
@@ -78,20 +79,47 @@ describe('parsing', () => {
   it('drops an item with an unknown verdict or no id, and keeps text as it is', () => {
     expect(parseItem({ id: 'x', verdict: 'nonsense' })).toBeNull();
     expect(parseItem({ verdict: 'wrong' })).toBeNull();
-    const parsed = parseItem({ id: 'x', verdict: 'wrong', statement: '<img src=x onerror=alert(1)>', start: -1, end: 4 });
+    const parsed = parseItem({ id: 'x', verdict: 'wrong', statement: '<img src=x onerror=alert(1)>', start: -1, end: 4, origin: 'ask' });
     expect(parsed?.statement).toBe('<img src=x onerror=alert(1)>');
     expect(parsed?.start).toBeNull();
     expect(parsed?.end).toBe(4);
     expect(parsed?.decision).toBe('open');
+    expect(parsed?.origin).toBe('ask');
   });
-  it('survives a body of the wrong shape', () => {
-    expect(parseSessionFacts(null)).toEqual({ checks: [], paused: null });
-    expect(parseSessionFacts({ checks: 'x' })).toEqual({ checks: [], paused: null });
-    expect(parseOpenFacts(42)).toEqual({ items: [], sessions: {}, total: 0 });
+  it('survives a body of the wrong shape, and reads a switch that is off', () => {
+    expect(parseSessionFacts(null)).toEqual({ enabled: false, lookup: null, checks: [], paused: null });
+    expect(parseSessionFacts({ checks: 'x' }).checks).toEqual([]);
+    expect(parseSessionFacts({ enabled: false, lookup: 'off', limits: null, checks: [] }).enabled).toBe(false);
+    expect(parseOpenFacts(42)).toEqual({ enabled: false, total: 0, counts: {}, sessions: [] });
   });
-  it('sums the open count of all conversations', () => {
-    const open = parseOpenFacts({ items: [], sessions: [{ session_id: 'a', open: 2 }, { session_id: 'b', count: 1 }, { session_id: 'c', open: 0 }] });
-    expect(open.sessions).toEqual({ a: 2, b: 1 });
+  it('reads the pause code of the limits, and the lookup', () => {
+    const facts = parseSessionFacts({ enabled: true, lookup: 'on_demand', limits: { paused: 'daily_limit' }, checks: [] });
+    expect(facts.lookup).toBe('on_demand');
+    expect(facts.paused).toMatch(/limit of the day/);
+    expect(parseSessionFacts({ enabled: true, lookup: 'nonsense', limits: { paused: null }, checks: [] }).lookup).toBeNull();
+  });
+  it('reads the open route: the red count of each conversation and the total', () => {
+    const open = parseOpenFacts({
+      enabled: true,
+      total_open: 3,
+      sessions: [
+        { session_id: 'a', open_count: 2, checks: [] },
+        { session_id: 'b', open_count: 1, checks: [] },
+        { session_id: 'c', open_count: 0, checks: [] },
+      ],
+    });
+    expect(open.counts).toEqual({ a: 2, b: 1 });
     expect(open.total).toBe(3);
+    expect(open.sessions).toHaveLength(3);
+  });
+});
+
+describe('upsertCheck', () => {
+  it('replaces the check of the same answer, and adds a check of a new one', () => {
+    const a = check([item('a')], 'running', 'c1');
+    const done = { ...a, state: 'done' as const };
+    expect(upsertCheck([a], done)).toEqual([done]);
+    const other = check([], 'running', 'c2');
+    expect(upsertCheck([a], other)).toEqual([a, other]);
   });
 });

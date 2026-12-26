@@ -64,7 +64,7 @@ export function SessionList({ currentSessionId, onSelect }: SessionListProps) {
     let cancelled = false;
     getOpenFacts()
       .then((open) => {
-        if (!cancelled) setOpenFacts(open);
+        if (!cancelled) setOpenFacts(open.enabled ? open : null);
       })
       .catch(() => {
         // No entry and no marks when the answer fails.
@@ -178,18 +178,18 @@ export function SessionList({ currentSessionId, onSelect }: SessionListProps) {
                 className={[
                   'relative block w-full text-left px-4 py-3 border-b border-line hover:bg-surface transition-colors',
                   isActive ? 'bg-surface' : '',
-                  openFacts?.sessions[s.session_id] ? 'pr-16' : '',
+                  openFacts?.counts[s.session_id] ? 'pr-16' : '',
                 ].join(' ')}
               >
                 {/* FRE-2011: a red mark with the number of open facts. No green here: the list stays calm. */}
-                {openFacts?.sessions[s.session_id] ? (
+                {openFacts?.counts[s.session_id] ? (
                   <span
                     data-testid="session-facts-mark"
-                    aria-label={`${openFacts.sessions[s.session_id]} facts to review`}
+                    aria-label={`${openFacts.counts[s.session_id]} facts to review`}
                     className="absolute right-4 top-3 inline-flex items-center gap-1 text-sm font-bold text-bad"
                   >
                     <WarnGlyph size={16} />
-                    {openFacts.sessions[s.session_id]}
+                    {openFacts.counts[s.session_id]}
                   </span>
                 ) : null}
                 <p className={['text-sm font-medium truncate', isActive ? 'text-ink' : 'text-ink-muted'].join(' ')}>

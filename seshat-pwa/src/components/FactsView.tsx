@@ -16,9 +16,9 @@ import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 
-import { getSession } from '@/lib/agui-client';
-import { FactsApiError, decideItem, getOpenFacts, getSessionFacts, needsReview } from '@/lib/facts';
-import type { FactDecision, FactItem } from '@/lib/facts';
+import { getSession, listSessions } from '@/lib/agui-client';
+import { FactsApiError, decideItem, getOpenFacts, getSessionFacts, needsReview, setLookup } from '@/lib/facts';
+import type { FactDecision, FactItem, Lookup } from '@/lib/facts';
 import { FactCard } from './FactCard';
 
 /** An item with the conversation it belongs to (known in the list of all conversations). */
@@ -32,7 +32,7 @@ type Load =
   | { phase: 'loading' }
   | { phase: 'off' }
   | { phase: 'failed' }
-  | { phase: 'loaded'; rows: Row[]; paused: string | null };
+  | { phase: 'loaded'; rows: Row[]; paused: string | null; lookup: Lookup | null; neverChecked: boolean };
 
 export const HELP_LINE = 'This is a help. Please review important facts yourself.';
 
@@ -57,10 +57,20 @@ export function FactsView() {
       getSessionFacts(sessionId)
         .then((facts) => {
           if (cancelled) return;
+          if (!facts.enabled) {
+            setLoad({ phase: 'off' });
+            return;
+          }
           const rows = facts.checks.flatMap((c) =>
             c.items.map((item) => ({ item, sessionId, sessionTitle: null })),
           );
-          setLoad({ phase: 'loaded', rows, paused: facts.paused });
+          setLoad({
+            phase: 'loaded',
+            rows,
+            paused: facts.paused,
+            lookup: facts.lookup,
+            neverChecked: facts.checks.length === 0,
+          });
         })
         .catch(fail);
       getSession(sessionId)
@@ -72,15 +82,25 @@ export function FactsView() {
         });
     } else {
       setTitle(null);
-      getOpenFacts()
-        .then((open) => {
+      // The open route has no titles. One list of recent conversations gives them.
+      Promise.all([getOpenFacts(), listSessions(50).catch(() => [])])
+        .then(([open, sessions]) => {
           if (cancelled) return;
-          const rows = open.items.map((item) => ({
-            item,
-            sessionId: item.session_id,
-            sessionTitle: item.session_title,
-          }));
-          setLoad({ phase: 'loaded', rows, paused: null });
+          if (!open.enabled) {
+            setLoad({ phase: 'off' });
+            return;
+          }
+          const titles = new Map(sessions.map((x) => [x.session_id, x.session_label ?? x.title ?? null]));
+          const rows = open.sessions.flatMap((sess) =>
+            sess.checks.flatMap((c) =>
+              c.items.map((item) => ({
+                item,
+                sessionId: sess.session_id,
+                sessionTitle: titles.get(sess.session_id) ?? null,
+              })),
+            ),
+          );
+          setLoad({ phase: 'loaded', rows, paused: null, lookup: null, neverChecked: false });
         })
         .catch(fail);
     }
@@ -135,8 +155,55 @@ export function FactsView() {
           </p>
         )}
         {load.phase === 'off' && <p className="text-sm text-ink-muted">The facts check is off.</p>}
-        {load.phase === 'loaded' && <Loaded rows={load.rows} paused={load.paused} onDecide={handleDecide} all={!sessionId} />}
+        {load.phase === 'loaded' && (
+          <>
+            {load.neverChecked && load.lookup === 'on_demand' && <AutoCheckOffer />}
+            <Loaded rows={load.rows} paused={load.paused} onDecide={handleDecide} all={!sessionId} />
+          </>
+        )}
       </div>
+    </div>
+  );
+}
+
+/** One line and a button when the setting is "only when I ask" and nothing was ever checked here. */
+function AutoCheckOffer() {
+  const [state, setState] = useState<'offer' | 'busy' | 'done'>('offer');
+  const [error, setError] = useState<string | null>(null);
+  if (state === 'done') {
+    return (
+      <p data-testid="facts-auto-done" className="text-[15px] text-ink">
+        Seshat now checks new answers by itself.
+      </p>
+    );
+  }
+  return (
+    <div data-testid="facts-auto-offer" className="space-y-2 rounded-[14px] border border-line bg-surface p-3.5">
+      <p className="text-[15px] leading-[21px] text-ink">
+        Nothing was checked here. Seshat checks answers only when you ask.
+      </p>
+      <button
+        type="button"
+        disabled={state === 'busy'}
+        onClick={() => {
+          setState('busy');
+          setError(null);
+          setLookup('on')
+            .then(() => setState('done'))
+            .catch((err: unknown) => {
+              setState('offer');
+              setError(err instanceof Error ? err.message : 'Could not save. Try again.');
+            });
+        }}
+        className="min-h-[44px] w-full rounded-[10px] bg-accent px-3 text-[15px] font-semibold text-bg hover:bg-accent-hover disabled:opacity-50"
+      >
+        Check answers automatically
+      </button>
+      {error !== null && (
+        <p role="alert" className="text-sm text-bad">
+          {error}
+        </p>
+      )}
     </div>
   );
 }

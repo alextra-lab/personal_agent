@@ -58,11 +58,14 @@ describe('FactCard', () => {
     expect(screen.getByText('Data page').closest('a')).toBeNull();
   });
 
-  it('sends the found value with Correct it, and kept with Keep as it is', async () => {
+  it('Correct it opens a field with the found value; Save sends it; Keep as it is sends kept', async () => {
     const onDecide = vi.fn().mockResolvedValue(undefined);
     render(<FactCard item={item('a', { found: '20 years' })} onDecide={onDecide} />);
     fireEvent.click(screen.getByRole('button', { name: 'Correct it' }));
+    expect(screen.getByRole('textbox')).toHaveValue('20 years');
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(onDecide).toHaveBeenCalledWith(expect.objectContaining({ id: 'a' }), 'corrected', '20 years'));
+    await waitFor(() => expect(screen.queryByRole('textbox')).toBeNull());
     fireEvent.click(screen.getByRole('button', { name: 'Keep as it is' }));
     await waitFor(() => expect(onDecide).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'a' }), 'kept', undefined));
   });

@@ -106,6 +106,23 @@ describe('buildMarks', () => {
     const marks = buildMarks(content, [item('a', { quote: '10 years', start, end: start + 8 })]);
     expect(marks).toEqual([{ id: 'a', quote: '10 years', kind: 'open' }]);
   });
+  it('counts UTF-16 units, as the server does: an emoji before the quote takes two', () => {
+    const text = '\u{1F600} The permit was for 10 years only.';
+    const at = text.indexOf('10 years');
+    expect(at).toBe(22); // the emoji takes two units
+    expect(buildMarks(text, [item('a', { quote: '10 years', start: at, end: at + 8 })])).toHaveLength(1);
+  });
+  it('accepts a span that covers the marks of Markdown, and searches the words without them', () => {
+    const text = 'The permit was for **10 years** only.';
+    const start = text.indexOf('**10');
+    const end = text.indexOf(' only');
+    expect(buildMarks(text, [item('a', { quote: '10 years', start, end })])).toEqual([
+      { id: 'a', quote: '10 years', kind: 'open' },
+    ]);
+    expect(buildMarks(text, [item('a', { quote: '**10 years**', start, end })])).toEqual([
+      { id: 'a', quote: '10 years', kind: 'open' },
+    ]);
+  });
   it('drops an item whose offsets do not hold the quote, or with no offsets', () => {
     expect(buildMarks(content, [item('a', { quote: '10 years', start: 0, end: 8 })])).toEqual([]);
     expect(buildMarks(content, [item('a', { quote: '10 years', start: null, end: null })])).toEqual([]);

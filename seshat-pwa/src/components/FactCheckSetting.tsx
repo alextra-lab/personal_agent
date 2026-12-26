@@ -1,7 +1,8 @@
 /**
  * "Check facts on the internet" (FRE-2011): the setting of the user. On, only when the person asks, or off.
  *
- * It reads `GET /api/facts/settings`. With the server switch off (404) or on any failure, it shows nothing.
+ * It reads `GET /api/facts/settings`. With the server switch off (`enabled: false`, or 404) or on any failure, it
+ * shows nothing.
  * A write that fails puts the old choice back and shows the reason.
  */
 
@@ -14,7 +15,7 @@ import type { Lookup } from '@/lib/facts';
 
 const OPTIONS: { value: Lookup; label: string }[] = [
   { value: 'on', label: 'On' },
-  { value: 'ask', label: 'Only when I ask' },
+  { value: 'on_demand', label: 'Only when I ask' },
   { value: 'off', label: 'Off' },
 ];
 
@@ -26,7 +27,7 @@ export function FactCheckSetting() {
     let cancelled = false;
     getLookup()
       .then((v) => {
-        if (!cancelled) setValue(v);
+        if (!cancelled && v.enabled) setValue(v.lookup);
       })
       .catch(() => {
         // Nothing shows when the switch is off or the answer fails.

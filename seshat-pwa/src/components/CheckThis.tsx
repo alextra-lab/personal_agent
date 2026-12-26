@@ -7,7 +7,12 @@
  * `selectionchange`, and the button sends the stored text, never the live selection. A press on the button
  * holds the stored text for as long as the press lasts.
  *
- * At most 300 characters. A longer selection shows the button off, with the reason.
+ * The server answers 202 at once and checks in the background. The result comes as the `fact_check` event and in
+ * the next list. This component asks the list until the check of that answer is no longer running, and shows
+ * the new item of this selection (an item with origin `ask` that was not there before) as a card.
+ *
+ * From 8 to 300 characters. Another length shows the button off, with the reason. The text is sent as it is
+ * selected: the server finds it in the stored answer, and refuses a text that crosses the marks of Markdown.
  */
 
 'use client';
@@ -15,9 +20,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { useFacts } from '@/hooks/useSessionFacts';
-import { MAX_SELECTION, checkSelection, decideItem } from '@/lib/facts';
+import { MAX_SELECTION, MIN_SELECTION, checkForMessage, decideItem, getSessionFacts, startCheck } from '@/lib/facts';
 import type { FactDecision, FactItem } from '@/lib/facts';
 import { FactCard } from './FactCard';
+
+/** How often the result is asked for, in milliseconds, and how many times at most. */
+const RESULT_POLL_MS = 1_500;
+const RESULT_POLL_MAX = 60;
 
 /** How long the stored text outlives an empty selection, so that a tap on the button can still use it. */
 const CLEAR_GRACE_MS = 400;
@@ -31,6 +40,14 @@ interface Selected {
 function answerOf(node: Node | null): HTMLElement | null {
   const el = node instanceof Element ? node : (node?.parentElement ?? null);
   return el?.closest<HTMLElement>('[data-answer-trace]') ?? null;
+}
+
+/** The text for the reason code of a check that ended early. */
+function reasonText(reason: string): string {
+  if (reason === 'daily_limit') return 'The limit of the day for facts checks is reached. Try again tomorrow.';
+  if (reason === 'search_limit') return 'This answer has used all its searches already.';
+  if (reason === 'search_unavailable') return 'The search is not available now. Try again later.';
+  return 'The check did not finish. Try again later.';
 }
 
 export function CheckThis() {
@@ -60,7 +77,7 @@ export function CheckThis() {
       const range = sel.getRangeAt(0);
       const start = answerOf(range.startContainer);
       const end = answerOf(range.endContainer);
-      const text = sel.toString().replace(/\s+/g, ' ').trim();
+      const text = sel.toString().trim();
       const messageId = start?.dataset.answerTrace ?? '';
       if (start === null || start !== end || text === '' || messageId === '') {
         scheduleClear();
@@ -76,20 +93,47 @@ export function CheckThis() {
     };
   }, []);
 
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
   const run = useCallback(async () => {
-    if (facts === null || selected === null || selected.text.length > MAX_SELECTION) return;
+    if (facts === null || selected === null) return;
+    if (selected.text.length > MAX_SELECTION || selected.text.length < MIN_SELECTION) return;
+    const { messageId, text } = selected;
     setBusy(true);
     setError(null);
     try {
-      const item = await checkSelection(facts.sessionId, selected.messageId, selected.text);
-      setResult(item);
+      // The items of "Check this" that exist now. The new one is the one that is not in this set.
+      const known = new Set(
+        (checkForMessage(facts.checks, messageId)?.items ?? []).filter((i) => i.origin === 'ask').map((i) => i.id),
+      );
+      await startCheck(facts.sessionId, messageId, text);
       setSelected(null);
       document.getSelection()?.removeAllRanges();
-      facts.refresh();
+      for (let n = 0; n < RESULT_POLL_MAX && mounted.current; n += 1) {
+        const list = await getSessionFacts(facts.sessionId);
+        const check = checkForMessage(list.checks, messageId);
+        if (check !== undefined && check.state !== 'running') {
+          facts.refresh();
+          const fresh = check.items.filter((i) => i.origin === 'ask' && !known.has(i.id));
+          const item = fresh[fresh.length - 1];
+          if (item !== undefined) setResult(item);
+          else if (check.reason !== '') setError(reasonText(check.reason));
+          else setError('Nothing to check in this text.');
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, RESULT_POLL_MS));
+      }
+      if (mounted.current) setError('The check takes long. Look at the Facts list later.');
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Could not check this. Try again.');
+      if (mounted.current) setError(err instanceof Error ? err.message : 'Could not check this. Try again.');
     } finally {
-      setBusy(false);
+      if (mounted.current) setBusy(false);
     }
   }, [facts, selected]);
 
@@ -104,6 +148,7 @@ export function CheckThis() {
 
   if (facts === null) return null;
   const tooLong = selected !== null && selected.text.length > MAX_SELECTION;
+  const tooShort = selected !== null && selected.text.length < MIN_SELECTION;
 
   return (
     <>
@@ -113,7 +158,7 @@ export function CheckThis() {
             <button
               type="button"
               data-testid="check-this"
-              disabled={busy || tooLong}
+              disabled={busy || tooLong || tooShort}
               // Keeps the selection on a desktop browser, and holds the stored text on a phone.
               onMouseDown={(e) => e.preventDefault()}
               onPointerDown={() => {
@@ -134,6 +179,9 @@ export function CheckThis() {
             >
               {busy ? 'Checking…' : 'Check this'}
             </button>
+          )}
+          {tooShort && (
+            <p className="text-sm text-ink-muted">Select at least {MIN_SELECTION} characters to check.</p>
           )}
           {tooLong && (
             <p className="text-sm text-ink-muted">Select at most {MAX_SELECTION} characters to check.</p>

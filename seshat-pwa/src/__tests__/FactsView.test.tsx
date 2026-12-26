@@ -60,6 +60,7 @@ describe('FactsView — one conversation', () => {
     render(<FactsView />);
     await screen.findByText('The permit');
     fireEvent.click(screen.getAllByRole('button', { name: 'Correct it' })[0]);
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await screen.findByText('Corrected: 20 years');
     const post = fake.calls.find((c) => c.method === 'POST')!;
     expect(post.path).toBe('/api/facts/items/a/decision');
@@ -67,7 +68,7 @@ describe('FactsView — one conversation', () => {
     expect(screen.getByTestId('facts-summary')).toHaveTextContent('1 to review.');
     fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
     await waitFor(() => expect(screen.getAllByTestId('fact-card').every((c) => c.dataset.state === 'open')).toBe(true));
-    expect(fake.calls.filter((c) => c.method === 'POST').pop()!.body).toEqual({ decision: 'open' });
+    expect(fake.calls.filter((c) => c.method === 'POST').pop()!.body).toEqual({ decision: 'open', correction: null });
   });
 
   it('says nothing left to review when every card is decided', async () => {
@@ -85,29 +86,21 @@ describe('FactsView — one conversation', () => {
     expect(await screen.findByText('The facts check is off.')).toBeInTheDocument();
   });
 
-  it('shows the pause text of the server', async () => {
+  it('shows the pause of the daily limit', async () => {
     seed();
-    const real = globalThis.fetch;
-    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
-      const res = await real(input, init);
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-      if (url.includes('/api/facts?session_id=')) {
-        const body = (await res.json()) as object;
-        return new Response(JSON.stringify({ ...body, paused: 'The limit of the day is reached.' }), { status: 200 });
-      }
-      return res;
-    });
+    fake.paused = 'daily_limit';
     render(<FactsView />);
-    expect(await screen.findByTestId('facts-paused')).toHaveTextContent('The limit of the day is reached.');
+    expect(await screen.findByTestId('facts-paused')).toHaveTextContent('The limit of the day for facts checks is reached.');
   });
 });
 
 describe('FactsView — all conversations', () => {
-  it('lists the open items of all conversations with the conversation of each', async () => {
+  it('lists the open items of all conversations with the title of each', async () => {
     search = '';
+    fake.titles = { s1: 'The Eiffel Tower', s2: 'The first moon landings' };
     fake.open = [
-      { ...item('a', { statement: 'The permit' }), session_id: 's1', session_title: 'The Eiffel Tower', message_id: 't1' },
-      { ...item('b', { statement: 'The moon' }), session_id: 's2', session_title: 'The first moon landings', message_id: 't2' },
+      { session_id: 's1', checks: [{ id: 'c1', message_id: 't1', state: 'done', items: [item('a', { statement: 'The permit' })] }] },
+      { session_id: 's2', checks: [{ id: 'c2', message_id: 't2', state: 'done', items: [item('b', { statement: 'The moon' })] }] },
     ];
     render(<FactsView />);
     await screen.findByText('The permit');
@@ -115,5 +108,65 @@ describe('FactsView — all conversations', () => {
     expect(screen.getByRole('link', { name: 'The Eiffel Tower' })).toHaveAttribute('href', '/c/s1');
     expect(screen.getByRole('link', { name: 'The first moon landings' })).toHaveAttribute('href', '/c/s2');
     expect(screen.getByText('All conversations')).toBeInTheDocument();
+  });
+
+  it('says that the facts check is off when the server answers enabled false', async () => {
+    search = '';
+    fake.enabled = false;
+    render(<FactsView />);
+    expect(await screen.findByText('The facts check is off.')).toBeInTheDocument();
+  });
+});
+
+describe('FactsView — Correct it', () => {
+  it('opens a field filled with what the sources say; one tap on Save sends it', async () => {
+    seed();
+    render(<FactsView />);
+    await screen.findByText('The permit');
+    fireEvent.click(screen.getAllByRole('button', { name: 'Correct it' })[0]);
+    const field = screen.getByRole('textbox', { name: /The correction/ });
+    expect(field).toHaveValue('20 years');
+    fireEvent.change(field, { target: { value: 'Twenty years (1889 to 1909)' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await screen.findByText('Corrected: Twenty years (1889 to 1909)');
+    const post = fake.calls.find((c) => c.method === 'POST')!;
+    expect(post.body).toEqual({ decision: 'corrected', correction: 'Twenty years (1889 to 1909)' });
+  });
+
+  it('cannot save an empty correction, and Cancel closes the field', async () => {
+    seed();
+    render(<FactsView />);
+    await screen.findByText('The permit');
+    fireEvent.click(screen.getAllByRole('button', { name: 'Correct it' })[0]);
+    fireEvent.change(screen.getByRole('textbox', { name: /The correction/ }), { target: { value: '  ' } });
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(fake.calls.some((c) => c.method === 'POST')).toBe(false);
+  });
+});
+
+describe('FactsView — "Check answers automatically"', () => {
+  it('offers one line and a button when the setting is on_demand and nothing was ever checked, and sets it to on', async () => {
+    fake.lookup = 'on_demand';
+    render(<FactsView />);
+    await screen.findByTestId('facts-auto-offer');
+    fireEvent.click(screen.getByRole('button', { name: 'Check answers automatically' }));
+    await screen.findByTestId('facts-auto-done');
+    expect(fake.lookup).toBe('on');
+    expect(fake.calls.find((c) => c.method === 'POST')!.body).toEqual({ lookup: 'on' });
+  });
+
+  it('does not offer it when the setting is on, or when something was checked', async () => {
+    fake.lookup = 'on';
+    const { unmount } = render(<FactsView />);
+    await screen.findByText('Nothing to review.');
+    expect(screen.queryByTestId('facts-auto-offer')).toBeNull();
+    unmount();
+    fake.lookup = 'on_demand';
+    seed();
+    render(<FactsView />);
+    await screen.findByText('The permit');
+    expect(screen.queryByTestId('facts-auto-offer')).toBeNull();
   });
 });

@@ -64,17 +64,30 @@ interface Segment {
   eligible: boolean;
 }
 
-/** The marks that fit the stored text. An item with no safe position gets no mark. */
+/** The words of a text without the marks of Markdown: `**a**` is `a`, `[a](url)` is `a`. */
+function plain(text: string): string {
+  return text.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/[*_`~]/g, '');
+}
+
+/**
+ * The marks that fit the stored text. `start` and `end` are UTF-16 units of the stored text, which holds the
+ * Markdown marks, and JavaScript counts the same units. The slice must hold the quote, with or without the
+ * marks of Markdown. An item with no safe position gets no mark.
+ */
 export function buildMarks(content: string, items: readonly FactItem[]): MarkSpec[] {
   const marks: MarkSpec[] = [];
   for (const item of items) {
     if (item.quote === '' || item.start === null || item.end === null) continue;
-    if (content.slice(item.start, item.end) !== item.quote) continue;
+    const slice = content.slice(item.start, item.end);
+    if (slice !== item.quote && plain(slice) !== plain(item.quote)) continue;
+    // The page shows the words without the marks: search for those.
+    const quote = plain(item.quote);
+    if (quote === '') continue;
     if (item.decision === 'corrected') {
       const replacement = item.correction ?? item.found;
-      if (replacement !== null) marks.push({ id: item.id, quote: item.quote, kind: 'corrected', replacement });
+      if (replacement !== null) marks.push({ id: item.id, quote, kind: 'corrected', replacement });
     } else if (needsReview(item)) {
-      marks.push({ id: item.id, quote: item.quote, kind: 'open' });
+      marks.push({ id: item.id, quote, kind: 'open' });
     }
   }
   return marks;

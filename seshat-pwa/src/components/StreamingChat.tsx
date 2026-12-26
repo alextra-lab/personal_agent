@@ -124,7 +124,7 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
   // FRE-1997: messages sent while a turn runs. The server keeps them; this is its list.
   const queue = useQueuedMessages(sessionId);
   // FRE-2011: the checks of this conversation. `facts` is null while the switch is off.
-  const { api: facts, refresh: refreshFacts } = useSessionFacts(sessionId);
+  const { api: facts, applyEvent: applyFactCheck } = useSessionFacts(sessionId);
 
   const {
     messages,
@@ -171,7 +171,7 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
       if (isAtEnd()) sentPendingRef.current = true;
     },
     onTurnRunning: (text, attachments) => handleQueue(text, attachments),
-    onFactCheck: refreshFacts,
+    onFactCheck: applyFactCheck,
   });
 
   // ADR-0157 D2: the Seshat effort level. The server holds it; this hook shows it, writes a

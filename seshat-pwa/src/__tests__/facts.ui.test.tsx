@@ -16,6 +16,7 @@ import { FactsHeaderIcon } from '@/components/FactsHeaderIcon';
 import { SessionList } from '@/components/SessionList';
 import { FactsContext, useSessionFacts } from '@/hooks/useSessionFacts';
 import type { SessionFactsApi } from '@/hooks/useSessionFacts';
+import { iconState } from '@/lib/facts';
 import type { FactCheck } from '@/lib/facts';
 import type { ChatMessage as ChatMessageType } from '@/lib/types';
 import { installFake, item, makeFake } from './facts-fake-server';
@@ -25,12 +26,13 @@ const CONTENT = 'The permit was for 10 years only.';
 const START = CONTENT.indexOf('10 years');
 
 function api(checks: FactCheck[]): SessionFactsApi {
-  return { sessionId: 's1', enabled: true, checks, paused: null, refresh: vi.fn() };
+  return { sessionId: 's1', enabled: true, checks, paused: null, lookup: 'on', refresh: vi.fn() };
 }
 const doneCheck = (items: ReturnType<typeof item>[]): FactCheck => ({
   id: 'c1',
   message_id: 'trace-1',
   state: 'done',
+  reason: '',
   created_at: null,
   items,
 });
@@ -142,36 +144,18 @@ describe('answer with a check', () => {
 
 describe('conversation list', () => {
   beforeEach(() => {
+    fake.titles = { s1: 'T1', s2: 'T2', s3: 'T3' };
     fake.open = [
-      { ...item('a'), session_id: 's1', session_title: 'T1', message_id: 't' },
-      { ...item('b'), session_id: 's1', session_title: 'T1', message_id: 't' },
-      { ...item('c'), session_id: 's2', session_title: 'T2', message_id: 't' },
+      { session_id: 's1', checks: [{ id: 'c1', message_id: 't1', state: 'done', items: [item('a'), item('b'), item('u', { verdict: 'unclear' })] }] },
+      { session_id: 's2', checks: [{ id: 'c2', message_id: 't2', state: 'done', items: [item('c')] }] },
     ];
-  });
-  const sessionRow = (id: string, title: string) => ({
-    session_id: id,
-    created_at: new Date().toISOString(),
-    last_active_at: new Date().toISOString(),
-    mode: 'NORMAL',
-    channel: null,
-    execution_profile: 'local',
-    message_count: 2,
-    title,
-    turn_count: 1,
   });
 
   it('shows a red mark with the number only, never a green one, and the Facts entry with the total', async () => {
-    const base = globalThis.fetch;
-    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-      if (url.includes('/api/v1/sessions')) {
-        return new Response(JSON.stringify([sessionRow('s1', 'T1'), sessionRow('s2', 'T2'), sessionRow('s3', 'T3')]), { status: 200 });
-      }
-      return base(input, init);
-    });
     const { container } = render(<SessionList onSelect={() => {}} />);
     await waitFor(() => expect(screen.getAllByTestId('session-facts-mark')).toHaveLength(2));
     const marks = screen.getAllByTestId('session-facts-mark');
+    // The red count: two wrong items in the first conversation (the unclear one does not count).
     expect(marks[0]).toHaveTextContent('2');
     expect(marks[1]).toHaveTextContent('1');
     expect(screen.getByTestId('facts-nav-count')).toHaveTextContent('3');
@@ -182,12 +166,6 @@ describe('conversation list', () => {
 
   it('shows no Facts entry and no mark with the switch off', async () => {
     fake.enabled = false;
-    const base = globalThis.fetch;
-    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-      if (url.includes('/api/v1/sessions')) return new Response(JSON.stringify([sessionRow('s1', 'T1')]), { status: 200 });
-      return base(input, init);
-    });
     render(<SessionList onSelect={() => {}} />);
     await screen.findByText('T1');
     expect(screen.queryByRole('link', { name: /Facts/ })).toBeNull();
@@ -197,15 +175,17 @@ describe('conversation list', () => {
 
 describe('setting "Check facts on the internet"', () => {
   it('shows three choices, marks the stored one, and writes a change', async () => {
-    fake.lookup = 'ask';
+    fake.lookup = 'on_demand';
     render(<FactCheckSetting />);
     const ask = await screen.findByRole('radio', { name: 'Only when I ask' });
     expect(ask).toBeChecked();
     expect(screen.getByRole('radio', { name: 'On' })).not.toBeChecked();
     fireEvent.click(screen.getByRole('radio', { name: 'Off' }));
     await waitFor(() => expect(fake.lookup).toBe('off'));
-    expect(fake.calls.find((c) => c.method === 'PUT')!.body).toEqual({ lookup: 'off' });
-    expect(screen.getByRole('radio', { name: 'Off' })).toBeChecked();
+    expect(fake.calls.find((c) => c.method === 'POST' && c.path === '/api/facts/settings')!.body).toEqual({ lookup: 'off' });
+    await waitFor(() => expect(screen.getByRole('radio', { name: 'Off' })).toBeChecked());
+    fireEvent.click(screen.getByRole('radio', { name: 'Only when I ask' }));
+    await waitFor(() => expect(fake.lookup).toBe('on_demand'));
   });
 
   it('shows nothing with the server switch off', async () => {
@@ -225,6 +205,30 @@ describe('the facts hook', () => {
     act(() => result.current.refresh());
     await act(async () => {});
     expect(fake.calls).toHaveLength(1);
+  });
+
+  it('takes the whole check of a fact_check event: the newest of an answer wins', async () => {
+    fake.checks = [{ id: 'c1', message_id: 'trace-1', state: 'running', items: [] }];
+    const { result } = renderHook(() => useSessionFacts('s1'));
+    await waitFor(() => expect(result.current.api?.checks).toHaveLength(1));
+    expect(iconState(result.current.api!.checks)).toEqual({ kind: 'running' });
+    const callsBefore = fake.calls.length;
+    act(() =>
+      result.current.applyEvent({
+        id: 'c1',
+        session_id: 's1',
+        message_id: 'trace-1',
+        state: 'done',
+        reason: '',
+        items: [{ id: 'a', verdict: 'wrong', quote: 'q', decision: 'open' }],
+      }),
+    );
+    expect(result.current.api!.checks).toHaveLength(1);
+    expect(iconState(result.current.api!.checks)).toEqual({ kind: 'open', count: 1 });
+    // The event is the whole check: no new request.
+    expect(fake.calls).toHaveLength(callsBefore);
+    act(() => result.current.applyEvent({ nonsense: true }));
+    expect(result.current.api!.checks).toHaveLength(1);
   });
 
   it('loads the checks of the conversation, and a refresh asks again', async () => {

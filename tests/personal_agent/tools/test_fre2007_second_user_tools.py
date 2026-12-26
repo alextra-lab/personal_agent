@@ -88,6 +88,8 @@ OPEN: dict[str, str] = {
     "artifact_draft": "scoped to ctx.user_id",
     "workspace_publish": "publishes from the workspace of the caller's own session",
     "get_location": "scoped to ctx.user_id",
+    "outline_read": "WHERE user_id = the caller; an outline is always private (FRE-2004)",
+    "outline_change": "WHERE user_id = the caller; an outline is always private (FRE-2004)",
     "run_python": "the sandbox with no network; network=true is owner only (an argument rule)",
 }
 
@@ -107,6 +109,7 @@ def registry(monkeypatch: pytest.MonkeyPatch) -> Iterator[ToolRegistry]:
     monkeypatch.setattr(settings, "environment", Environment.PRODUCTION)
     monkeypatch.setattr(settings, "primitive_tools_enabled", True)
     monkeypatch.setattr(settings, "location_enabled", True)
+    monkeypatch.setattr(settings, "outline_enabled", True)
     monkeypatch.setattr(settings, "tool_result_compression_enabled", True)
     monkeypatch.setattr(settings, "dev_agent_supervisor_enabled", True)
     monkeypatch.setattr(settings, "r2_endpoint_url", "https://r2.example.invalid")
@@ -213,9 +216,9 @@ def test_the_first_call_of_a_second_user_holds_none_of_the_closed_tools(
     held = {d["function"]["name"] for d in definitions}
     assert not held & set(CLOSED)
     assert not held & CALENDAR
-    # Every open tool is offered, except a skill-provided one (price_check) and a gated one.
+    # Every open tool is offered, except the skill-provided ones (seen after the skill is loaded).
     unoffered = set(OPEN) - held
-    assert unoffered <= {"price_check"}, unoffered
+    assert unoffered <= {"price_check", "outline_read", "outline_change"}, unoffered
     text = system_prompt + "\n" + json.dumps(definitions)
     for form in _CLOSED_FORMS:
         assert not re.search(form, text), f"{form!r} is in the first call of a second user"

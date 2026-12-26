@@ -137,7 +137,8 @@ async def test_with_the_switch_off_the_first_prompt_holds_no_trace_of_the_outlin
     names = {p.name for p in off.parts}
     assert _SKILL not in names
     assert not set(_TOOLS) & names
-    assert off.total == 62_399, "the start with the switch off is the one before FRE-2004"
+    # 62,399 before FRE-2004, plus the 40 of the web_search rule (FRE-2005).
+    assert off.total == 62_399 + 40, "the start with the switch off holds nothing of FRE-2004"
 
 
 @pytest.mark.asyncio

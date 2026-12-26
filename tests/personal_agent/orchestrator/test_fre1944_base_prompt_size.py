@@ -63,7 +63,9 @@ from personal_agent.tools.types import ToolDefinition, ToolParameter, ToolResult
 # owner has with the switch on: the skill adds one catalog line (200 characters) and one name in the
 # ``read_skill`` list (18), 218 characters in all, about 56 tokens on every call. Measured 62,399 off and
 # 62,617 on. The limit is the new size plus 3.
-LIMIT_CHARS = 62_620
+# FRE-2005: the web_search rule is 40 characters longer (about 10 tokens on every call). Measured gain:
+# a search before the answer in 58 of 60 fact questions, 24 before, and none in 20 that need none.
+LIMIT_CHARS = 62_660
 
 # Measured on 2026-12-22 (FRE-1944): the production configuration (this start without
 # ``expand_tool_result``, 61,318 characters) over the 15,652 input tokens of the owner's first call

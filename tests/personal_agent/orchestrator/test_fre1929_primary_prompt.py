@@ -288,7 +288,7 @@ def test_a_turn_without_fetch_url_has_no_bash_clause(registry: ToolRegistry) -> 
 def test_a_turn_without_web_search_has_no_search_line(registry: ToolRegistry) -> None:
     """The search line and the web_search subject of the citable line go together."""
     prompt = _render([n for n in _all_names(registry) if n != "web_search"])
-    assert "How recent the topic seems does not matter" not in prompt
+    assert "needs web_search before the answer" not in prompt
     assert "Pages read with fetch_url are citable." in prompt
 
 

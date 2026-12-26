@@ -407,10 +407,16 @@ returns the same result.
 - What you report as done must match a tool result of this turn. When no tool can do an action, \
 say so."""
 
+# FRE-2005: measured on 60 fact questions with checked sources, in the real first prompt. The old
+# text ("When a claim needs a source ...") let the model judge itself: it searched in 24 of 60, and
+# 27 of its 35 answers from memory held a false statement, with no warning. This text: 58 of 60,
+# 54 of 60 after eight turns, 14 of 15 technical questions (before: 12), and no search in 20
+# questions that need none. Change it only with the same measurement.
 _TOOL_RULE_WEB_SEARCH = (
-    "- When a claim needs a source that memory, tool results and the user's words do not give, "
-    "search. How recent the topic seems does not matter. web_search is paid and sends the query "
-    "to Exa and Brave. To narrow a search, use its categories for information technology, "
+    "- A question about a named work, person, place or event (who, when, how it ended, how many) "
+    "needs web_search before the answer, also when you feel sure. You often remember such details "
+    "wrongly. web_search sends the query to Exa and Brave. "
+    "To narrow a search, use its categories for information technology, "
     "science or news."
 )
 _TOOL_RULE_WEATHER = "- For a forecast, call weather (citable)."

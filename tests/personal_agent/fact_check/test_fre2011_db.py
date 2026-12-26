@@ -597,10 +597,15 @@ async def test_corrected_stores_the_correction_gives_it_to_the_memory_and_leaves
         none = await client.post(
             f"/api/facts/items/{item}/decision", json={"decision": "corrected"}
         )
-        assert none.status_code == 200, (
-            "the sentence that the check found is the default correction"
+        assert none.status_code == 422
+        assert none.json()["detail"]["code"] == "correction_needed"
+        blank = await client.post(
+            f"/api/facts/items/{item}/decision",
+            json={"decision": "corrected", "correction": "   "},
         )
-        assert none.json()["item"]["correction"] == none.json()["item"]["found"]
+        assert blank.status_code == 422
+    assert calls == [], "page text and empty text never reach the memory"
+    async with _client() as client:
         got = await client.post(
             f"/api/facts/items/{item}/decision",
             json={"decision": "corrected", "correction": "The corrected value is 12."},

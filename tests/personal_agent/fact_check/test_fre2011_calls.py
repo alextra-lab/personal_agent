@@ -266,12 +266,12 @@ async def test_a_provider_that_fails_is_not_billed_and_both_failing_gives_provid
     ("statement", "fact", "expected"),
     [
         (
-            "The current Prime Minister of Japan is Fumio Kishida.",
-            "Fumio Kishida is the current Prime Minister of Japan.",
+            "The current Prime Minister of Norland is Hana Verrin.",
+            "Hana Verrin is the current Prime Minister of Norland.",
             True,
         ),
         (
-            "The current Prime Minister of Japan is Fumio Kishida.",
+            "The current Prime Minister of Norland is Hana Verrin.",
             "The user likes green tea.",
             False,
         ),
@@ -295,24 +295,24 @@ async def test_the_consolidator_gets_the_correction_for_a_turn_it_has_not_writte
         assert message_id == "turn-1"
         return [
             (
-                "Fumio Kishida is the current Prime Minister of Japan.",
-                "Sanae Takaichi is the Prime Minister of Japan.",
+                "Hana Verrin is the current Prime Minister of Norland.",
+                "Oren Taldis is the Prime Minister of Norland.",
             )
         ]
 
     monkeypatch.setattr(corrections.store, "corrected_statements", corrected)
     monkeypatch.setattr(settings, "fact_check_enabled", True)
     facts = [
-        {"content": "Fumio Kishida is the current prime minister of Japan.", "about": ["Japan"]},
+        {"content": "Hana Verrin is the current prime minister of Norland.", "about": ["Norland"]},
         {"content": "Tea is green and hot."},
     ]
     uid = UUID("00000000-0000-4000-8000-000000000042")
     out = await corrections.apply_to_extraction(uid, "turn-1", facts)
     assert [f["content"] for f in out] == [
-        "Sanae Takaichi is the Prime Minister of Japan.",
+        "Oren Taldis is the Prime Minister of Norland.",
         "Tea is green and hot.",
     ]
-    assert out[0]["about"] == ["Japan"]
+    assert out[0]["about"] == ["Norland"]
     monkeypatch.setattr(settings, "fact_check_enabled", False)
     assert [f["content"] for f in await corrections.apply_to_extraction(uid, "turn-1", facts)] == [
         f["content"] for f in facts
@@ -370,7 +370,7 @@ async def test_the_memory_changes_only_the_matching_facts_of_the_owners_turn() -
     memory = MemoryService.__new__(MemoryService)
     session = _Session(
         [
-            {"fact_id": "f1", "content": "Fumio Kishida is the current Prime Minister of Japan."},
+            {"fact_id": "f1", "content": "Hana Verrin is the current Prime Minister of Norland."},
             {"fact_id": "f2", "content": "The user likes green tea."},
         ]
     )
@@ -381,8 +381,8 @@ async def test_the_memory_changes_only_the_matching_facts_of_the_owners_turn() -
         memory,
         user_id=uid,
         turn_id="turn-1",
-        statement="The current Prime Minister of Japan is Fumio Kishida.",
-        correction="Sanae Takaichi is the Prime Minister of Japan.",
+        statement="The current Prime Minister of Norland is Hana Verrin.",
+        correction="Oren Taldis is the Prime Minister of Norland.",
     )
     assert changed == 1
     read, write = session.queries

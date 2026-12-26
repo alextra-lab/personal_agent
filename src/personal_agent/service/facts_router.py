@@ -203,9 +203,10 @@ async def decide_item(
 ) -> dict[str, Any]:
     """Store the decision of the caller on one item.
 
-    ``corrected`` stores the correction (the text of the body, else the sentence that the check found) and gives
-    it to the memory: the facts of that turn that cover the statement take the correction as their text. The
-    stored message is not rewritten. ``memory_facts_corrected`` says how many facts the correction reached.
+    ``corrected`` stores the correction and gives it to the memory: the facts of that turn that cover the
+    statement take the correction as their text. Only text that the person sent reaches the memory. The sentence
+    that the check found on a web page is never used as a default: it is untrusted page text. The stored message
+    is not rewritten. ``memory_facts_corrected`` says how many facts the correction reached.
 
     Args:
         item_id: The item.
@@ -217,7 +218,7 @@ async def decide_item(
 
     Raises:
         HTTPException: 404 when the switch is off or the item is not the caller's. 422 ``correction_needed``
-            when ``corrected`` has no text and the item found none.
+            when ``corrected`` has no text of the person.
     """
     _require_enabled()
     pair = await store.get_item(request_user.user_id, _uuid(item_id))
@@ -227,7 +228,7 @@ async def decide_item(
     correction: str | None = None
     reached = 0
     if body.decision == "corrected":
-        correction = (body.correction or item.found or "").strip() or None
+        correction = (body.correction or "").strip() or None
         if correction is None:
             raise _refuse(422, "correction_needed", "Send the corrected value in `correction`.")
         reached = await _correct_memory(

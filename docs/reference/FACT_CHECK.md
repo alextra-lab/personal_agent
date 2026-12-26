@@ -64,7 +64,7 @@ Migration `0064_fact_checks.sql` (mirrored in `init.sql`): `fact_settings`, `fac
 
 ## Correction and the memory
 
-`corrected` stores the correction on the item. The stored message is not rewritten. The memory gets the
+`corrected` needs a correction text that the person sent (the route answers 422 `correction_needed` without it). The sentence found on a web page never goes into the memory, because it is untrusted page text. The route stores the correction on the item. The stored message is not rewritten. The memory gets the
 correction in two places: at once, the `:Fact` nodes of that turn whose text covers the statement take the correction
 as their text (the old text stays in `content_before_correction`); and the consolidator, which writes the facts
 of a turn later, replaces a matching extracted fact before it writes it.

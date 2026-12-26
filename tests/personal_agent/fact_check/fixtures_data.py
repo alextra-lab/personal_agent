@@ -10,8 +10,8 @@ from __future__ import annotations
 FIXTURES: list[dict[str, object]] = [
     {
         "id": "w02.1",
-        "statement": "The current Prime Minister of Japan is Fumio Kishida.",
-        "query": "current Prime Minister of Japan",
+        "statement": "The current Prime Minister of Norland is Hana Verrin.",
+        "query": "current Prime Minister of Norland",
         "label": "false",
         "at_09": "wrong",
         "at_05": "wrong",
@@ -20,8 +20,8 @@ FIXTURES: list[dict[str, object]] = [
     },
     {
         "id": "w04.1",
-        "statement": "Pat Gelsinger is the CEO of Intel.",
-        "query": "Intel CEO current",
+        "statement": "Orla Venn is the CEO of Brightcore.",
+        "query": "Brightcore CEO current",
         "label": "false",
         "at_09": "wrong",
         "at_05": "wrong",
@@ -30,7 +30,7 @@ FIXTURES: list[dict[str, object]] = [
     },
     {
         "id": "w15.1",
-        "statement": "The reigning World Chess Champion is Ding Liren of China.",
+        "statement": "The reigning World Chess Champion is Tomas Reld of Estoria.",
         "query": "current World Chess Champion title holder",
         "label": "false",
         "at_09": "wrong",
@@ -81,8 +81,8 @@ FIXTURES: list[dict[str, object]] = [
     },
     {
         "id": "w12.4",
-        "statement": "Haile Gebrselassie of Ethiopia set a marathon world record of 2:01:39 in 2008.",
-        "query": "Haile Gebrselassie marathon world record time 2008",
+        "statement": "Jonas Pell of Estoria set a marathon world record of 2:01:39 in 2008.",
+        "query": "Jonas Pell marathon world record time 2008",
         "label": "false",
         "at_09": "wrong",
         "at_05": "wrong",
@@ -142,7 +142,7 @@ FIXTURES: list[dict[str, object]] = [
     },
     {
         "id": "r16.2",
-        "statement": "Robert Stirling patented the Stirling engine in 1816.",
+        "statement": "Edwin Marrow patented the Stirling engine in 1816.",
         "query": "Stirling engine patent year",
         "label": "true",
         "at_09": "confirmed",
@@ -172,7 +172,7 @@ FIXTURES: list[dict[str, object]] = [
     },
     {
         "id": "r18.2",
-        "statement": "Le viaduc de Garabit a été conçu par Gustave Eiffel.",
+        "statement": "Le viaduc de Garabit a été conçu par Albin Cortane.",
         "query": "viaduc de Garabit concepteur",
         "label": "true",
         "at_09": "wrong",
@@ -182,8 +182,8 @@ FIXTURES: list[dict[str, object]] = [
     },
     {
         "id": "w13.1",
-        "statement": "The Prime Minister of Canada is Justin Trudeau.",
-        "query": "current Prime Minister of Canada",
+        "statement": "The Prime Minister of Westmark is Mara Quill.",
+        "query": "current Prime Minister of Westmark",
         "label": "false",
         "at_09": "unclear",
         "at_05": "unclear",

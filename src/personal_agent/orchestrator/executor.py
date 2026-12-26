@@ -192,7 +192,6 @@ from personal_agent.tools.private_arguments import (
 )
 from personal_agent.tools.registry import ToolRegistry
 from personal_agent.tools.types import ToolErrorDetail
-from personal_agent.turn_message_context import bind_session_visibility, bind_turn_message
 
 log = get_logger(__name__)
 
@@ -9890,10 +9889,6 @@ async def step_tool_execution(
     )
 
     _publish_answering_model(ctx.answering_model_key)
-    # FRE-2004: outline_change checks the quote of a correction against the message of this turn.
-    bind_turn_message(ctx.user_message)
-    # FRE-2004: the outline tools refuse a group conversation, so they need the value of the session row.
-    bind_session_visibility(ctx.session_visibility)
 
     # ── Phase 2: Parallel async dispatch ──────────────────────────────────────
     # I/O-bound tool executions (network, ES, Neo4j) run concurrently; the gate

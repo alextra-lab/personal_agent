@@ -28,6 +28,13 @@ const config: Config = {
         'ink-muted': 'rgb(var(--ink-muted) / <alpha-value>)',
         accent: 'rgb(var(--accent) / <alpha-value>)',
         'accent-hover': 'rgb(var(--accent-hover) / <alpha-value>)',
+        // Facts check (FRE-2011): see globals.css for the contrast measure.
+        bad: 'rgb(var(--bad) / <alpha-value>)',
+        'bad-bg': 'rgb(var(--bad-bg) / <alpha-value>)',
+        ok: 'rgb(var(--ok) / <alpha-value>)',
+        'ok-bg': 'rgb(var(--ok-bg) / <alpha-value>)',
+        warn: 'rgb(var(--warn) / <alpha-value>)',
+        'warn-bg': 'rgb(var(--warn-bg) / <alpha-value>)',
         seshat: {
           dark: '#1e2940',            // was #0f172a
           surface: '#2b3a55',         // was #1e293b

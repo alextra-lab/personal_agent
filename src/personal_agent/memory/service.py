@@ -51,6 +51,7 @@ from personal_agent.memory.fusion import (
     reciprocal_rank_fusion,
 )
 from personal_agent.memory.models import (
+    UNOWNED_MARK,
     Claim,
     Entity,
     EntityNode,
@@ -62,6 +63,7 @@ from personal_agent.memory.models import (
     SessionNode,
     Stance,
     TurnNode,
+    private_marker,
 )
 from personal_agent.memory.passages import (
     WEB_TOOL_NAMES,
@@ -221,16 +223,44 @@ def _parse_iso(value: Any, *, fallback: datetime) -> datetime:
     return fallback
 
 
+def _mark_fragment(alias: str) -> str:
+    """Return the Cypher test "the mark of ``alias`` allows the reader" (FRE-674).
+
+    Args:
+        alias: The Cypher alias of a node or relationship that carries ``visibility``.
+
+    Returns:
+        A boolean Cypher expression that uses ``$vis_authenticated`` and ``$vis_user_id``.
+    """
+    return (
+        f"({alias}.visibility = 'public' "
+        f"OR ({alias}.visibility = 'group' AND $vis_authenticated = true) "
+        f"OR ($vis_user_id <> '' AND {alias}.visibility = 'private:' + $vis_user_id))"
+    )
+
+
 def _build_visibility_filter(
     alias: str,
     user_id: UUID | None,
     authenticated: bool,
 ) -> tuple[str, dict[str, Any]]:
-    """Build a Cypher WHERE fragment for memory visibility scoping (FRE-229).
+    """Build a Cypher WHERE fragment for memory visibility scoping (FRE-229, FRE-674).
 
     This is the single chokepoint for all memory read access. Every MATCH on
-    :Turn and :Entity in this module must merge the returned params and append
-    the fragment to its WHERE clause.
+    :Turn, :Session and :Entity in this module must merge the returned params and append
+    the fragment to its WHERE clause (an :Entity read that returns only the name and the type
+    may use :func:`_build_entity_read_filter` instead).
+    ``tests/personal_agent/memory/test_fre674_filter_guard.py`` fails when a method of this
+    module reads a visibility-bearing label without one of the two.
+
+    The rule (the owner's words, FRE-674): a user reads ``group``, ``public`` and their own
+    ``private:<user_id>``. A node with NO ``visibility`` property is read by nobody (a missing
+    mark is a fault, not a permission; before FRE-674 it was read by everybody).
+
+    Marks (FRE-674): a conversation (Turn, Session) carries ``private:<user_id>`` or, when its
+    user chose "Group" before the first message, ``group``. An :Entity carries the mark of the
+    conversation that created it, and its ``description`` belongs to that mark. A description
+    that a conversation of another mark wrote is stored per mark (``create_entity``).
 
     Args:
         alias: The Cypher node alias to qualify (e.g. "c", "e", "t").
@@ -242,14 +272,107 @@ def _build_visibility_filter(
         (``vis_authenticated``, ``vis_user_id``) to avoid collisions.
     """
     user_id_str = str(user_id) if user_id else ""
-    fragment = (
-        f"({alias}.visibility IS NULL "
-        f"OR {alias}.visibility = 'public' "
-        f"OR ({alias}.visibility = 'group' AND $vis_authenticated = true) "
-        f"OR {alias}.visibility = 'private:' + $vis_user_id)"
-    )
+    fragment = _mark_fragment(alias)
     params: dict[str, Any] = {"vis_authenticated": authenticated, "vis_user_id": user_id_str}
     return fragment, params
+
+
+def _build_entity_read_filter(
+    alias: str,
+    user_id: UUID | None,
+    authenticated: bool,
+) -> tuple[str, dict[str, Any]]:
+    """Build the WHERE fragment that lets a user read the name and the type of an entity.
+
+    A user reads an entity when its mark allows it, or when a turn that the user may read
+    discusses it (edge ``DISCUSSES``), also when another user named it first (FRE-674). The
+    fragment gives the right to the name and the type only. The description, the properties
+    and the sources need :func:`_entity_view`. The vector index needs the plain mark filter:
+    the vector of an entity comes from the description of its own mark.
+
+    Args:
+        alias: The Cypher alias of the entity.
+        user_id: Authenticated user UUID; None for unauthenticated paths.
+        authenticated: True when the request carries a verified CF Access identity.
+
+    Returns:
+        Tuple of (cypher_fragment, params_dict), with the params of the plain filter.
+    """
+    mark, params = _build_visibility_filter(alias, user_id, authenticated)
+    edge = f"EXISTS {{ MATCH ({alias})<-[:DISCUSSES]-(_vt:Turn) WHERE {_mark_fragment('_vt')} }}"
+    return f"({mark} OR {edge})", params
+
+
+def _entity_description_expr(alias: str) -> str:
+    """Return the Cypher expression for the description that the reader may see (FRE-674).
+
+    The order: the description that the reader wrote in their own conversation, the description
+    of the entity when its mark allows the reader, then any description whose mark allows the
+    reader (``group`` or ``public``). When none applies, the value is null: the description is
+    left out, never replaced by a guess. Needs the params of the visibility filter.
+
+    Args:
+        alias: The Cypher alias of the entity.
+
+    Returns:
+        A Cypher expression.
+    """
+    own = (
+        f"head([({alias})-[:HAS_MARK_DESCRIPTION]->(_od:EntityMarkDescription) "
+        "WHERE $vis_user_id <> '' AND _od.visibility = 'private:' + $vis_user_id | _od.text])"
+    )
+    shared = (
+        f"head([({alias})-[:HAS_MARK_DESCRIPTION]->(_sd:EntityMarkDescription) "
+        f"WHERE {_mark_fragment('_sd')} | _sd.text])"
+    )
+    return (
+        f"coalesce({own}, CASE WHEN {_mark_fragment(alias)} THEN {alias}.description END, {shared})"
+    )
+
+
+def _entity_view(alias: str) -> str:
+    """Return the Cypher map projection of an entity for a reader (FRE-674).
+
+    The map holds the properties of the node, with the description replaced by
+    :func:`_entity_description_expr` and the ``properties`` blob left out when the mark does not
+    allow the reader. ``_entity_node_from_record`` parses the map as it parses a node.
+
+    Args:
+        alias: The Cypher alias of the entity.
+
+    Returns:
+        A Cypher map projection.
+    """
+    return (
+        f"{alias} {{.*, description: {_entity_description_expr(alias)}, "
+        f"properties: CASE WHEN {_mark_fragment(alias)} THEN {alias}.properties END, "
+        # The counts and the dates of an entity count the turns of all users. A reader that
+        # reaches the entity through their own turn only gets none of them.
+        f"mention_count: CASE WHEN {_mark_fragment(alias)} THEN {alias}.mention_count END, "
+        f"first_seen: CASE WHEN {_mark_fragment(alias)} THEN {alias}.first_seen END, "
+        f"last_seen: CASE WHEN {_mark_fragment(alias)} THEN {alias}.last_seen END}}"
+    )
+
+
+def _build_relationship_read_filter(alias: str) -> str:
+    """Return the WHERE fragment for reading a relationship between two entities (FRE-674).
+
+    A user reads a relationship when its mark allows it, or when one of the marks of the
+    conversations that stated it allows it (``marks``, written by ``create_relationship``).
+    Needs the params of the visibility filter. No recall path returns these relationships
+    today; a reader that does must use this fragment.
+
+    Args:
+        alias: The Cypher alias of the relationship.
+
+    Returns:
+        A boolean Cypher expression.
+    """
+    return (
+        f"({_mark_fragment(alias)} OR any(_m IN coalesce({alias}.marks, []) WHERE "
+        "_m = 'public' OR (_m = 'group' AND $vis_authenticated = true) "
+        "OR ($vis_user_id <> '' AND _m = 'private:' + $vis_user_id)))"
+    )
 
 
 # FRE-1041: bound on the entity-hint set handed to recall, preserving the ten-name cap
@@ -471,7 +594,7 @@ def _build_structural_arm_query(
         WHERE a.name IN $anchor_names AND e.name <> a.name
           AND {vis_fragment_a} AND {vis_fragment_t} AND {e_where_clause}
         WITH e, count(DISTINCT a) AS cooccur
-        RETURN e AS e, elementId(e) AS item_id
+        RETURN {_entity_view("e")} AS e, elementId(e) AS item_id
         ORDER BY cooccur DESC, toString(e.last_seen) DESC, e.name
         LIMIT $top_k
         """
@@ -479,7 +602,7 @@ def _build_structural_arm_query(
         cypher = f"""
         MATCH (e:Entity)
         WHERE {e_where_clause}
-        RETURN e AS e, elementId(e) AS item_id
+        RETURN {_entity_view("e")} AS e, elementId(e) AS item_id
         ORDER BY toString(e.last_seen) DESC, e.name
         LIMIT $top_k
         """
@@ -539,11 +662,11 @@ def _entity_node_from_record(node: Any, source_referents: list[str] | None = Non
         name=node.get("name", ""),
         entity_type=node.get("entity_type", "Unknown"),
         description=node.get("description"),
-        interest_weight=min(node.get("mention_count", 0) / 100.0, 1.0),
+        interest_weight=min((node.get("mention_count") or 0) / 100.0, 1.0),
         first_seen=first_seen,
         last_seen=last_seen,
         dates_stored=dates_stored,
-        mention_count=node.get("mention_count", 0),
+        mention_count=node.get("mention_count") or 0,
         properties=properties,
         provenance_state=node.get("provenance_state") or "none",
         source_referents=source_referents or [],
@@ -1116,7 +1239,7 @@ class MemoryService:
             )
             return []
 
-        vis_frag, vis_params = _build_visibility_filter("node", user_id, authenticated)
+        vis_frag, vis_params = _build_entity_read_filter("node", user_id, authenticated)
         try:
             async with self.driver.session() as session:
                 result = await session.run(
@@ -1230,10 +1353,10 @@ class MemoryService:
                     WITH node, score, collect(t)[0] AS t
                     RETURN node.name AS name,
                            node.entity_type AS entity_type,
-                           node.description AS description,
-                           node.mention_count AS mention_count,
-                           toString(node.first_seen) AS first_seen,
-                           toString(node.last_seen) AS last_seen,
+                           {_entity_description_expr("node")} AS description,
+                           CASE WHEN {_mark_fragment("node")} THEN node.mention_count END AS mention_count,
+                           CASE WHEN {_mark_fragment("node")} THEN toString(node.first_seen) END AS first_seen,
+                           CASE WHEN {_mark_fragment("node")} THEN toString(node.last_seen) END AS last_seen,
                            score AS vector_score,
                            t.turn_id AS turn_id,
                            t.session_id AS session_id,
@@ -1352,7 +1475,7 @@ class MemoryService:
 
         existing_names = {r.get("name") for r in rows}
         baseline = get_settings().recall_similarity_floor
-        node_vis, vis_params = _build_visibility_filter("e", user_id, authenticated)
+        node_vis, vis_params = _build_entity_read_filter("e", user_id, authenticated)
         turn_vis, _ = _build_visibility_filter("t", user_id, authenticated)
         try:
             async with self.driver.session() as session:
@@ -1366,10 +1489,10 @@ class MemoryService:
                     WITH e, t ORDER BY t.timestamp DESC
                     WITH e, collect(t)[0] AS t
                     RETURN e.name AS name, e.entity_type AS entity_type,
-                           e.description AS description,
-                           e.mention_count AS mention_count,
-                           toString(e.first_seen) AS first_seen,
-                           toString(e.last_seen) AS last_seen,
+                           {_entity_description_expr("e")} AS description,
+                           CASE WHEN {_mark_fragment("e")} THEN e.mention_count END AS mention_count,
+                           CASE WHEN {_mark_fragment("e")} THEN toString(e.first_seen) END AS first_seen,
+                           CASE WHEN {_mark_fragment("e")} THEN toString(e.last_seen) END AS last_seen,
                            t.turn_id AS turn_id, t.session_id AS session_id,
                            t.timestamp AS timestamp, t.user_message AS user_message,
                            t.summary AS summary, t.key_entities AS key_entities
@@ -1425,7 +1548,7 @@ class MemoryService:
         self,
         conversation: TurnNode,
         user_id: UUID | None = None,
-        visibility: str = "public",
+        visibility: str | None = None,
         place: TurnPlaceRecord | None = None,
     ) -> bool:
         """Create a Turn node in the graph and (optionally) link the participating user.
@@ -1451,9 +1574,11 @@ class MemoryService:
                 user_id (TaskCapture invariant); other callers (store_episode)
                 pass it from their own context, and passing ``None`` preserves any
                 existing value rather than erasing it.
-            visibility: Visibility scope for the Turn node (FRE-229). Defaults
-                to "public" for backward compatibility; callers should pass
-                "group" for authenticated sessions.
+            visibility: Visibility scope for the Turn node (FRE-229). ``None`` (the default)
+                marks the turn ``private:<user_id>`` (FRE-674), or ``private:none`` (readable
+                by nobody) when the user is not known. A caller passes ``group`` or
+                ``public`` only to share a turn on purpose. The bare entities that the turn
+                creates for its ``key_entities`` get the same mark.
             place: Where the turn took place, as the capture stored it at the time of the turn
                 (FRE-1884, ADR-0035 P2). ``None`` means the capture has no place record (it
                 predates the field): the Turn gets no place property and no edge. A record
@@ -1464,6 +1589,7 @@ class MemoryService:
         Returns:
             True if successful, False otherwise.
         """
+        visibility = visibility or private_marker(user_id)
         # Support both TurnNode (turn_id) and legacy ConversationNode (conversation_id)
         turn_id = getattr(conversation, "turn_id", None) or getattr(
             conversation, "conversation_id", None
@@ -1647,6 +1773,7 @@ class MemoryService:
         trace_id: str | None = None,
         *,
         user_id: UUID | None = None,
+        visibility: str = "private",
     ) -> bool:
         """Create or update a Session node in the graph.
 
@@ -1680,6 +1807,9 @@ class MemoryService:
                 rather than erasing it: this node is re-MERGEd on every
                 consolidation that brings new turns, and a bare assignment would
                 wipe a previously-attributed session on the next turn it received.
+            visibility: The value of the conversation, ``private`` or ``group`` (FRE-674).
+                The node is marked ``private:<user_id>`` or ``group``; with no known user it
+                is marked unreadable (``private:none``).
 
         Returns:
             True if successful, False otherwise.
@@ -1698,6 +1828,13 @@ class MemoryService:
                     """
                     MERGE (s:Session {session_id: $session_id})
                     SET s.user_id = COALESCE($user_id, s.user_id),
+                        // FRE-674: a session belongs to its user. A known user always wins;
+                        // an unknown user keeps an existing mark, or marks the node
+                        // unreadable (never absent, never shared).
+                        s.visibility = CASE
+                            WHEN $user_id IS NOT NULL AND $conversation = 'group' THEN 'group'
+                            WHEN $user_id IS NOT NULL THEN 'private:' + $user_id
+                            ELSE coalesce(s.visibility, $unowned_mark) END,
                         s.started_at = $started_at,
                         s.ended_at = $ended_at,
                         s.turn_count = $turn_count,
@@ -1707,6 +1844,8 @@ class MemoryService:
                     """,
                     session_id=session_node.session_id,
                     user_id=str(user_id) if user_id is not None else None,
+                    unowned_mark=UNOWNED_MARK,
+                    conversation=visibility,
                     started_at=session_node.started_at.isoformat(),
                     ended_at=session_node.ended_at.isoformat(),
                     turn_count=session_node.turn_count,
@@ -1846,7 +1985,12 @@ class MemoryService:
         return SessionWriteResult.ACCEPTED if accepted else SessionWriteResult.REFUSED
 
     async def get_session_digest_views(
-        self, session_ids: Sequence[str], *, trace_id: str | None = None
+        self,
+        session_ids: Sequence[str],
+        *,
+        trace_id: str | None = None,
+        user_id: UUID | None = None,
+        authenticated: bool = False,
     ) -> dict[str, SessionDigestView]:
         """Batch-read display-ready label + rendered digest for a page of sessions.
 
@@ -1861,6 +2005,10 @@ class MemoryService:
         Args:
             session_ids: Postgres session ids for the current page.
             trace_id: Trace identifier for log correlation (ADR-0074 §I3).
+            user_id: The caller (FRE-674). The page comes from the caller's own sessions, and
+                the visibility filter checks it again, so a label or digest of another user
+                is never returned.
+            authenticated: Whether the request carries a verified identity.
 
         Returns:
             ``{session_id: SessionDigestView}`` for sessions with a usable label
@@ -1879,17 +2027,19 @@ class MemoryService:
             )
             return {}
 
+        vis_frag, vis_params = _build_visibility_filter("s", user_id, authenticated)
         try:
             async with self.driver.session() as db_session:
                 result = await db_session.run(
-                    """
+                    f"""
                     MATCH (s:Session)
-                    WHERE s.session_id IN $session_ids
+                    WHERE s.session_id IN $session_ids AND {vis_frag}
                     RETURN s.session_id AS session_id,
                            s.session_label AS session_label,
                            s.session_digest AS session_digest
                     """,
                     session_ids=unique_ids,
+                    **vis_params,
                 )
                 rows = await result.data()
         except Exception as e:
@@ -2333,7 +2483,7 @@ class MemoryService:
             return 0
 
     @staticmethod
-    def _source_merge_clause(alias: str | None) -> str:
+    def _source_merge_clause(alias: str | None, *, only_if: str | None = None) -> str:
         """Return the Cypher that mints this write's ``:Source`` nodes (ADR-0098 A4b).
 
         Two callers, two shapes, because a Neo4j relationship cannot be the endpoint of
@@ -2353,16 +2503,28 @@ class MemoryService:
         Args:
             alias: The node variable to attach ``SOURCED_FROM`` to, or ``None`` to mint the
                 ``:Source`` nodes without an edge.
+            only_if: A boolean variable already in scope. When given, the clause mints the
+                sources only when it is true (FRE-674: a conversation of another mark never
+                attaches its sources to the entity).
 
         Returns:
             The Cypher fragment, ready to concatenate into the calling statement.
         """
-        importing = f"    WITH {alias}\n" if alias else ""
+        importing = (
+            f"    WITH {alias}, {only_if}\n"
+            if alias and only_if
+            else (f"    WITH {alias}\n" if alias else "")
+        )
+        records = (
+            f"CASE WHEN {only_if} THEN $source_records ELSE [] END"
+            if only_if
+            else "$source_records"
+        )
         edge = f"    MERGE ({alias})-[:SOURCED_FROM]->(src)\n" if alias else ""
         return (
             "CALL {\n"
             f"{importing}"
-            "    UNWIND $source_records AS _src\n"
+            f"    UNWIND {records} AS _src\n"
             "    MERGE (src:Source {source_id: _src.source_id})\n"
             "    ON CREATE SET src.referent = _src.referent,\n"
             "                  src.authority = _src.authority,\n"
@@ -2377,7 +2539,7 @@ class MemoryService:
     async def create_entity(
         self,
         entity: Entity,
-        visibility: str = "public",
+        visibility: str | None = None,
         originating_trace_id: str | None = None,
         originating_session_id: str | None = None,
         extractor_model: str | None = None,
@@ -2399,7 +2561,12 @@ class MemoryService:
             entity: Entity to create.
             visibility: Visibility scope for the Entity node (FRE-229). Uses ON CREATE SET
                 semantics — an existing entity's visibility is never overwritten on merge,
-                preserving first-write semantics.
+                preserving first-write semantics. ``None`` marks the entity ``private:none``
+                (readable by nobody): FRE-674 gives no writer a default that shares. The
+                consolidator passes the mark of the conversation (``private:<user_id>`` or
+                ``group``). The description is written only when the entity carries the same
+                mark, so a private conversation never changes or publishes a shared
+                description, and a later conversation of another user never replaces it.
             originating_trace_id: Trace identifier of the request that produced this
                 entity (ADR-0074 §I5). Written as ``e.originating_trace_id`` on first
                 creation — preserved on subsequent merges to keep first-write semantics.
@@ -2445,6 +2612,7 @@ class MemoryService:
             )
             return ""
 
+        visibility = visibility or UNOWNED_MARK
         try:
             # Generate embedding if not provided
             embedding = entity.embedding
@@ -2471,6 +2639,7 @@ class MemoryService:
                         entity_type=entity.entity_type,
                         embedding=embedding,
                         neo4j_session=session,
+                        visibility=visibility,
                     )
                     if (
                         dedup_result.decision == DedupDecision.MERGE_EXISTING
@@ -2491,7 +2660,8 @@ class MemoryService:
                     # entity_type: first-write-wins (FRE-375 — prevent test overwrites)
                     "e.entity_type = CASE WHEN e.entity_type IS NULL OR e.entity_type = '' THEN $entity_type ELSE e.entity_type END",
                     # properties: first-write-wins (FRE-375 — prevent test overwrites)
-                    "e.properties = CASE WHEN e.properties IS NULL OR e.properties = '{}' THEN $properties ELSE e.properties END",
+                    # FRE-674: a conversation of another mark never writes the blob.
+                    "e.properties = CASE WHEN _desc_ok AND (e.properties IS NULL OR e.properties = '{}') THEN $properties ELSE e.properties END",
                     # description: living value (FRE-711) — apply the gated correction
                     # computed in the WITH block above; ON CREATE sets the first value.
                     "e.description = CASE WHEN _do_correct OR _do_fill THEN $description ELSE e.description END",
@@ -2512,7 +2682,8 @@ class MemoryService:
                     # gains one from a later turn whose fetched page contains it. The
                     # coalesce is what makes it one-way: a sourceless write can never demote
                     # an already-provenanced node.
-                    "e.provenance_state = CASE WHEN size($source_records) > 0 THEN 'provenanced' "
+                    "e.provenance_state = CASE WHEN _desc_ok AND size($source_records) > 0 "
+                    "THEN 'provenanced' "
                     "ELSE coalesce(e.provenance_state, 'none') END",
                 ]
                 params: dict[str, Any] = {
@@ -2550,18 +2721,27 @@ class MemoryService:
                 # only a real vector — a missing embedding is repaired by the periodic
                 # backfill (``backfill_missing_embeddings``) once the embedder returns.
                 if embedding is not None and any(x != 0.0 for x in embedding):
-                    set_clauses.append("e.embedding = $embedding")
+                    # FRE-674: the vector comes from the description of the mark of the entity,
+                    # so a conversation of another mark leaves it alone.
+                    set_clauses.append(
+                        "e.embedding = CASE WHEN _desc_ok THEN $embedding ELSE e.embedding END"
+                    )
                     params["embedding"] = embedding
 
                 if entity.coordinates is not None:
+                    # FRE-674: location and geocoding come from the mark of the entity too.
                     set_clauses.append(
-                        "e.location = point({latitude: $latitude, longitude: $longitude})"
+                        "e.location = CASE WHEN _desc_ok "
+                        "THEN point({latitude: $latitude, longitude: $longitude}) "
+                        "ELSE e.location END"
                     )
                     params["latitude"] = entity.coordinates[0]
                     params["longitude"] = entity.coordinates[1]
 
                 if entity.geocoded:
-                    set_clauses.append("e.geocoded = $geocoded")
+                    set_clauses.append(
+                        "e.geocoded = CASE WHEN _desc_ok THEN $geocoded ELSE e.geocoded END"
+                    )
                     params["geocoded"] = entity.geocoded
 
                 # ADR-0115 D2: first-write-wins e.class, mirroring entity_type/properties
@@ -2618,10 +2798,16 @@ class MemoryService:
                     "MERGE (e:Entity {name: $name})\n"  # trace-allow: dynamic on_create_clauses set origination; static analyzer can't see joined props (FRE-657 FP)
                     "ON CREATE SET " + ",\n    ".join(on_create_clauses) + "\n"
                     "WITH e, e.description AS _old_desc, e.description_confidence AS _old_conf,\n"
-                    "     e.description_eval_mode AS _old_eval, e.description_set_at AS _old_set_at\n"
-                    "WITH e, _old_desc, _old_conf, _old_eval, _old_set_at,\n"
-                    "     ($description <> '' AND (_old_desc IS NULL OR _old_desc = '')) AS _do_fill,\n"
-                    "     ($description <> '' AND _old_desc IS NOT NULL AND _old_desc <> ''\n"
+                    "     e.description_eval_mode AS _old_eval, e.description_set_at AS _old_set_at,\n"
+                    # FRE-674: the entity carries the mark of the conversation that created
+                    # it, and e.description belongs to that mark. A conversation of another
+                    # mark writes its description to an EntityMarkDescription node (below),
+                    # so a private description never changes or publishes a shared one and a
+                    # user never replaces the description of another user.
+                    "     coalesce(e.visibility = $visibility, false) AS _desc_ok\n"
+                    "WITH e, _old_desc, _old_conf, _old_eval, _old_set_at, _desc_ok,\n"
+                    "     (_desc_ok AND $description <> '' AND (_old_desc IS NULL OR _old_desc = '')) AS _do_fill,\n"
+                    "     (_desc_ok AND $description <> '' AND _old_desc IS NOT NULL AND _old_desc <> ''\n"
                     "      AND $description <> _old_desc\n"
                     "      AND NOT ($eval_mode AND coalesce(_old_eval, false) = false)\n"
                     # FRE-1115: never let a description of the discussion replace a
@@ -2648,12 +2834,45 @@ class MemoryService:
                     "    })\n"
                     ")\n"
                     "SET " + ",\n    ".join(set_clauses) + "\n"
-                    "WITH e\n" + self._source_merge_clause("e") + "RETURN e.name as entity_id"
+                    "WITH e, coalesce(_desc_ok, false) AS _same\n"
+                    + self._source_merge_clause("e", only_if="_same")
+                    + "RETURN e.name as entity_id"
                 )
 
                 result = await session.run(query, **params)
                 record = await result.single()
                 entity_id: str = record["entity_id"] if record else effective_name
+                if entity.description:
+                    # FRE-674: the description of a conversation whose mark differs from the
+                    # mark of the entity. One node for each mark (the smallest per-mark
+                    # store): readable by the users that the mark allows, and filled or
+                    # corrected under the same confidence rule as e.description.
+                    await session.run(
+                        "MATCH (e:Entity {name: $name})\n"
+                        "WHERE e.visibility IS NULL OR e.visibility <> $visibility\n"
+                        "MERGE (e)-[:HAS_MARK_DESCRIPTION]->(d:EntityMarkDescription "
+                        "{visibility: $visibility})\n"
+                        "ON CREATE SET d.text = $description, "
+                        "d.confidence = $description_confidence, d.set_at = datetime()\n"
+                        "WITH d, ($description_confidence > coalesce(d.confidence, 0.0)\n"
+                        "    OR ($description_update_kind IN $explicit_description_update_kinds\n"
+                        "        AND $description_confidence >= coalesce(d.confidence, 0.0))) AS _better\n"
+                        "SET d.text = CASE WHEN _better THEN $description ELSE d.text END,\n"
+                        "    d.confidence = CASE WHEN _better THEN $description_confidence "
+                        "ELSE d.confidence END,\n"
+                        "    d.set_at = CASE WHEN _better THEN datetime() ELSE d.set_at END",
+                        **{
+                            k: params[k]
+                            for k in (
+                                "name",
+                                "visibility",
+                                "description",
+                                "description_confidence",
+                                "description_update_kind",
+                                "explicit_description_update_kinds",
+                            )
+                        },
+                    )
                 log.info(
                     "entity_created",
                     entity_id=entity_id,
@@ -2872,12 +3091,15 @@ class MemoryService:
         self,
         stance: Stance,
         *,
+        user_id: UUID | None,
         trace_id: str | None = None,
     ) -> bool:
-        """Assert a Stance as a native ``HAS_STANCE`` edge from the owner (ADR-0098 D2/D3).
+        """Assert a Stance as a native ``HAS_STANCE`` edge from the asserting user (ADR-0098 D2/D3).
 
-        Resolves the FRE-637 ``"owner"`` sentinel to the ``is_owner=true`` Person
-        node (ADR-0052) and writes a native edge to the target World ``:Entity`` —
+        FRE-674: the edge starts at the Person node of the ``user_id`` (as a Claim does,
+        ADR-0107 §2), no longer at the one ``is_owner`` node. With no user the write is
+        skipped: a stance of an unknown user would be readable by nobody and by the owner's
+        node alike. Writes a native edge to the target World ``:Entity`` —
         the crown-jewel traversal stays inside Core (AC-5). A stance is the most
         temporal class (ADR-0098 D4): a new stance to the same concept unconditionally
         supersedes the prior current edge (its ``valid_to``/``invalid_at`` are set and
@@ -2888,6 +3110,7 @@ class MemoryService:
 
         Args:
             stance: The stance to assert (target, affect, mastery, provenance).
+            user_id: The user who asserted it (the Person node that holds the edge).
             trace_id: Request/consolidation trace id for log correlation (ADR-0074 §I3).
 
         Returns:
@@ -2896,14 +3119,17 @@ class MemoryService:
         if not self.connected or not self.driver:
             log.warning("assert_stance_skipped_not_connected", trace_id=trace_id)
             return False
+        if user_id is None:
+            log.warning("assert_stance_skipped_no_user", trace_id=trace_id)
+            return False
 
         now = datetime.now(timezone.utc)
         # ADR-0074 identity threading: trace_id/session_id ride on the edge.
-        # ADR-0107 §3: deliberately still the is_owner sentinel, not user_id — a Stance
-        # is the harness owner's worldview toward World knowledge, not a per-User fact
-        # (unlike assert_claim, which ADR-0107 §2 moved to per-User resolution).
+        # FRE-674 (amends ADR-0107 §3): a stance is anchored on the Person of the asserting
+        # user, like a Claim. One owner node held the stances of every user and showed them
+        # to every user.
         query = (
-            "MATCH (o:Person {is_owner: true})\n"
+            "MATCH (o:Person {user_id: $user_id})\n"
             "MATCH (c:Entity {name: $target})\n"
             "WITH o, c\n"
             "CALL {\n"
@@ -2923,6 +3149,7 @@ class MemoryService:
             "RETURN superseded"
         )
         params: dict[str, Any] = {
+            "user_id": str(user_id),
             "target": stance.target,
             "affect": stance.affect,
             "mastery": stance.mastery,
@@ -3298,16 +3525,15 @@ class MemoryService:
         target: str,
         *,
         authenticated: bool,
+        user_id: UUID | None,
         trace_id: str | None = None,
     ) -> list[dict[str, Any]]:
         """Full Stance supersession chain for one target, current + superseded (ADR-0126 D5).
 
         Pull-only: the chain is reachable on demand through ``search_memory``, never pushed
-        (D5's pull half). A Stance is the harness owner's worldview toward World knowledge
-        (ADR-0098 D2/D3, ADR-0107 §3) — a single ``is_owner`` sentinel, not per-user, so no
-        ``user_id`` scoping applies (mirrors :meth:`assert_stance`). Still gated on
-        ``authenticated`` as a fail-closed default for personal-preference data (a deliberate
-        choice, not inherited from ``assert_stance``, which takes no such parameter).
+        (D5's pull half). FRE-674 (amends ADR-0107 §3): a Stance belongs to the user who
+        asserted it, as a Claim does, so the read starts at the Person of ``user_id``. With no
+        user it returns nothing. Also gated on ``authenticated`` (fail closed).
 
         Stance carries no stored "reason" for a supersession (unlike Claims) — the link between
         entries is structural: both share the same ``(owner)-[:HAS_STANCE]->(target)`` pair,
@@ -3316,17 +3542,18 @@ class MemoryService:
         Args:
             target: The World Entity name the stance chain is about (e.g. "Sorbet").
             authenticated: Whether the request carries a verified identity. False returns [].
+            user_id: The caller. ``None`` returns [].
             trace_id: Request trace id for log correlation.
 
         Returns:
-            Every HAS_STANCE edge from the owner to ``target``, oldest first, each a dict with
+            Every HAS_STANCE edge from the caller to ``target``, oldest first, each a dict with
             ``target``, ``affect``, ``mastery``, ``observed_at``, ``valid_from``, ``valid_to``,
             ``invalid_at``, ``is_current``. Empty list if the owner has no stance toward
             ``target``, or on any guard failure.
         """
         if not self.connected or not self.driver:
             return []
-        if not authenticated:
+        if not authenticated or user_id is None:
             return []
         if not target or not target.strip():
             return []
@@ -3334,12 +3561,13 @@ class MemoryService:
         try:
             async with self.driver.session() as db_session:
                 result = await db_session.run(
-                    "MATCH (:Person {is_owner: true})-[s:HAS_STANCE]->(:Entity {name: $target})\n"
+                    "MATCH (:Person {user_id: $user_id})-[s:HAS_STANCE]->(:Entity {name: $target})\n"
                     "RETURN s.affect AS affect, s.mastery AS mastery, s.observed_at AS observed_at,\n"
                     "       s.valid_from AS valid_from, s.valid_to AS valid_to,\n"
                     "       s.invalid_at AS invalid_at\n"
                     "ORDER BY s.valid_from ASC",
                     target=target,
+                    user_id=str(user_id),
                 )
                 chain: list[dict[str, Any]] = []
                 async for row in result:
@@ -3372,6 +3600,7 @@ class MemoryService:
         targets: list[str],
         *,
         authenticated: bool,
+        user_id: UUID | None,
         trace_id: str | None = None,
     ) -> list[dict[str, Any]]:
         """Current-only, batched Stance retrieval, for two independent push surfaces (ADR-0126 D1/D2/D5/D6).
@@ -3389,9 +3618,8 @@ class MemoryService:
         ``Barrage républicain``) is returned like any other and the renderer is what proves it
         never reaches the model.
 
-        Stance is the harness owner's worldview toward World knowledge -- a single ``is_owner``
-        sentinel edge, not per-user (mirrors :meth:`query_stance_history`; no ``user_id``
-        parameter, unlike Claim's ``HAS_FACT`` scoping).
+        FRE-674 (amends ADR-0107 §3): a Stance belongs to the user who asserted it, as a Claim
+        does. The read starts at the Person of ``user_id``; with no user it returns nothing.
 
         Authorship filter (FRE-1752): a stance labeled ``asserted_by = 'agent'`` is not
         returned, because only the assistant said it. The edge stays in the graph. A stance
@@ -3403,6 +3631,7 @@ class MemoryService:
                 the recall path this turn (T1), or the fixed curated set (T2). Empty
                 returns [] without a query.
             authenticated: Whether the request carries a verified identity. False returns [].
+            user_id: The caller. ``None`` returns [].
             trace_id: Request trace id for log correlation.
 
         Returns:
@@ -3417,7 +3646,7 @@ class MemoryService:
         """
         if not self.connected or not self.driver:
             return []
-        if not authenticated:
+        if not authenticated or user_id is None:
             return []
         if not targets:
             return []
@@ -3426,7 +3655,7 @@ class MemoryService:
             async with self.driver.session() as db_session:
                 result = await db_session.run(
                     "UNWIND $targets AS target\n"
-                    "MATCH (:Person {is_owner: true})-[s:HAS_STANCE]->(:Entity {name: target})\n"
+                    "MATCH (:Person {user_id: $user_id})-[s:HAS_STANCE]->(:Entity {name: target})\n"
                     "WHERE s.valid_to IS NULL AND s.invalid_at IS NULL\n"
                     # FRE-1752: a stance that only the assistant asserted must not reach
                     # memory as a stance of the owner. Keep "user" edges. Also keep edges with
@@ -3438,6 +3667,7 @@ class MemoryService:
                     "RETURN target, s.affect AS affect, s.mastery AS mastery,\n"
                     "       s.asserted_by AS asserted_by",
                     targets=targets,
+                    user_id=str(user_id),
                 )
                 stances: list[dict[str, Any]] = []
                 async for row in result:
@@ -3967,12 +4197,16 @@ class MemoryService:
                     MERGE (agent:Agent {id: $agent_id})
                     MERGE (person:Person {user_id: $user_id})
                       ON CREATE SET person:Entity,
+                                    person.visibility = 'private:' + $user_id,
                                     person.is_owner   = true,
                                     person.name       = $name,
                                     person.email      = $email,
                                     person.created_at = datetime(),
                                     person.source     = "config_bootstrap"
                       ON MATCH  SET person:Entity,
+                                    // FRE-674: the node is an :Entity, so it needs a mark.
+                                    // It is the owner's own node: private to the owner.
+                                    person.visibility = 'private:' + $user_id,
                                     person.is_owner   = true,
                                     person.email      = coalesce(person.email, $email),
                                     person.name       = coalesce(person.name,  $name)
@@ -4434,7 +4668,7 @@ class MemoryService:
     async def create_relationship(
         self,
         relationship: Relationship,
-        visibility: str = "public",
+        visibility: str | None = None,
         trace_id: str | None = None,
         source_records: Sequence[SourceRecord] = (),
     ) -> str | None:
@@ -4443,7 +4677,9 @@ class MemoryService:
         Args:
             relationship: Relationship to create
             visibility: Visibility scope for the relationship (FRE-229). Stored as a
-                property on the relationship edge.
+                property on the relationship edge. The mark of every conversation that
+                states the relationship is added to ``marks`` (FRE-674), so a user reads a
+                relationship that their own turn stated (``_build_relationship_read_filter``).
             trace_id: Optional request trace identifier for log correlation
                 (ADR-0074 §I3).
             source_records: External artifacts whose retrieved content contains this
@@ -4508,6 +4744,7 @@ class MemoryService:
                         target
                     ) YIELD rel
                     SET rel.source_ids = apoc.coll.toSet(coalesce(rel.source_ids, []) + $source_ids)
+                    SET rel.marks = apoc.coll.toSet(coalesce(rel.marks, []) + [$visibility])
                     SET rel.provenance_state = CASE WHEN size(rel.source_ids) > 0 THEN 'provenanced' ELSE 'none' END
                     RETURN elementId(rel) AS element_id
                     """,
@@ -4515,7 +4752,7 @@ class MemoryService:
                     target_id=relationship.target_id,
                     relationship_type=relationship_type,
                     weight=relationship.weight,
-                    visibility=visibility,
+                    visibility=visibility or UNOWNED_MARK,
                     source_records=[record.to_cypher_map() for record in source_records],
                     source_ids=[record.source_id for record in source_records],
                 )
@@ -4730,20 +4967,26 @@ class MemoryService:
                                 if relevance_bounded
                                 else min(query.limit, 20)
                             )
+                            # FRE-674: the plain mark filter, not the edge filter: the vector
+                            # of an entity comes from the description of its own mark.
+                            node_vis_frag, node_vis_params = _build_visibility_filter(
+                                "node", effective_user_id, effective_authenticated
+                            )
                             vector_result = await session.run(
-                                """
+                                f"""
                                 CALL db.index.vector.queryNodes(
                                     'entity_embedding', $top_k, $embedding
                                 )
                                 YIELD node, score
+                                WHERE {node_vis_frag}
                                 RETURN node.name AS name,
                                        node.entity_type AS entity_type,
-                                       node.description AS description,
                                        score
                                 ORDER BY score DESC
                                 """,
                                 top_k=vec_top_k,
                                 embedding=query_embedding,
+                                **node_vis_params,
                             )
                             vector_results = await vector_result.data()
                     except Exception as vec_exc:
@@ -5039,7 +5282,7 @@ class MemoryService:
                 # already-tested recall/ranking Cypher above.
                 resolved_entities: list[EntityNode] = []
                 if entity_recall:
-                    entity_vis_frag, entity_vis_params = _build_visibility_filter(
+                    entity_vis_frag, entity_vis_params = _build_entity_read_filter(
                         "e", effective_user_id, effective_authenticated
                     )
                     entity_predicate = (
@@ -5052,7 +5295,8 @@ class MemoryService:
                         WHERE ({entity_predicate}) AND {entity_vis_frag}
                         OPTIONAL MATCH (e)-[:SOURCED_FROM]->(src:Source)
                         WITH e, collect(DISTINCT src.referent) AS refs
-                        RETURN e, refs
+                        RETURN {_entity_view("e")} AS e,
+                               CASE WHEN {_mark_fragment("e")} THEN refs ELSE [] END AS refs
                         LIMIT $limit
                     """
                     entity_provenance_params: dict[str, Any] = {
@@ -5163,8 +5407,13 @@ class MemoryService:
         session: Any,
         query_embedding: list[float],
         top_k: int,
+        user_id: UUID | None = None,
+        authenticated: bool = False,
     ) -> list[dict[str, Any]]:
         """Run the entity_embedding vector index query, returning {name, score} rows.
+
+        Only entities whose mark allows the reader count (FRE-674): the vector of an entity
+        comes from the description of its own mark.
 
         Shared seam for relevance-keyed candidate generation on the recall paths
         (ADR-0100). Extracted so the broad-path flag-on branch is unit-testable
@@ -5174,19 +5423,24 @@ class MemoryService:
             session: An open Neo4j async session.
             query_embedding: The query embedding vector.
             top_k: Number of nearest entities to return.
+            user_id: Authenticated user UUID for visibility scoping (FRE-674).
+            authenticated: Whether the request carries a verified identity.
 
         Returns:
             List of {"name": str, "score": float} rows ordered by score desc.
         """
+        vis_frag, vis_params = _build_visibility_filter("node", user_id, authenticated)
         result = await session.run(
-            """
+            f"""
             CALL db.index.vector.queryNodes('entity_embedding', $top_k, $embedding)
             YIELD node, score
+            WHERE {vis_frag}
             RETURN node.name AS name, score
             ORDER BY score DESC
             """,
             top_k=top_k,
             embedding=query_embedding,
+            **vis_params,
         )
         rows: list[dict[str, Any]] = await result.data()
         return rows
@@ -5290,9 +5544,9 @@ class MemoryService:
             return None
 
         top_k = limit if limit is not None else current_settings.structural_arm_top_k
-        vis_e, vis_params = _build_visibility_filter("e", user_id, authenticated)
+        vis_e, vis_params = _build_entity_read_filter("e", user_id, authenticated)
         vis_t, _ = _build_visibility_filter("t", user_id, authenticated)
-        vis_a, _ = _build_visibility_filter("a", user_id, authenticated)
+        vis_a, _ = _build_entity_read_filter("a", user_id, authenticated)
         cypher, params = _build_structural_arm_query(
             entity_types=entity_types,
             type_predicate_enabled=current_settings.structural_type_predicate_enabled,
@@ -5591,7 +5845,12 @@ class MemoryService:
             return []
 
         top_k = limit if limit is not None else current_settings.multipath_arm_top_k
-        vis_frag, vis_params = _build_visibility_filter("node", user_id, authenticated)
+        # FRE-674: the full-text index holds the message of a turn and the name of an entity,
+        # never a description, so an entity that the user reads through their own turn may
+        # match by its name.
+        turn_frag, vis_params = _build_visibility_filter("node", user_id, authenticated)
+        entity_frag, _ = _build_entity_read_filter("node", user_id, authenticated)
+        vis_frag = f"((node:Turn AND {turn_frag}) OR (node:Entity AND {entity_frag}))"
         params: dict[str, Any] = {
             "query_text": _escape_lucene_query(query_text),
             "top_k": top_k,
@@ -5779,8 +6038,9 @@ class MemoryService:
         """Ask the fact index for the best facts of a question (FRE-2002).
 
         The guards are those of the passage search (:meth:`message_candidate_turns`): the
-        visibility filter, the owner (``Fact.user_id`` must equal the caller, so a fact with no
-        ``user_id`` is read by nobody and a caller with no ``user_id`` reads nothing), the
+        visibility filter, the owner rule of FRE-674 (a fact is read when it is marked ``group`` or
+        when ``Fact.user_id`` is the caller, so a fact that is neither is read by nobody, and a
+        caller with no ``user_id`` reads nothing), the
         blindness of a probe turn, the exclusion of the current conversation, and the hard time
         window. The sentence of a fact is redacted like a passage. Nothing is chosen here: the
         caller ranks and fits the facts into the space of the result (:func:`fill_result`).
@@ -5804,9 +6064,9 @@ class MemoryService:
         if not words or user_id is None or not self.connected or not self.driver:
             return []
         vis_frag, vis_params = _build_visibility_filter("node", user_id, authenticated)
-        # The owner rule is the clause `node.user_id = $fact_user_id` below. It is the one line to
-        # widen to "own, or marked group" when a user can share a conversation (FRE-674); the
-        # visibility of a fact comes from `fact_visibility` (memory/facts.py), nowhere else.
+        # The owner rule (FRE-674): own, or marked `group`. It is the same rule as the passage
+        # search. The visibility of a fact comes from `fact_visibility` (memory/facts.py), nowhere
+        # else.
         params: dict[str, Any] = {
             "query_text": _escape_lucene_query(words),
             "fetch": FACT_CANDIDATES * _MESSAGE_FETCH_FACTOR,
@@ -5824,7 +6084,7 @@ class MemoryService:
                     YIELD node, score
                     WITH node, score
                     WHERE {vis_frag}
-                      AND node.user_id = $fact_user_id
+                      AND (node.visibility = 'group' OR node.user_id = $fact_user_id)
                       AND ($exclude_session IS NULL OR node.session_id IS NULL
                            OR node.session_id <> $exclude_session)
                     RETURN node.fact_id AS fact_id, node.content AS content,
@@ -5892,10 +6152,11 @@ class MemoryService:
     ) -> list[dict[str, Any]]:
         """Ask the message index for the best turns of a question (FRE-2001).
 
-        The visibility filter is the one of every turn read. In addition, a turn is read by its
-        owner only: ``Turn.user_id`` must equal the caller (the visibility filter alone shows a
-        ``group`` turn to any authenticated user). A turn with no ``user_id`` is read by nobody,
-        and a caller with no ``user_id`` reads nothing. A probe turn reads nothing.
+        The visibility filter is the one of every turn read (FRE-674): a user reads their own
+        turns, and turns marked ``group`` or ``public``. In addition a turn that is not marked
+        ``group`` or ``public`` must carry the caller's ``user_id`` (a ``private:<id>`` mark
+        on a turn of another user is a fault and is not read). A turn with no mark is read by
+        nobody. A probe turn reads nothing.
 
         Args:
             query_text: The question. Lucene special characters are escaped.
@@ -5914,7 +6175,7 @@ class MemoryService:
                 still building).
         """
         words = query_words(query_text)
-        if not words or user_id is None or not self.connected or not self.driver:
+        if not words or not self.connected or not self.driver:
             return []
         vis_frag, vis_params = _build_visibility_filter("node", user_id, authenticated)
         params: dict[str, Any] = {
@@ -5922,7 +6183,7 @@ class MemoryService:
             "fetch": MESSAGE_CANDIDATE_TURNS * _MESSAGE_FETCH_FACTOR,
             "candidates": MESSAGE_CANDIDATE_TURNS,
             "exclude_session": exclude_session_id,
-            "passage_user_id": str(user_id),
+            "passage_user_id": str(user_id) if user_id else "",
             **vis_params,
         }
         try:
@@ -5934,7 +6195,8 @@ class MemoryService:
                     YIELD node, score
                     WITH node, score
                     WHERE {vis_frag}
-                      AND node.user_id = $passage_user_id
+                      AND (node.visibility IN ['group', 'public']
+                           OR ($passage_user_id <> '' AND node.user_id = $passage_user_id))
                       AND ($exclude_session IS NULL OR node.session_id IS NULL
                            OR node.session_id <> $exclude_session)
                     RETURN node.turn_id AS turn_id, node.session_id AS session_id,
@@ -6383,7 +6645,12 @@ class MemoryService:
         fused = reciprocal_rank_fusion(arm_rankings, k=current_settings.multipath_rrf_k)
         capped = fused[: current_settings.reranker_input_cap]
         items = await self._rerank_fused_items(
-            query_text, capped, trace_id=trace_id, session_id=session_id
+            query_text,
+            capped,
+            trace_id=trace_id,
+            session_id=session_id,
+            user_id=user_id,
+            authenticated=authenticated,
         )
 
         log.info(
@@ -6412,6 +6679,8 @@ class MemoryService:
         items: Sequence[FusedResult],
         *,
         trace_id: str | None = None,
+        user_id: UUID | None = None,
+        authenticated: bool = False,
     ) -> dict[str, str]:
         """Fetch rerank doc text for a heterogeneous fused set, keyed by item_id.
 
@@ -6423,6 +6692,10 @@ class MemoryService:
         Args:
             items: The capped fused set to resolve.
             trace_id: Request trace id for event correlation.
+            user_id: Authenticated user UUID; an entity text holds only the description that
+                this reader may see (FRE-674), so another user's private description never
+                decides the rank.
+            authenticated: Whether the request carries a verified identity.
 
         Returns:
             Map of item_id → document text (may omit ids with no matching node).
@@ -6430,19 +6703,22 @@ class MemoryService:
         texts: dict[str, str] = {}
         if not self.driver or not items:
             return texts
+        _, vis_params = _build_visibility_filter("e", user_id, authenticated)
         entity_ids = [it.item_id for it in items if it.kind == "entity"]
         turn_ids = [it.item_id for it in items if it.kind == "turn"]
         try:
             async with self.driver.session() as session:
                 if entity_ids:
                     r = await session.run(
-                        """
+                        f"""
                         UNWIND $ids AS eid
                         MATCH (e:Entity) WHERE elementId(e) = eid
                         RETURN eid AS id,
-                               coalesce(e.name, '') + ' ' + coalesce(e.description, '') AS text
+                               coalesce(e.name, '') + ' '
+                                   + coalesce({_entity_description_expr("e")}, '') AS text
                         """,
                         ids=entity_ids,
+                        **vis_params,
                     )
                     for row in await r.data():
                         texts[row["id"]] = row["text"]
@@ -6472,6 +6748,8 @@ class MemoryService:
         *,
         trace_id: str | None = None,
         session_id: str | None = None,
+        user_id: UUID | None = None,
+        authenticated: bool = False,
     ) -> list[FusedResult]:
         """Rerank the capped fused set as a soft ordering signal (AC-5).
 
@@ -6500,6 +6778,9 @@ class MemoryService:
             fused_items: The capped fused set (already RRF-ordered).
             trace_id: Request trace id for event correlation.
             session_id: Session id for event correlation.
+            user_id: Authenticated user UUID; the entity text holds only the description that
+                this reader may see (FRE-674).
+            authenticated: Whether the request carries a verified identity.
 
         Returns:
             The fused items, reordered by rerank score; a permutation of the input
@@ -6510,7 +6791,9 @@ class MemoryService:
         if not current_settings.reranker_enabled or not query_text or len(items) <= 1:
             return items
 
-        texts = await self._resolve_item_texts(items, trace_id=trace_id)
+        texts = await self._resolve_item_texts(
+            items, trace_id=trace_id, user_id=user_id, authenticated=authenticated
+        )
         docs = [texts.get(it.item_id, "") for it in items]
         try:
             from personal_agent.memory.reranker import rerank  # noqa: PLC0415
@@ -6602,7 +6885,9 @@ class MemoryService:
 
         entity_ids = [it.item_id for it in recall.items if it.kind == "entity"]
         turn_ids = [it.item_id for it in recall.items if it.kind == "turn"]
-        vis_e, vis_params = _build_visibility_filter("e", user_id, authenticated)
+        vis_e, vis_params = _build_entity_read_filter("e", user_id, authenticated)
+        # The mentions of an entity are the turns that the reader may read, not those of all users.
+        vis_mt, _ = _build_visibility_filter("mt", user_id, authenticated)
 
         by_entity_id: dict[str, dict[str, Any]] = {}
         by_turn_id: dict[str, list[dict[str, Any]]] = {}
@@ -6614,14 +6899,19 @@ class MemoryService:
                         UNWIND $ids AS eid
                         MATCH (e:Entity) WHERE elementId(e) = eid AND {vis_e}
                         OPTIONAL MATCH (e)<-[:DISCUSSES]-(mt:Turn)
+                        WHERE {vis_mt}
                         OPTIONAL MATCH (e)-[:SOURCED_FROM]->(src:Source)
+                        WITH eid, e, count(DISTINCT mt) AS mentions,
+                             collect(DISTINCT src.referent) AS refs
                         RETURN eid AS id, e.name AS name, e.entity_type AS type,
-                               e.description AS description, count(DISTINCT mt) AS mentions,
+                               {_entity_description_expr("e")} AS description,
+                               mentions,
                                e.provenance_state AS provenance_state,
                                e.extractor_model AS extractor_model,
-                               toString(e.first_seen) AS first_seen,
-                               toString(e.last_seen) AS last_seen,
-                               collect(DISTINCT src.referent) AS source_referents
+                               CASE WHEN {_mark_fragment("e")} THEN toString(e.first_seen) END AS first_seen,
+                               CASE WHEN {_mark_fragment("e")} THEN toString(e.last_seen) END AS last_seen,
+                               CASE WHEN {_mark_fragment("e")} THEN refs ELSE [] END
+                                   AS source_referents
                         """,
                         ids=entity_ids,
                         **vis_params,
@@ -6645,14 +6935,19 @@ class MemoryService:
                         MATCH (t:Turn {{turn_id: tid}})-[:DISCUSSES]->(e:Entity)
                         WHERE {vis_e}
                         OPTIONAL MATCH (e)<-[:DISCUSSES]-(mt:Turn)
+                        WHERE {vis_mt}
                         OPTIONAL MATCH (e)-[:SOURCED_FROM]->(src:Source)
+                        WITH tid, e, count(DISTINCT mt) AS mentions,
+                             collect(DISTINCT src.referent) AS refs
                         RETURN tid AS id, e.name AS name, e.entity_type AS type,
-                               e.description AS description, count(DISTINCT mt) AS mentions,
+                               {_entity_description_expr("e")} AS description,
+                               mentions,
                                e.provenance_state AS provenance_state,
                                e.extractor_model AS extractor_model,
-                               toString(e.first_seen) AS first_seen,
-                               toString(e.last_seen) AS last_seen,
-                               collect(DISTINCT src.referent) AS source_referents
+                               CASE WHEN {_mark_fragment("e")} THEN toString(e.first_seen) END AS first_seen,
+                               CASE WHEN {_mark_fragment("e")} THEN toString(e.last_seen) END AS last_seen,
+                               CASE WHEN {_mark_fragment("e")} THEN refs ELSE [] END
+                                   AS source_referents
                         """,
                         ids=turn_ids,
                         **vis_params,
@@ -7065,7 +7360,7 @@ class MemoryService:
         entity_ids = [it.item_id for it in items if it.kind == "entity"]
         turn_ids = [it.item_id for it in items if it.kind == "turn"]
         vis_t, vis_params_t = _build_visibility_filter("t", user_id, authenticated)
-        vis_e, vis_params_e = _build_visibility_filter("e", user_id, authenticated)
+        vis_e, vis_params_e = _build_entity_read_filter("e", user_id, authenticated)
         try:
             async with self.driver.session() as session:
                 if turn_ids:
@@ -7088,8 +7383,10 @@ class MemoryService:
                         UNWIND $ids AS eid
                         MATCH (e:Entity) WHERE elementId(e) = eid AND {vis_e}
                         OPTIONAL MATCH (e)-[:SOURCED_FROM]->(src:Source)
-                        WITH eid, e, collect(DISTINCT src.referent) AS source_referents
-                        RETURN eid AS eid, e, source_referents
+                        WITH eid, e, collect(DISTINCT src.referent) AS refs
+                        RETURN eid AS eid, {_entity_view("e")} AS e,
+                               CASE WHEN {_mark_fragment("e")} THEN refs ELSE [] END
+                                   AS source_referents
                         """,
                         ids=entity_ids,
                         **vis_params_e,
@@ -7529,6 +7826,8 @@ class MemoryService:
                                     db_session,
                                     query_embedding,
                                     current_settings.proactive_memory_vector_top_k,
+                                    user_id,
+                                    authenticated,
                                 )
                                 relevant_entity_names, entity_scores = _filter_entities_by_floor(
                                     rows, current_settings.recall_similarity_floor
@@ -7556,12 +7855,13 @@ class MemoryService:
                                  collect(DISTINCT src.referent) AS source_referents,
                                  coalesce($entity_scores[e.name], 0.0) AS escore
                             RETURN e.name AS name, e.entity_type AS type,
-                                   e.description AS description, mentions,
+                                   {_entity_description_expr("e")} AS description, mentions,
                                    e.provenance_state AS provenance_state,
                                    e.extractor_model AS extractor_model,
-                                   toString(e.first_seen) AS first_seen,
-                                   toString(e.last_seen) AS last_seen,
-                                   source_referents
+                                   CASE WHEN {_mark_fragment("e")} THEN toString(e.first_seen) END AS first_seen,
+                                   CASE WHEN {_mark_fragment("e")} THEN toString(e.last_seen) END AS last_seen,
+                                   CASE WHEN {_mark_fragment("e")} THEN source_referents ELSE []
+                                   END AS source_referents
                             ORDER BY escore DESC, mentions DESC LIMIT $limit
                         """
                         params: dict[str, Any] = {
@@ -7581,14 +7881,17 @@ class MemoryService:
                               AND e.entity_type IN $entity_types
                               AND t.timestamp >= $cutoff
                             OPTIONAL MATCH (e)-[:SOURCED_FROM]->(src:Source)
+                            WITH e, count(DISTINCT t) AS mentions,
+                                 collect(DISTINCT src.referent) AS refs
                             RETURN e.name as name, e.entity_type as type,
-                                   e.description as description,
-                                   count(DISTINCT t) as mentions,
+                                   {_entity_description_expr("e")} AS description,
+                                   mentions,
                                    e.provenance_state AS provenance_state,
                                    e.extractor_model AS extractor_model,
-                                   toString(e.first_seen) AS first_seen,
-                                   toString(e.last_seen) AS last_seen,
-                                   collect(DISTINCT src.referent) AS source_referents
+                                   CASE WHEN {_mark_fragment("e")} THEN toString(e.first_seen) END AS first_seen,
+                                   CASE WHEN {_mark_fragment("e")} THEN toString(e.last_seen) END AS last_seen,
+                                   CASE WHEN {_mark_fragment("e")} THEN refs ELSE [] END
+                                       AS source_referents
                             ORDER BY mentions DESC LIMIT $limit
                         """
                         r = await db_session.run(
@@ -7604,14 +7907,17 @@ class MemoryService:
                             WHERE {turn_vis_frag}
                               AND t.timestamp >= $cutoff
                             OPTIONAL MATCH (e)-[:SOURCED_FROM]->(src:Source)
+                            WITH e, count(DISTINCT t) AS mentions,
+                                 collect(DISTINCT src.referent) AS refs
                             RETURN e.name as name, e.entity_type as type,
-                                   e.description as description,
-                                   count(DISTINCT t) as mentions,
+                                   {_entity_description_expr("e")} AS description,
+                                   mentions,
                                    e.provenance_state AS provenance_state,
                                    e.extractor_model AS extractor_model,
-                                   toString(e.first_seen) AS first_seen,
-                                   toString(e.last_seen) AS last_seen,
-                                   collect(DISTINCT src.referent) AS source_referents
+                                   CASE WHEN {_mark_fragment("e")} THEN toString(e.first_seen) END AS first_seen,
+                                   CASE WHEN {_mark_fragment("e")} THEN toString(e.last_seen) END AS last_seen,
+                                   CASE WHEN {_mark_fragment("e")} THEN refs ELSE [] END
+                                       AS source_referents
                             ORDER BY mentions DESC LIMIT $limit
                         """
                         r = await db_session.run(entity_q, cutoff=cutoff, limit=limit, **vis_params)
@@ -7879,7 +8185,7 @@ class MemoryService:
         # Get entity importance scores if querying by entities
         entity_importance: dict[str, float] = {}
         if query.entity_names and self.driver:
-            ent_vis_frag, ent_vis_params = _build_visibility_filter(
+            ent_vis_frag, ent_vis_params = _build_entity_read_filter(
                 "e", query.user_id, query.authenticated
             )
             try:
@@ -8128,7 +8434,7 @@ class MemoryService:
             log.warning("neo4j_not_connected", trace_id=trace_id)
             return []
 
-        vis_frag, vis_params = _build_visibility_filter("e", user_id, authenticated)
+        vis_frag, vis_params = _build_entity_read_filter("e", user_id, authenticated)
         try:
             async with self.driver.session() as session:
                 result = await session.run(
@@ -8136,7 +8442,7 @@ class MemoryService:
                     MATCH (e:Entity)
                     WHERE e.mention_count > 0
                       AND {vis_frag}
-                    RETURN e
+                    RETURN {_entity_view("e")} AS e
                     ORDER BY e.mention_count DESC, e.last_seen DESC
                     LIMIT $limit
                     """,

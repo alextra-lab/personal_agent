@@ -20,6 +20,7 @@ from personal_agent.memory.models import (
 )
 from personal_agent.memory.reranker import RerankResult
 from personal_agent.memory.service import MemoryService
+from tests.test_memory._public_writes import default_public_writes
 
 # Note: Tests use unique IDs (uuid) for entity names to avoid interference
 # from stale Neo4j data across test runs.
@@ -33,6 +34,7 @@ async def memory_service():
     if not connected:
         pytest.skip("Neo4j not available (docker compose up -d)")
 
+    default_public_writes(service)
     yield service
 
     # Cleanup
@@ -841,7 +843,7 @@ class TestMemoryQueries:
         async def _nonzero_embedding(*_args, **_kwargs):
             return [0.1, 0.2, 0.3, 0.4]
 
-        async def _fake_vector_candidates(_session, _embedding, _top_k):
+        async def _fake_vector_candidates(_session, _embedding, _top_k, *_rest):
             # The vector index reports this old entity as relevant across all time.
             return [{"name": entity, "score": 0.9}]
 

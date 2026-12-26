@@ -157,8 +157,12 @@ async def _read(service: MemoryService, name: str) -> Any:
             service.fetch_session_discussed_entity_names("sid", user_id=_USER, authenticated=True)
         ),
         "query_claims": lambda: service.query_claims("x", user_id=_USER, authenticated=True),
-        "query_stance_history": lambda: service.query_stance_history("x", authenticated=True),
-        "query_current_stances": lambda: service.query_current_stances(["x"], authenticated=True),
+        "query_stance_history": lambda: service.query_stance_history(
+            "x", authenticated=True, user_id=_USER
+        ),
+        "query_current_stances": lambda: service.query_current_stances(
+            ["x"], authenticated=True, user_id=_USER
+        ),
         "query_claims_history": lambda: service.query_claims_history(
             "x", user_id=_USER, authenticated=True
         ),

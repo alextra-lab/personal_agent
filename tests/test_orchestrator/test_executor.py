@@ -1709,6 +1709,7 @@ class TestExecutorFallbackStanceEnrichment:
         mock_memory.query_current_stances.assert_awaited_once_with(
             list(CURATED_BEHAVIOURAL_STANCE_TARGETS),
             authenticated=True,
+            user_id=ctx.user_id,
             trace_id="trace-1015",
         )
 
@@ -1806,6 +1807,7 @@ class TestExecutorFallbackBehaviouralStanceInjection:
         mock_memory.query_current_stances.assert_awaited_once_with(
             list(CURATED_BEHAVIOURAL_STANCE_TARGETS),
             authenticated=True,
+            user_id=ctx.user_id,
             trace_id="trace-1017",
         )
 
@@ -1904,6 +1906,7 @@ class TestExecutorFallbackBehaviouralStanceInjection:
         mock_memory.query_current_stances.assert_awaited_once_with(
             list(CURATED_BEHAVIOURAL_STANCE_TARGETS),
             authenticated=True,
+            user_id=ctx.user_id,
             trace_id="trace-1017",
         )
 

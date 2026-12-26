@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from typing import Any
+from uuid import UUID
 
 from fastapi import APIRouter, Request
 
@@ -23,6 +24,7 @@ from personal_agent.gateway.route_trace_api import router as route_trace_router
 from personal_agent.gateway.session_api import config_router
 from personal_agent.gateway.session_api import router as session_router
 from personal_agent.gateway.sub_agent_capture_api import router as sub_agent_capture_router
+from personal_agent.memory.models import private_marker
 from personal_agent.memory.session_digest import SessionDigestView
 
 # ---------------------------------------------------------------------------
@@ -184,7 +186,8 @@ class _KnowledgeGraphAdapter:
         """
         entity_id: str = await self._service.create_entity(
             fact,
-            visibility="public",
+            # FRE-674: a stored fact belongs to the user who stored it.
+            visibility=private_marker(getattr(ctx, "user_id", None)),
             originating_trace_id=getattr(ctx, "trace_id", None),
             originating_session_id=getattr(ctx, "session_id", None),
         )
@@ -225,18 +228,25 @@ class _KnowledgeGraphAdapter:
         return result
 
     async def get_session_digest_views(
-        self, session_ids: Sequence[str], *, trace_id: str | None = None
+        self,
+        session_ids: Sequence[str],
+        *,
+        trace_id: str | None = None,
+        user_id: UUID | None = None,
+        authenticated: bool = False,
     ) -> dict[str, SessionDigestView]:
         """Delegate to MemoryService's batch session-digest read (ADR-0124 Phase 1).
 
         Args:
             session_ids: Postgres session ids for the current page.
             trace_id: Trace identifier for log correlation.
+            user_id: The caller (FRE-674); another user's label or digest is not returned.
+            authenticated: Whether the request carries a verified identity.
 
         Returns:
             ``{session_id: SessionDigestView}`` for sessions with a label/digest.
         """
         result: dict[str, SessionDigestView] = await self._service.get_session_digest_views(
-            session_ids, trace_id=trace_id
+            session_ids, trace_id=trace_id, user_id=user_id, authenticated=authenticated
         )
         return result

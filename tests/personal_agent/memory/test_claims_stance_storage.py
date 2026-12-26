@@ -32,6 +32,7 @@ from personal_agent.memory.models import Claim, Stance
 from personal_agent.memory.service import MemoryService
 from personal_agent.second_brain.consolidator import _build_claim
 from personal_agent.second_brain.entity_extraction import _finalize_extraction
+from tests.personal_agent.memory._stance_user import bind_stance_user
 
 pytestmark = pytest.mark.integration
 
@@ -68,6 +69,7 @@ async def owner_service():
             user_id=str(_OWNER_UID),
         )
 
+    await bind_stance_user(service, _OWNER_UID)
     yield service
 
     async with service.driver.session() as s:

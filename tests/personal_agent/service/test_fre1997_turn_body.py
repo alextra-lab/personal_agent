@@ -223,6 +223,9 @@ async def test_a_turn_that_ends_well_starts_the_next_turn_through_the_real_regis
     monkeypatch.setattr(
         app_module, "_resolve_session_effort", AsyncMock(return_value=("standard", "default"))
     )
+    monkeypatch.setattr(
+        app_module, "_resolve_session_visibility", AsyncMock(return_value="private")
+    )
 
     seen: list[dict[str, Any]] = []
 
@@ -369,6 +372,9 @@ class _Blocked:
         )
         monkeypatch.setattr(
             app_module, "_resolve_session_effort", AsyncMock(return_value=("standard", "default"))
+        )
+        monkeypatch.setattr(
+            app_module, "_resolve_session_visibility", AsyncMock(return_value="private")
         )
 
         async def model_call(**_kwargs: Any) -> dict[str, Any]:

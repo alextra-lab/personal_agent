@@ -689,6 +689,9 @@ class TurnLaunch:
         client_timezone: The time zone of the client, or ``None`` (the stored zone then applies).
         client_position: A position as JSON text, or ``None``. It is set only by the place of a
             queued message, never copied from the turn that ended.
+        visibility: The value of the conversation as the turn before it launched (FRE-674), or
+            ``None`` when the caller does not know it. A stored value wins and a different one
+            is refused; the value only matters when the first turn failed before the row existed.
     """
 
     session_id: str
@@ -698,6 +701,7 @@ class TurnLaunch:
     probe_turn: bool
     client_timezone: str | None
     client_position: str | None = None
+    visibility: Literal["private", "group"] | None = None
 
 
 #: Claims the waiting messages and starts one turn with them. Returns that turn's trace id, or

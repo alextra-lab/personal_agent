@@ -56,6 +56,7 @@ class Orchestrator:
         *,
         probe_turn: bool,
         retrieved_pieces: str | None = None,
+        session_visibility: str = "private",
     ) -> OrchestratorResult:
         """Top-level entrypoint for a single user turn.
 
@@ -95,6 +96,9 @@ class Orchestrator:
                 at the call, not silently in memory. A probe turn writes no capture, no
                 Captain's Log entry and no location, and holds the probe tool allow-list.
                 A context already marked as a probe turn wins over ``False``.
+            session_visibility: The value of the conversation, ``private`` or ``group``
+                (FRE-674), read from its session row. The capture carries it to the
+                consolidator. Anything else is ``private``.
             retrieved_pieces: The pieces of removed tool results that the service found for this
                 turn's question (FRE-1990), as the text of the ``earlier_results`` tool result.
                 ``None`` when the search is off or found nothing.
@@ -154,6 +158,7 @@ class Orchestrator:
             expansion_budget=expansion_budget,
             turn_place=turn_place if turn_place is not None else TurnPlace(),
             retrieved_pieces=retrieved_pieces,
+            session_visibility="group" if session_visibility == "group" else "private",
         )
 
         # FRE-1883: tools that have no ExecutionContext (get_location) read the turn's place

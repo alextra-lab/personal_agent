@@ -362,6 +362,7 @@ class MemoryProtocol(Protocol):
         targets: list[str],
         trace_id: str,
         authenticated: bool = False,
+        user_id: UUID | None = None,
     ) -> list[dict[str, Any]]:
         """Current-only, batched Stance retrieval (ADR-0126 T1/T2).
 
@@ -376,6 +377,7 @@ class MemoryProtocol(Protocol):
                 this turn's recall (T1), or a fixed curated set (T2).
             trace_id: Trace identifier for observability.
             authenticated: Whether the caller is authenticated.
+            user_id: The caller (FRE-674): a stance belongs to the user who asserted it.
 
         Returns:
             One dict per target carrying a current stance (``target``, ``affect``,

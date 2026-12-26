@@ -25,6 +25,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from personal_agent.config.seshat_effort import EffortLevel
 from personal_agent.llm_client.message_content import MessageContent
+from personal_agent.memory.models import ConversationVisibility
 
 
 class Base(DeclarativeBase):
@@ -65,6 +66,8 @@ class SessionCreate(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
     # ADR-0157 D2: the level the new session stores; None stores default_level explicitly.
     seshat_effort: EffortLevel | None = None
+    # FRE-674: the value of the new conversation; None stores 'private'.
+    visibility: ConversationVisibility | None = None
 
 
 class SessionUpdate(BaseModel):
@@ -272,6 +275,12 @@ class SessionModel(Base):
     # database checks the three values (ck_sessions_seshat_effort).
     seshat_effort: Mapped[str] = mapped_column(
         String(16), nullable=False, server_default="standard"
+    )
+    # FRE-674 — the value of the conversation: 'private' (default) or 'group'. Written once, at
+    # creation; no update model has a field for it. The database checks the two values
+    # (ck_sessions_visibility).
+    visibility: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="private", server_default="private"
     )
 
 

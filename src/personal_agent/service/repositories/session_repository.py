@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from personal_agent.config.seshat_effort import EffortLevel, effort_spec
 from personal_agent.exceptions import InvalidMessageError
+from personal_agent.memory.models import DEFAULT_CONVERSATION_VISIBILITY
 from personal_agent.orchestrator.session_history import StoredExchange
 from personal_agent.service.models import SessionCreate, SessionModel, SessionUpdate
 
@@ -138,6 +139,7 @@ class SessionRepository:
             # selection store is the source of truth. Column stays NOT NULL.
             execution_profile="local",
             seshat_effort=seshat_effort or data.seshat_effort or effort_spec(None).level,
+            visibility=data.visibility or DEFAULT_CONVERSATION_VISIBILITY,
         )
         self.db.add(session)
         await self.db.commit()

@@ -11,6 +11,7 @@ from collections.abc import AsyncIterator
 from datetime import datetime, timezone
 from typing import Any
 from unittest.mock import AsyncMock
+from uuid import UUID
 
 import pytest
 
@@ -76,10 +77,13 @@ def _stance_row(
     }
 
 
+_USER = UUID("00000000-0000-0000-0000-00000000ad26")
+
+
 @pytest.mark.asyncio
 async def test_not_authenticated_returns_empty_no_query() -> None:
     service, recorder = _fake_service(rows=[_stance_row("prefers", "2026-01-01", None)])
-    result = await service.query_stance_history("Sorbet", authenticated=False)
+    result = await service.query_stance_history("Sorbet", authenticated=False, user_id=_USER)
     assert result == []
     assert recorder == []
 
@@ -87,7 +91,7 @@ async def test_not_authenticated_returns_empty_no_query() -> None:
 @pytest.mark.asyncio
 async def test_blank_target_returns_empty_no_query() -> None:
     service, recorder = _fake_service(rows=[_stance_row("prefers", "2026-01-01", None)])
-    result = await service.query_stance_history("   ", authenticated=True)
+    result = await service.query_stance_history("   ", authenticated=True, user_id=_USER)
     assert result == []
     assert recorder == []
 
@@ -96,7 +100,7 @@ async def test_blank_target_returns_empty_no_query() -> None:
 async def test_not_connected_returns_empty() -> None:
     service, recorder = _fake_service(rows=[_stance_row("prefers", "2026-01-01", None)])
     service.connected = False
-    result = await service.query_stance_history("Sorbet", authenticated=True)
+    result = await service.query_stance_history("Sorbet", authenticated=True, user_id=_USER)
     assert result == []
     assert recorder == []
 
@@ -108,7 +112,7 @@ async def test_returns_chain_oldest_first_with_is_current() -> None:
         _stance_row("prefers a sorbet-leaning texture", "2026-02-01T00:00:00+00:00", None),
     ]
     service, recorder = _fake_service(rows=rows)
-    result = await service.query_stance_history("Sorbet", authenticated=True)
+    result = await service.query_stance_history("Sorbet", authenticated=True, user_id=_USER)
 
     assert len(result) == 2
     assert result[0]["affect"] == "prefers"
@@ -126,7 +130,7 @@ async def test_returns_chain_oldest_first_with_is_current() -> None:
 @pytest.mark.asyncio
 async def test_no_stance_for_target_returns_empty() -> None:
     service, _ = _fake_service(rows=[])
-    result = await service.query_stance_history("Unknown", authenticated=True)
+    result = await service.query_stance_history("Unknown", authenticated=True, user_id=_USER)
     assert result == []
 
 
@@ -147,5 +151,5 @@ async def test_db_error_is_caught_and_returns_empty() -> None:
 
     service.driver = type("FakeDriver", (), {"session": staticmethod(lambda: _RaisingSession())})()
 
-    result = await service.query_stance_history("Sorbet", authenticated=True)
+    result = await service.query_stance_history("Sorbet", authenticated=True, user_id=_USER)
     assert result == []

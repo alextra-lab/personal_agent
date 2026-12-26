@@ -469,6 +469,7 @@ class MemoryServiceAdapter:
         targets: list[str],
         trace_id: str,
         authenticated: bool = False,
+        user_id: UUID | None = None,
     ) -> list[dict[str, Any]]:
         """Delegate to MemoryService's current-only batched stance query (ADR-0126 T1/T2).
 
@@ -477,11 +478,12 @@ class MemoryServiceAdapter:
                 this turn's recall (T1), or a fixed curated set (T2).
             trace_id: Request trace identifier.
             authenticated: Whether the caller is authenticated.
+            user_id: The caller (FRE-674): a stance belongs to the user who asserted it.
 
         Returns:
             One dict per target carrying a current stance (`target`, `affect`, `mastery`,
             `asserted_by` -- FRE-1299, "user" or "agent").
         """
         return await self._service.query_current_stances(
-            targets, authenticated=authenticated, trace_id=trace_id
+            targets, authenticated=authenticated, user_id=user_id, trace_id=trace_id
         )

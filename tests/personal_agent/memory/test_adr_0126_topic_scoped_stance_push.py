@@ -97,6 +97,7 @@ from personal_agent.memory.protocol_adapter import MemoryServiceAdapter
 from personal_agent.memory.service import MemoryService
 from personal_agent.request_gateway.context import assemble_context
 from personal_agent.request_gateway.types import Complexity, IntentResult, TaskType
+from tests.personal_agent.memory._stance_user import bind_stance_user
 
 pytestmark = pytest.mark.integration
 
@@ -177,7 +178,9 @@ async def owner_service():
             "MATCH (n) WHERE n.originating_session_id = $sid DETACH DELETE n",
             sid=_SEED_SESSION_ID,
         )
-        result = await s.run("MATCH (p:Person {is_owner: true}) RETURN count(p) AS n")
+        result = await s.run(
+            "MATCH (p:Person {user_id: '00000000-0000-0000-0000-00000000ad26'}) RETURN count(p) AS n"
+        )
         record = await result.single()
         if record is None or record["n"] == 0:
             await s.run(
@@ -185,6 +188,7 @@ async def owner_service():
                 user_id=str(_OWNER_UID),
             )
 
+    await bind_stance_user(service, _OWNER_UID)
     yield service
 
     async with service.driver.session() as s:

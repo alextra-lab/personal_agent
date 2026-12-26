@@ -468,8 +468,17 @@ class _Transcriber:
 async def test_a_whole_run_on_the_test_postgres_with_a_scripted_model_scores_perfect(
     tmp_path: Path,
 ) -> None:
+    from personal_agent.service.database import engine
+
+    # The pool of the shared engine can hold a connection that an earlier test opened in its own loop.
+    await engine.dispose(close=False)
     model = _Transcriber(_STORY)
-    summary = await driver.run_check(model=model, out=tmp_path / "run", story=_STORY, max_rounds=4)
+    try:
+        summary = await driver.run_check(
+            model=model, out=tmp_path / "run", story=_STORY, max_rounds=4
+        )
+    finally:
+        await engine.dispose()
     assert summary["stopped_early"] is None and summary["turns_played"] == 15
     assert summary["score"] == {
         "facts_found": 40,

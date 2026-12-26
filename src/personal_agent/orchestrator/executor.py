@@ -184,9 +184,15 @@ from personal_agent.tools import ToolExecutionLayer, get_default_registry
 from personal_agent.tools.argument_aliases import canonical_arguments
 from personal_agent.tools.contract import DispatchCode, dispatch_error
 from personal_agent.tools.executor import argument_length, mode_refusal
-from personal_agent.tools.private_arguments import private_names
+from personal_agent.tools.private_arguments import (
+    mask_arguments,
+    mask_value,
+    private_names,
+    scrub_text,
+)
 from personal_agent.tools.registry import ToolRegistry
 from personal_agent.tools.types import ToolErrorDetail
+from personal_agent.turn_message_context import bind_session_visibility, bind_turn_message
 
 log = get_logger(__name__)
 
@@ -1721,6 +1727,43 @@ def _gate_blocked_result(
     }
 
 
+def _capture_view(
+    tool_name: str, arguments: Any, output: Any, error: str | None
+) -> tuple[Any, Any, str | None]:
+    """Return what the turn capture holds of one tool call (FRE-2004).
+
+    The capture is written to Postgres and indexed in Elasticsearch, and its text is searchable. A
+    tool with a private parameter, such as the two outline tools, carries the words of a person in
+    its arguments and in its result. For such a tool the capture holds each private argument as a
+    mask (type and length), the result as a mask, and an error text without the private values.
+    Name, status and latency stay. The model reads ``content`` of the tool message, not this copy,
+    so it still gets the full result. ``ctx.tool_results`` has no other reader that needs the text:
+    the fallback reply uses name, status and error, and the provenance step reads the argument of a
+    tool that declares a referent parameter (the outline tools declare none).
+
+    Args:
+        tool_name: The tool that was called.
+        arguments: The parsed arguments, or the raw argument text when parsing failed.
+        output: The result of the tool layer, or ``None``.
+        error: The error text, or ``None``.
+
+    Returns:
+        ``(arguments, output, error)`` as the capture holds them. A tool with no private parameter
+        keeps all three as they are.
+    """
+    registered = (_tool_registry or get_default_registry()).get_tool(tool_name)
+    names = private_names(registered[0]) if registered is not None else frozenset[str]()
+    if not names:
+        return arguments, output, error
+    if isinstance(arguments, Mapping):
+        if error:
+            error = scrub_text(error, arguments, names)
+        arguments = mask_arguments(arguments, names)
+    else:
+        arguments = mask_value(arguments)
+    return arguments, None if output is None else mask_value(output), error
+
+
 def _record_undispatched_invocation(
     ctx: ExecutionContext,
     *,
@@ -1753,14 +1796,15 @@ def _record_undispatched_invocation(
             what failed.
         error: Why the invocation never ran.
     """
+    captured_arguments, _, captured_error = _capture_view(tool_name, arguments, None, error)
     ctx.tool_results.append(
         {
             "tool_name": tool_name,
             "success": False,
             "output": None,
-            "error": error,
+            "error": captured_error,
             "latency_ms": 0.0,
-            "arguments": arguments,
+            "arguments": captured_arguments,
         }
     )
 
@@ -9846,6 +9890,10 @@ async def step_tool_execution(
     )
 
     _publish_answering_model(ctx.answering_model_key)
+    # FRE-2004: outline_change checks the quote of a correction against the message of this turn.
+    bind_turn_message(ctx.user_message)
+    # FRE-2004: the outline tools refuse a group conversation, so they need the value of the session row.
+    bind_session_visibility(ctx.session_visibility)
 
     # ── Phase 2: Parallel async dispatch ──────────────────────────────────────
     # I/O-bound tool executions (network, ES, Neo4j) run concurrently; the gate
@@ -9969,17 +10017,21 @@ async def step_tool_execution(
                 pass
 
         # Persist in ctx.tool_results and ctx.steps (sequential — shared state)
+        # FRE-2004: a tool with a private parameter puts masks in the capture, not the words.
+        _captured_arguments, _captured_output, _captured_error = _capture_view(
+            dr["tool_name"], plan["arguments"], dr["tool_layer_output"], dr["tool_layer_error"]
+        )
         ctx.tool_results.append(
             {
                 "tool_name": dr["tool_name"],
                 "success": dr["success"],
-                "output": dr["tool_layer_output"],
-                "error": dr["tool_layer_error"],
+                "output": _captured_output,
+                "error": _captured_error,
                 "latency_ms": dr["latency_ms"],
                 # FRE-947 (ADR-0124 AC-8): the summariser's prompt must carry each
                 # invocation's arguments. They previously survived only in the
                 # intra-turn digest sidecar and were dropped before the capture.
-                "arguments": plan["arguments"],
+                "arguments": _captured_arguments,
             }
         )
         # ADR-0138 D2 item 2/3 (FRE-1280). The arguments travel with the content: a tool

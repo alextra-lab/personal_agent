@@ -1,12 +1,13 @@
 'use client';
 
-import { useState } from 'react';
+import { useMemo, useState, type ComponentProps } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import type { Components } from 'react-markdown';
 import { SESHAT_API } from '@/lib/agui-client';
+import { rehypeFactMarks, type MarkSpec } from '@/lib/fact-marks';
 import { ArtifactCard } from './ArtifactCard';
 import { CodeHighlight } from './CodeHighlight';
 import { MermaidBlock } from './MermaidBlock';
@@ -67,6 +68,11 @@ interface MarkdownContentProps {
    * smaller, in the soft ink. Default `answer`.
    */
   tone?: 'answer' | 'note';
+  /**
+   * Marks of the facts check (FRE-2011). Each one is placed in the rendered text only when its quote
+   * occurs exactly once outside links, code, formulas and footnotes (see `lib/fact-marks.ts`).
+   */
+  marks?: readonly MarkSpec[];
 }
 
 function CopyIcon() {
@@ -214,13 +220,22 @@ const markdownComponents: Components = {
   },
 };
 
+type RehypePlugins = NonNullable<ComponentProps<typeof ReactMarkdown>['rehypePlugins']>;
+
 /**
  * Renders markdown content from the assistant.
  *
  * Uses react-markdown + remark-gfm with syntax highlighting.
  * Code blocks include a language label and copy button.
  */
-export function MarkdownContent({ content, tone = 'answer' }: MarkdownContentProps) {
+export function MarkdownContent({ content, tone = 'answer', marks }: MarkdownContentProps) {
+  const rehypePlugins = useMemo<RehypePlugins>(
+    () =>
+      marks && marks.length > 0
+        ? [rehypeKatex, [rehypeFactMarks, { marks }] as unknown as RehypePlugins[number]]
+        : [rehypeKatex],
+    [marks],
+  );
   return (
     <div
       data-tone={tone}
@@ -247,7 +262,7 @@ export function MarkdownContent({ content, tone = 'answer' }: MarkdownContentPro
         // FRE-1651: single dollar signs are money ("$554–816"), not math. Inline
         // math needs double dollar signs; display math is unchanged.
         remarkPlugins={[remarkGfm, [remarkMath, { singleDollarTextMath: false }]]}
-        rehypePlugins={[rehypeKatex]}
+        rehypePlugins={rehypePlugins}
         components={markdownComponents}
       >
         {content}

@@ -65,39 +65,18 @@ async def test_the_decision_request_has_a_new_salt_each_call_and_the_page_only_i
         return httpx.Response(200, json=OK)
 
     client = _client_with(handler, monkeypatch)
-    first = await client.decide("PAGE TEXT", "A statement.", "2026-12-26")
-    await client.decide("PAGE TEXT", "A statement.", "2026-12-26")
+    first = await client.decide("PAGE TEXT", "A statement.")
+    await client.decide("PAGE TEXT", "A statement.")
     assert first == Reading(0.1, 0.85, 0.05)
     bodies = [json.loads(r.content) for r in seen]
     assert all(r.url.path == "/v1/systemone" for r in seen)
     assert bodies[0]["cache_salt"] != bodies[1]["cache_salt"]
-    assert bodies[0]["state"] == {
-        "passage": "PAGE TEXT",
-        "statement": "A statement.",
-        "today": "2026-12-26",
-    }
+    assert bodies[0]["state"] == {"passage": "PAGE TEXT", "statement": "A statement."}
     assert bodies[0]["model"] == "unsloth/qwen4-35b-a3b"
     question = bodies[0]["questions"]["v"]
     assert question["type"] == "choice"
     assert question["instructions"] == slm.INSTRUCTIONS and question["criteria"] == slm.CRITERIA
     assert "PAGE TEXT" not in json.dumps({k: v for k, v in bodies[0].items() if k != "state"})
-
-
-@pytest.mark.asyncio
-async def test_a_server_that_refuses_the_date_gets_one_retry_without_it_and_no_date_later(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    states: list[dict[str, str]] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        state = json.loads(request.content)["state"]
-        states.append(state)
-        return httpx.Response(422 if "today" in state else 200, json=OK)
-
-    client = _client_with(handler, monkeypatch)
-    await client.decide("p", "s", "2026-12-26")
-    await client.decide("p", "s", "2026-12-26")
-    assert ["today" in s for s in states] == [True, False, False]
 
 
 @pytest.mark.asyncio
@@ -145,7 +124,7 @@ async def test_a_bad_server_answer_is_one_reason_code(
 ) -> None:
     client = _client_with(lambda request: response, monkeypatch)
     with pytest.raises(ModelUnavailableError) as raised:
-        await client.decide("p", "s", "2026-12-26")
+        await client.decide("p", "s")
     assert str(raised.value) == reason
 
 
@@ -174,7 +153,7 @@ async def test_the_judge_can_be_another_deployment_by_configuration(
         slm, "create_guarded_http_client", lambda **kw: httpx.AsyncClient(transport=transport)
     )
     client = SlmClient(judge_key="nemochonk")
-    await client.decide("p", "s", "2026-12-26")
+    await client.decide("p", "s")
     assert seen[0]["model"] == "nemochonk"
 
 

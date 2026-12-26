@@ -61,7 +61,7 @@ class Model(Protocol):
         """Return the text of a chat answer."""
         ...
 
-    def decide(self, passage: str, statement: str, today: str) -> Awaitable[Reading]:
+    def decide(self, passage: str, statement: str) -> Awaitable[Reading]:
         """Return the probabilities of the three choices for one passage."""
         ...
 
@@ -342,7 +342,7 @@ async def check_statement(
         search: The web search. The caller has taken the search from the budget.
         statement: The statement.
         answer: The stored answer, for the position of the quote.
-        today: The date of today.
+        today: The date of today, for the date tier of the passages.
         counts: The counts of the run.
         limits: The thresholds of the judge.
 
@@ -363,13 +363,13 @@ async def check_statement(
     first_passages = chosen[:3]
     first: list[Reading] = []
     for passage in first_passages:
-        first.append(await model.decide(passage.text, statement.statement, today.isoformat()))
+        first.append(await model.decide(passage.text, statement.statement))
         counts.judge_calls += 1
     more: list[Reading] = []
     if needs_loop(statement.statement, first, limits):
         counts.loops += 1
         for passage in chosen[3:6]:
-            more.append(await model.decide(passage.text, statement.statement, today.isoformat()))
+            more.append(await model.decide(passage.text, statement.statement))
             counts.judge_calls += 1
             if supports(more, limits):
                 break

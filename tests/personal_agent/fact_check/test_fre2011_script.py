@@ -48,11 +48,10 @@ def _file(tmp_path: Path, *, wrong_expectation: str | None = None) -> Path:
 
 class _Fake:
     def __init__(self) -> None:
-        self._send_today = True
-        self.sent_today: list[bool] = []
+        self.calls = 0
 
-    async def decide(self, passage: str, statement: str, today: str) -> Reading:
-        self.sent_today.append(self._send_today)
+    async def decide(self, passage: str, statement: str) -> Reading:
+        self.calls += 1
         key = passage.strip("[]").split(":")
         fx = next(f for f in FIXTURES if f["id"] == key[0])
         return Reading(*fx["probs"][int(key[1][1:]) - 1])  # type: ignore[index]
@@ -66,7 +65,7 @@ class _Fake:
 
 
 @pytest.mark.asyncio
-async def test_both_arms_run_and_a_matching_run_exits_zero(
+async def test_the_run_with_matching_verdicts_exits_zero(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     script = _load()
@@ -75,10 +74,7 @@ async def test_both_arms_run_and_a_matching_run_exits_zero(
     code = await script.main([str(_file(tmp_path)), "--study-limits", "--guard"])
     out = capsys.readouterr().out
     assert code == 0
-    assert (
-        "with today: 20 of 20 as expected" in out and "without today: 20 of 20 as expected" in out
-    )
-    assert fake.sent_today[:60] == [True] * 60 and fake.sent_today[60:] == [False] * 60
+    assert "fixtures: 20 of 20 as expected" in out and fake.calls == 60
     assert "BAD" not in out and "ok  p=0.90 private" in out
 
 

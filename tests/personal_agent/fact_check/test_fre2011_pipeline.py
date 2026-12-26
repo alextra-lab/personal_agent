@@ -68,7 +68,7 @@ async def test_the_whole_chain_gives_the_expected_verdict_for_each_fixture(
 
 
 @pytest.mark.asyncio
-async def test_the_judge_reads_today_and_only_the_passage_and_the_statement() -> None:
+async def test_the_judge_gets_only_the_passage_and_the_statement() -> None:
     fx = FIXTURES[0]
     model = _model_for(fx)
     statements = await split_answer(model, "q", str(fx["statement"]))
@@ -82,7 +82,10 @@ async def test_the_judge_reads_today_and_only_the_passage_and_the_statement() ->
         Limits(),
         today=TODAY,
     )
-    assert model.decisions and all(day == "2026-12-26" for _, _, day in model.decisions)
+    assert model.decisions and all(
+        statement == str(fx["statement"]) and "2026" not in passage
+        for passage, statement in model.decisions
+    )
 
 
 @pytest.mark.asyncio
@@ -174,7 +177,7 @@ async def test_page_text_never_reaches_a_system_prompt() -> None:
         assert evil not in system
     assert any(evil in user for _, user in model.chats[2:])
     assert all("<passage>" in user for _, user in model.chats[2:])
-    assert all(evil not in statement_text for _, statement_text, _ in model.decisions)
+    assert all(evil not in statement_text for _, statement_text in model.decisions)
 
 
 @pytest.mark.asyncio

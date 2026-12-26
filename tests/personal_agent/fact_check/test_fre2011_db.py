@@ -459,10 +459,10 @@ async def test_a_cancelled_job_sets_failed_with_reason_restart(
     gate = asyncio.Event()
 
     class Slow(FakeModel):
-        async def decide(self, passage: str, statement: str, today: str) -> Any:
+        async def decide(self, passage: str, statement: str) -> Any:
             gate.set()
             await asyncio.sleep(30)
-            return await super().decide(passage, statement, today)
+            return await super().decide(passage, statement)
 
     task = asyncio.create_task(
         runner.run_job(

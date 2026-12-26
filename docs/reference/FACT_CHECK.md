@@ -25,7 +25,8 @@ of FRE-2009. This page describes the server part.
    kept. Archive hosts and links that are not http or https are dropped. Among equal matches a newer page comes
    first.
 5. The judge (`AGENT_FACT_CHECK_JUDGE_MODEL_KEY`, `POST /v1/systemone`, a new `cache_salt` for each call) reads
-   passages 1 to 3 with the statement and today's date. The rule gives the verdict:
+   passages 1 to 3 with the statement. The state holds the passage and the statement and nothing else (a date in the
+   state made the judge worse on the live check). The rule gives the verdict:
    * `wrong`: two sites contradict (probability at least `AGENT_FACT_CHECK_AGAINST`) and none supports
      (probability at least `AGENT_FACT_CHECK_FOR`). Before `wrong` stands, passages 4 to 6 can only remove it.
    * `values_differ`: the same, but the statement holds a quantity with a tolerance, a range or a rule of thumb
@@ -102,9 +103,9 @@ of the statement words are in it, and the text of the conversation.
 ## Live check of the judge
 
 `scripts/eval/fact_check_live_fixtures.py <path of fixtures.jsonl>` runs the 20 fixtures of the study (not in the
-repo) on the live local judge, with and without the `today` field, and prints the verdicts that differ from the
+repo) on the live local judge and prints the verdicts that differ from the
 expected ones. With `--guard` it also prints the probabilities of the privacy guard for a few invented statements.
-It makes 120 judge calls on the local model and nothing else.
+It makes 60 judge calls on the local model and nothing else.
 
 ## Deploy order
 
@@ -115,8 +116,8 @@ It makes 120 judge calls on the local model and nothing else.
 
 ## Known weaknesses
 
-* A page can be old and still confirm an old value. The judge gets today's date and newer pages come first. It
-  is not a guarantee.
+* A page can be old and still confirm an old value. Among equal matches a newer dated page comes
+  first. It is not a guarantee.
 * One model call can still overlap a new turn: the check waits for an idle model before each call, but a turn
   can start during the call.
 * Only the streaming chat path queues a check, and only after an answer that the model gave (not after a caught error, an output cap or a broken tool call). The synchronous `/chat` path does not queue one.

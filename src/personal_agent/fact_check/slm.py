@@ -153,7 +153,6 @@ class SlmClient:
         """Resolve both deployments, their model ids and their origins."""
         self._chat_fixed = _resolve(chat_key) if chat_key else None
         self._judge_fixed = _resolve(judge_key) if judge_key else None
-        self._send_today = True
 
     @property
     def _chat(self) -> _Deployment:
@@ -256,17 +255,14 @@ class SlmClient:
         except (KeyError, TypeError, ValueError) as exc:
             raise ModelUnavailableError("bad_private_answer") from exc
 
-    async def decide(self, passage: str, statement: str, today: str) -> Reading:
+    async def decide(self, passage: str, statement: str) -> Reading:
         """Judge one passage against one statement with the decision endpoint.
 
-        The page text goes only into ``state.passage``. ``today`` is the date of today, so that the judge can
-        weigh an old page. When the server refuses the state with the date (HTTP 400 or 422), the call is
-        sent once more without it, and later calls send none.
+        The page text goes only into ``state.passage``. The state holds nothing else but the statement.
 
         Args:
             passage: One passage (untrusted page text).
             statement: The statement.
-            today: The date of today, ISO form.
 
         Returns:
             The probabilities of the three choices.
@@ -275,28 +271,16 @@ class SlmClient:
             ModelUnavailableError: The call failed or the answer has no probabilities.
         """
         judge = self._judge
-        for attempt in (0, 1):
-            state = {"passage": passage, "statement": statement}
-            if self._send_today:
-                state["today"] = today
-            body = {
-                "model": judge.model,
-                "cache_salt": uuid.uuid4().hex,
-                "state": state,
-                "questions": {
-                    "v": {"type": "choice", "instructions": INSTRUCTIONS, "criteria": CRITERIA}
-                },
-            }
-            try:
-                data = await self._post(judge, "/v1/systemone", body)
-            except ModelUnavailableError as exc:
-                if attempt == 0 and self._send_today and str(exc) in ("http_400", "http_422"):
-                    self._send_today = False
-                    log.warning("fact_check_today_field_refused")
-                    continue
-                raise
-            try:
-                return _probabilities(data)
-            except (KeyError, TypeError, ValueError) as exc:
-                raise ModelUnavailableError("bad_decision_answer") from exc
-        raise ModelUnavailableError("bad_decision_answer")  # pragma: no cover - the loop returns
+        body = {
+            "model": judge.model,
+            "cache_salt": uuid.uuid4().hex,
+            "state": {"passage": passage, "statement": statement},
+            "questions": {
+                "v": {"type": "choice", "instructions": INSTRUCTIONS, "criteria": CRITERIA}
+            },
+        }
+        data = await self._post(judge, "/v1/systemone", body)
+        try:
+            return _probabilities(data)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ModelUnavailableError("bad_decision_answer") from exc

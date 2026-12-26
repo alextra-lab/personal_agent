@@ -2,12 +2,11 @@
 
 The fixtures are real page excerpts, so they are not in the repository. Give the path of the file of the study
 (``candidate/fixtures.jsonl``) as the argument. The script sends the passages 1 to 3 of each fixture to the judge
-of the facts check (``POST /v1/systemone`` on ``AGENT_FACT_CHECK_JUDGE_MODEL_KEY``), once with the ``today`` field
-in the state and once without it. It applies the rule of the check with the thresholds of the settings
+of the facts check (``POST /v1/systemone`` on ``AGENT_FACT_CHECK_JUDGE_MODEL_KEY``). It applies the rule of the check with the thresholds of the settings
 (``AGENT_FACT_CHECK_AGAINST`` and ``AGENT_FACT_CHECK_FOR``) and prints each fixture whose verdict differs from the
 expected one. With ``--study-limits`` it uses 0.9 and 0.9, the thresholds of the study.
 
-Each run makes 120 judge calls (20 fixtures x 3 passages x 2 arms). It calls the local model only: no paid API,
+Each run makes 60 judge calls (20 fixtures x 3 passages). It calls the local model only: no paid API,
 no database, no write. Run it where the local model server is reachable and the settings are loaded.
 
     uv run python scripts/eval/fact_check_live_fixtures.py /path/to/fixtures.jsonl
@@ -22,7 +21,6 @@ import argparse
 import asyncio
 import json
 import sys
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -55,20 +53,18 @@ def _read(path: Path) -> list[dict[str, Any]]:
     return rows
 
 
-async def _arm(
-    rows: list[dict[str, Any]], *, with_today: bool, limits: Limits
+async def _run(
+    rows: list[dict[str, Any]], *, limits: Limits
 ) -> tuple[list[tuple[str, str, str, list[Reading]]], list[str]]:
     """Judge passages 1 to 3 of each fixture. Return the differing verdicts and the errors."""
     client = SlmClient()
-    client._send_today = with_today  # noqa: SLF001 - the arm without the field is the point of the script
-    today = datetime.now(UTC).date().isoformat()
     differ: list[tuple[str, str, str, list[Reading]]] = []
     errors: list[str] = []
     for row in rows:
         readings: list[Reading] = []
         try:
             for passage in row["passages"][:3]:
-                readings.append(await client.decide(passage["text"], row["statement"], today))
+                readings.append(await client.decide(passage["text"], row["statement"]))
         except ModelUnavailableError as exc:
             errors.append(f"{row['id']}: {exc}")
             continue
@@ -123,10 +119,9 @@ async def main(argv: list[str]) -> int:
         f"judge {settings.fact_check_judge_model_key}, against {limits.against}, for {limits.support}"
     )
     bad = 0
-    for label, with_today in (("with today", True), ("without today", False)):
-        differ, errors = await _arm(rows, with_today=with_today, limits=limits)
-        _show(label, differ, errors, len(rows))
-        bad += len(differ) + len(errors)
+    differ, errors = await _run(rows, limits=limits)
+    _show("fixtures", differ, errors, len(rows))
+    bad += len(differ) + len(errors)
     if args.guard:
         await _guard()
     return 1 if bad else 0

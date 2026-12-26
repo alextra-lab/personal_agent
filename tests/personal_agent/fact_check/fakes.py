@@ -45,7 +45,7 @@ class FakeModel:
     privates: list[str] = field(default_factory=list)
     on_first_decide: Any = None
     chats: list[tuple[str, str]] = field(default_factory=list)
-    decisions: list[tuple[str, str, str]] = field(default_factory=list)
+    decisions: list[tuple[str, str]] = field(default_factory=list)
 
     async def chat(self, system: str, user: str, *, max_tokens: int) -> str:
         """Answer the split, the query and the chat judge, and note the call."""
@@ -71,9 +71,9 @@ class FakeModel:
             raise self.private_error
         return 0.9 if any(w in statement.lower() for w in self.private_words) else 0.02
 
-    async def decide(self, passage: str, statement: str, today: str) -> Reading:
+    async def decide(self, passage: str, statement: str) -> Reading:
         """Return the stored probabilities of the passage that the marker names."""
-        self.decisions.append((passage, statement, today))
+        self.decisions.append((passage, statement))
         if self.on_first_decide is not None and len(self.decisions) == 1:
             await self.on_first_decide()
         if self.raise_on_decide and len(self.decisions) == self.raise_on_decide[0]:

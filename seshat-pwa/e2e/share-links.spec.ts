@@ -205,7 +205,7 @@ test.describe('Share links (FRE-1784)', () => {
     context,
   }) => {
     await context.grantPermissions(['clipboard-read', 'clipboard-write'], {
-      origin: 'http://localhost:3100',
+      origin: test.info().project.use.baseURL ?? 'http://localhost:3100',
     });
     await setWebShare(page, false);
     await stubArtifacts(page);

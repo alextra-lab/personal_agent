@@ -180,6 +180,28 @@ It reads `sessions.user_id` and `sessions.visibility` (read only) and writes in 
 
 It is idempotent, runs in batches of sessions, and prints counts only.
 
+## The app (`seshat-pwa`)
+
+- **New conversation, no message yet.** A small control, "Private" (selected) and "Group". One
+  line shows under it only while Group is chosen: "Every signed-in user can find what Seshat
+  remembers from this conversation. The conversation itself stays in your list only." The control
+  lives in the empty message area, so it never moves the composer. Its targets are 44 px.
+- **The value goes with the first `/chat/stream`** (form field `visibility`), and with every send
+  until the server confirms it: a first message that was queued and then goes out as an ordinary
+  send, or a send again after a network error, carries it too. Send waits for the session GET, so
+  an existing conversation never gets a value from the control.
+- **After the first message** the control is gone. The header shows a fixed small mark: a lock for
+  Private, a group sign for Group, each with an accessible name ("Private conversation",
+  "Group conversation"). It takes the stored value from the session (`GET /api/v1/sessions/{id}`,
+  field `visibility`), so it holds after a reload and on another device. The state event
+  `session_visibility` replaces the choice when the server stored another value. An old
+  conversation, or an older server that sends none, shows Private. While the app does not know the
+  value (the GET failed), it shows no mark and sends no value.
+- **409 `conversation_visibility_fixed`** shows one line under the header with the stored value
+  ("This conversation is already Group. The value is fixed after the first message. Your message
+  was not sent.") and puts the message back in the composer.
+- **The conversation list** shows the group sign next to the title of a Group conversation only.
+
 ## Other readers
 
 - The memory CLI (`agent memory search|entities|sessions`) needs `--user <uuid>` and reads as that

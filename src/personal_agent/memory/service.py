@@ -6024,6 +6024,113 @@ class MemoryService:
         )
         return stored
 
+    async def correct_turn_facts(
+        self,
+        *,
+        user_id: UUID,
+        turn_id: str,
+        item_id: str,
+        choose: Callable[[Sequence[str]], int | None],
+        compose: Callable[[str], str],
+    ) -> int:
+        """Replace the text of ONE of the owner's facts of one turn with a correction (FRE-2011).
+
+        The person marked an item of the facts check "corrected". ``choose`` gets the texts that the facts of
+        the turn had before any correction (``coalesce(content_before_correction, content)``) and returns the
+        index of the one fact to change, or ``None`` (no match, or a tie). ``compose`` turns the original text of
+        that fact into its new text. The old text stays in ``content_before_correction`` and the fact keeps the
+        id of the item in ``corrected_by``, so a second correction of the same item replaces the first and a
+        decision that leaves "corrected" can restore the old text (:meth:`restore_turn_facts`). Only the
+        owner's own facts are read and changed. Nothing else is touched (see
+        ``personal_agent.fact_check.corrections`` for what this does not reach).
+
+        Args:
+            user_id: The owner of the turn.
+            turn_id: The trace id of the turn.
+            item_id: The item of the facts check.
+            choose: Picks the index of the fact to change from the original texts.
+            compose: Builds the new text from the original text.
+
+        Returns:
+            The number of facts changed (0 or 1). 0 when none matches or the service is disconnected.
+        """
+        if not self.connected or not self.driver:
+            return 0
+        user_id_str = str(user_id)
+        try:
+            async with self.driver.session() as session:
+                read = await session.run(
+                    "MATCH (f:Fact {turn_id: $turn_id, user_id: $user_id}) "
+                    "RETURN f.fact_id AS fact_id, "
+                    "coalesce(f.content_before_correction, f.content) AS original "
+                    "ORDER BY f.fact_id",
+                    turn_id=turn_id,
+                    user_id=user_id_str,
+                )
+                rows = list(await read.data())
+                index = choose([str(r.get("original") or "") for r in rows])
+                if index is None:
+                    return 0
+                new_text = compose(str(rows[index].get("original") or "")).strip()
+                if not new_text:
+                    return 0
+                write = await session.run(
+                    """
+                    MATCH (f:Fact {fact_id: $fact_id, turn_id: $turn_id, user_id: $user_id})
+                    SET f.content_before_correction = coalesce(f.content_before_correction, f.content),
+                        f.content = $correction, f.corrected_at = $now, f.corrected_by = $item_id
+                    RETURN count(f) AS changed
+                    """,
+                    fact_id=str(rows[index]["fact_id"]),
+                    turn_id=turn_id,
+                    user_id=user_id_str,
+                    correction=new_text,
+                    item_id=item_id,
+                    now=datetime.now(timezone.utc).isoformat(),
+                )
+                record = await write.single()
+        except Exception as e:
+            log.warning("fact_correction_failed", error_type=type(e).__name__, turn_id=turn_id)
+            return 0
+        return int(record["changed"]) if record else 0
+
+    async def restore_turn_facts(self, *, user_id: UUID, turn_id: str, item_id: str) -> int:
+        """Give back the old text of the owner's fact that an item corrected (FRE-2011).
+
+        The decision of the person left "corrected". The fact that this item changed (``corrected_by``) takes
+        ``content_before_correction`` as its text again, and the correction marks are removed. A fact that a
+        later item corrected is not touched.
+
+        Args:
+            user_id: The owner of the turn.
+            turn_id: The trace id of the turn.
+            item_id: The item of the facts check.
+
+        Returns:
+            The number of facts restored.
+        """
+        if not self.connected or not self.driver:
+            return 0
+        try:
+            async with self.driver.session() as session:
+                result = await session.run(
+                    """
+                    MATCH (f:Fact {turn_id: $turn_id, user_id: $user_id, corrected_by: $item_id})
+                    WHERE f.content_before_correction IS NOT NULL
+                    SET f.content = f.content_before_correction
+                    REMOVE f.content_before_correction, f.corrected_at, f.corrected_by
+                    RETURN count(f) AS changed
+                    """,
+                    turn_id=turn_id,
+                    user_id=str(user_id),
+                    item_id=item_id,
+                )
+                record = await result.single()
+        except Exception as e:
+            log.warning("fact_restore_failed", error_type=type(e).__name__, turn_id=turn_id)
+            return 0
+        return int(record["changed"]) if record else 0
+
     @_blind_to_probe(list)
     async def fact_candidates(
         self,

@@ -647,13 +647,16 @@ def _cost_per_call_usd(provider: ProviderName) -> float:
     return settings.brave_search_cost_per_call_usd
 
 
-async def _record_search_cost(provider: ProviderName, cost_usd: float, ctx: TraceContext) -> None:
+async def _record_search_cost(
+    provider: ProviderName, cost_usd: float, ctx: TraceContext, purpose: str = "web_search"
+) -> None:
     """Write one ``api_costs`` row for a provider call that returned HTTP 2xx (ADR-0160 D9.3).
 
     Args:
         provider: The provider that was called.
         cost_usd: The call's cost (:attr:`ProviderCall.cost_usd`).
         ctx: Trace context that carries the trace and session ids.
+        purpose: The ``api_costs.purpose`` of the row (``fact_check`` for the facts check, FRE-2011).
     """
     await record_vendor_cost(
         provider=provider,
@@ -662,7 +665,7 @@ async def _record_search_cost(provider: ProviderName, cost_usd: float, ctx: Trac
         cost_usd=cost_usd,
         trace_id=ctx.trace_id,
         session_id=ctx.session_id,
-        purpose="web_search",
+        purpose=purpose,
     )
 
 
@@ -905,3 +908,50 @@ async def web_search_executor(
         provider_outcomes=[_outcome_entry(call) for call in calls],
     )
     return output
+
+
+@dataclass(frozen=True)
+class CheckSearch:
+    """What one search of the facts check returned (FRE-2011).
+
+    Attributes:
+        hits: The merged hits of the providers that answered. Empty when both failed or found nothing.
+        cost_usd: The cost of the billed provider calls of this search.
+        providers_ok: The number of providers that answered.
+    """
+
+    hits: tuple[SearchHit, ...]
+    cost_usd: float
+    providers_ok: int
+
+
+async def search_for_fact_check(query: str, *, ctx: TraceContext) -> CheckSearch:
+    """Search Exa and Brave once for the facts check and record the cost with purpose ``fact_check``.
+
+    It is not ``web_search_executor``: it never logs the query (the query holds the words of a statement),
+    never writes the owner alerts of the search tool, and never raises for a failed provider.
+
+    Args:
+        query: The search query written by the local model.
+        ctx: Trace context. ``trace_id`` and ``session_id`` must be UUIDs, or the cost row is skipped.
+
+    Returns:
+        The hits, the cost and the number of providers that answered.
+    """
+    request = build_provider_request(query, category="general", size="full", time_range=None)
+    providers: tuple[ProviderName, ProviderName] = ("exa", "brave")
+    async with create_guarded_http_client(timeout=settings.web_search_timeout_seconds) as client:
+        calls = await asyncio.gather(
+            *(_call_provider(p, client, request, ctx.trace_id) for p in providers)
+        )
+    cost = 0.0
+    for call in calls:
+        if call.cost_usd is not None:
+            cost += call.cost_usd
+            await _record_search_cost(call.provider, call.cost_usd, ctx, purpose="fact_check")
+    served = [call for call in calls if call.failure is None]
+    return CheckSearch(
+        hits=tuple(merge_hits(*(call.hits for call in served))),
+        cost_usd=cost,
+        providers_ok=len(served),
+    )

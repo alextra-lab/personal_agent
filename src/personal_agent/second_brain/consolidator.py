@@ -1054,6 +1054,13 @@ class SecondBrainConsolidator:
         facts_stored_ok = True
         extracted_facts = extraction_result.get("facts") or []
         if extracted_facts:
+            # FRE-2011: a statement that the person marked "corrected" (facts check) before this run keeps
+            # its wrong claim out of the memory: the matching fact takes the correction as its text.
+            from personal_agent.fact_check.corrections import apply_to_extraction  # noqa: PLC0415
+
+            extracted_facts = await apply_to_extraction(
+                capture.user_id, capture.trace_id, extracted_facts
+            )
             try:
                 facts_created = await self.memory_service.write_facts(
                     [

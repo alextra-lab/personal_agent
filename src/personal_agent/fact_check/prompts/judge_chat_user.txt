@@ -1,0 +1,7 @@
+<passage>
+{passage}
+</passage>
+
+<statement>
+{statement}
+</statement>

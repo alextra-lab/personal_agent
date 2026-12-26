@@ -1,0 +1,756 @@
+"""Postgres store of the facts check (FRE-2011, migration 0064).
+
+Every statement reaches a row through its user (own rows only). The text of a statement, a quote or a source
+is private to the owner of the conversation and never goes to a log. A deleted conversation removes its rows
+(CASCADE).
+
+The rules about the limits live here, because they are about rows: the searches of one answer (a counter on
+the row, checked and raised in one statement) and the cost of one user and day (one row for each user and day).
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import date, datetime
+from typing import Any, Literal
+from uuid import UUID
+
+from sqlalchemy import text
+
+from personal_agent.fact_check.pipeline import ItemResult
+from personal_agent.fact_check.plain import clean_plain
+from personal_agent.service.database import AsyncSessionLocal
+
+Lookup = Literal["on", "on_demand", "off"]
+LOOKUPS: tuple[str, ...] = ("on", "on_demand", "off")
+DEFAULT_LOOKUP: Lookup = "on_demand"
+Decision = Literal["open", "corrected", "kept", "unimportant"]
+Origin = Literal["auto", "ask"]
+
+#: The tools of the living outline (FRE-2004). A conversation that revealed one of them is never looked up.
+OUTLINE_TOOLS: tuple[str, ...] = ("outline_read", "outline_change")
+
+_ITEM_COLUMNS = (
+    "i.id, i.check_id, i.n, i.main, i.origin, i.statement, i.quote, i.quote_start, i.quote_end, "
+    "i.verdict, i.found, i.sources, i.decision, i.correction, i.decided_at, i.memory_facts_corrected"
+)
+_CHECK_COLUMNS = (
+    "c.id, c.session_id, c.message_id, c.state, c.reason, c.searches, c.cost_usd, c.seconds, "
+    "c.judge, c.against_limit, c.for_limit, c.created_at, c.finished_at"
+)
+
+
+@dataclass(frozen=True)
+class AnswerRow:
+    """The stored answer and the question before it.
+
+    Attributes:
+        question: The user message before the answer (may be empty).
+        answer: The stored text of the answer, Markdown included.
+        channel: The channel of the session.
+    """
+
+    question: str
+    answer: str
+    channel: str | None
+
+
+@dataclass(frozen=True)
+class CheckRow:
+    """One check row (one answer).
+
+    Attributes:
+        id: The row id.
+        session_id: The conversation.
+        message_id: The trace id of the assistant row.
+        state: ``running``, ``done`` or ``failed``.
+        reason: Why a check failed or stopped (empty when it did not).
+        searches: The web searches of this answer so far.
+        cost_usd: Their cost.
+        seconds: The time of the last run.
+        judge: The deployment key of the judge of the last run.
+        against_limit: The threshold against, of the last run.
+        for_limit: The threshold for, of the last run.
+        created_at: When the row was made.
+        finished_at: When the last run ended.
+    """
+
+    id: UUID
+    session_id: UUID
+    message_id: str
+    state: str
+    reason: str
+    searches: int
+    cost_usd: float
+    seconds: float
+    judge: str
+    against_limit: float | None
+    for_limit: float | None
+    created_at: datetime
+    finished_at: datetime | None
+
+
+@dataclass(frozen=True)
+class ItemRow:
+    """One statement of a check.
+
+    Attributes:
+        id: The row id.
+        check_id: The check.
+        n: The place in the check. The main claim is 1.
+        main: Whether it is the main claim.
+        origin: ``auto`` or ``ask``.
+        statement: The statement.
+        quote: The quote of the model.
+        start: The UTF-16 start of the quote in the stored answer, or ``None``.
+        end: The UTF-16 end, or ``None``.
+        verdict: The verdict.
+        found: The deciding sentence of a source, or ``None``.
+        sources: The links.
+        decision: ``open``, ``corrected``, ``kept`` or ``unimportant``.
+        correction: The correction, when ``corrected``.
+        decided_at: When the person decided.
+        memory_facts_corrected: How many facts of the memory the correction reached.
+    """
+
+    id: UUID
+    check_id: UUID
+    n: int
+    main: bool
+    origin: str
+    statement: str
+    quote: str
+    start: int | None
+    end: int | None
+    verdict: str
+    found: str | None
+    sources: list[dict[str, str]]
+    decision: str
+    correction: str | None
+    decided_at: datetime | None
+    memory_facts_corrected: int
+
+    def as_json(self) -> dict[str, Any]:
+        """Return the item for the API."""
+        return {
+            "id": str(self.id),
+            "n": self.n,
+            "main": self.main,
+            "origin": self.origin,
+            "statement": self.statement,
+            "quote": self.quote,
+            "start": self.start,
+            "end": self.end,
+            "verdict": self.verdict,
+            "found": clean_plain(self.found) or None,
+            "sources": self.sources,
+            "decision": self.decision,
+            "correction": self.correction,
+            "decided_at": self.decided_at.isoformat() if self.decided_at else None,
+            "memory_facts_corrected": self.memory_facts_corrected,
+        }
+
+
+def _item(row: Any) -> ItemRow:
+    sources = row.sources if isinstance(row.sources, list) else json.loads(row.sources or "[]")
+    return ItemRow(
+        id=row.id,
+        check_id=row.check_id,
+        n=row.n,
+        main=row.main,
+        origin=row.origin,
+        statement=row.statement,
+        quote=row.quote,
+        start=row.quote_start,
+        end=row.quote_end,
+        verdict=row.verdict,
+        found=row.found,
+        sources=sources,
+        decision=row.decision,
+        correction=row.correction,
+        decided_at=row.decided_at,
+        memory_facts_corrected=row.memory_facts_corrected,
+    )
+
+
+def _check(row: Any) -> CheckRow:
+    return CheckRow(
+        id=row.id,
+        session_id=row.session_id,
+        message_id=row.message_id,
+        state=row.state,
+        reason=row.reason,
+        searches=row.searches,
+        cost_usd=float(row.cost_usd),
+        seconds=float(row.seconds),
+        judge=row.judge,
+        against_limit=row.against_limit,
+        for_limit=row.for_limit,
+        created_at=row.created_at,
+        finished_at=row.finished_at,
+    )
+
+
+# -- the setting of the user ---------------------------------------------------------------------------------
+
+
+async def get_lookup(user_id: UUID) -> Lookup:
+    """Return the lookup setting of a user: ``on``, ``on_demand`` (the default) or ``off``."""
+    async with AsyncSessionLocal() as db:
+        value = (
+            await db.execute(
+                text("SELECT lookup FROM fact_settings WHERE user_id = :u"), {"u": user_id}
+            )
+        ).scalar_one_or_none()
+    if value == "on":
+        return "on"
+    if value == "off":
+        return "off"
+    return DEFAULT_LOOKUP
+
+
+async def set_lookup(user_id: UUID, lookup: Lookup) -> None:
+    """Store the lookup setting of a user."""
+    async with AsyncSessionLocal() as db:
+        await db.execute(
+            text(
+                "INSERT INTO fact_settings (user_id, lookup) VALUES (:u, :l) "
+                "ON CONFLICT (user_id) DO UPDATE SET lookup = EXCLUDED.lookup, updated_at = NOW()"
+            ),
+            {"u": user_id, "l": lookup},
+        )
+        await db.commit()
+
+
+# -- the conversation ------------------------------------------------------------------------------------------
+
+
+async def outline_in_session(session_id: UUID, user_id: UUID) -> bool:
+    """Tell whether the conversation used the living outline (it is then never looked up).
+
+    A conversation counts when it revealed an outline tool (a revealed tool is a superset of a used one, so this
+    fails closed) or when an outline change names it. A session that is not the user's counts as true.
+
+    Args:
+        session_id: The conversation.
+        user_id: The caller, who must own it.
+
+    Returns:
+        ``True`` when the check must not look it up.
+    """
+    async with AsyncSessionLocal() as db:
+        row = (
+            await db.execute(
+                text(
+                    "SELECT (s.revealed_tools && CAST(:tools AS TEXT[])) "
+                    "OR EXISTS (SELECT 1 FROM outline_changes o WHERE o.session_id = s.session_id) "
+                    "FROM sessions s WHERE s.session_id = :s AND s.user_id = :u"
+                ),
+                {"s": session_id, "u": user_id, "tools": list(OUTLINE_TOOLS)},
+            )
+        ).scalar_one_or_none()
+    return True if row is None else bool(row)
+
+
+async def read_answer(session_id: UUID, user_id: UUID, message_id: str) -> AnswerRow | None:
+    """Read the stored answer of a turn and the question before it, of the caller's own conversation.
+
+    Args:
+        session_id: The conversation.
+        user_id: The caller, who must own it.
+        message_id: The trace id of the assistant row.
+
+    Returns:
+        The answer, or ``None`` when the conversation is not the caller's, was cleared, or holds no such row.
+    """
+    async with AsyncSessionLocal() as db:
+        row = (
+            await db.execute(
+                text(
+                    "SELECT messages, channel FROM sessions "
+                    "WHERE session_id = :s AND user_id = :u AND purged_at IS NULL"
+                ),
+                {"s": session_id, "u": user_id},
+            )
+        ).first()
+    if row is None or not isinstance(row.messages, list):
+        return None
+    messages = row.messages
+    for index, message in enumerate(messages):
+        if (
+            isinstance(message, dict)
+            and message.get("role") == "assistant"
+            and message.get("trace_id") == message_id
+        ):
+            answer = message.get("content")
+            if not isinstance(answer, str) or not answer.strip():
+                return None
+            question = next(
+                (
+                    str(m.get("content") or "")
+                    for m in reversed(messages[:index])
+                    if isinstance(m, dict) and m.get("role") == "user"
+                ),
+                "",
+            )
+            return AnswerRow(question=question, answer=answer, channel=row.channel)
+    return None
+
+
+# -- the check -------------------------------------------------------------------------------------------------------
+
+
+async def begin_check(
+    session_id: UUID,
+    message_id: str,
+    user_id: UUID,
+    *,
+    rerun: bool,
+    judge: str,
+    against: float,
+    support: float,
+) -> CheckRow | None:
+    """Make the check row of an answer, or put the existing row back to ``running``.
+
+    Args:
+        session_id: The conversation.
+        message_id: The trace id of the assistant row.
+        user_id: The owner.
+        rerun: ``False`` for the automatic check: an answer that has a row is not checked again.
+            ``True`` for a check on demand, which adds items to the row.
+        judge: The deployment key of the judge, stored with the check.
+        against: The threshold against.
+        support: The threshold for.
+
+    Returns:
+        The row in state ``running``, or ``None`` when the answer is already checked (automatic) or a run is
+        in progress (on demand).
+    """
+    async with AsyncSessionLocal() as db:
+        if rerun:
+            row = (
+                await db.execute(
+                    text(
+                        "INSERT INTO fact_checks (session_id, message_id, user_id, judge, against_limit, for_limit) "
+                        "VALUES (:s, :m, :u, :j, :a, :f) "
+                        "ON CONFLICT (session_id, message_id) DO UPDATE SET state = 'running', "
+                        "reason = '', updated_at = NOW(), finished_at = NULL, judge = EXCLUDED.judge, "
+                        "against_limit = EXCLUDED.against_limit, for_limit = EXCLUDED.for_limit "
+                        "WHERE fact_checks.state <> 'running' AND fact_checks.user_id = EXCLUDED.user_id "
+                        f"RETURNING {_CHECK_COLUMNS.replace('c.', '')}"
+                    ),
+                    {
+                        "s": session_id,
+                        "m": message_id,
+                        "u": user_id,
+                        "j": judge,
+                        "a": against,
+                        "f": support,
+                    },
+                )
+            ).first()
+        else:
+            row = (
+                await db.execute(
+                    text(
+                        "INSERT INTO fact_checks (session_id, message_id, user_id, judge, against_limit, for_limit) "
+                        "VALUES (:s, :m, :u, :j, :a, :f) ON CONFLICT (session_id, message_id) DO NOTHING "
+                        f"RETURNING {_CHECK_COLUMNS.replace('c.', '')}"
+                    ),
+                    {
+                        "s": session_id,
+                        "m": message_id,
+                        "u": user_id,
+                        "j": judge,
+                        "a": against,
+                        "f": support,
+                    },
+                )
+            ).first()
+        await db.commit()
+    return _check(row) if row is not None else None
+
+
+async def get_check(user_id: UUID, check_id: UUID) -> CheckRow | None:
+    """Read one check of the caller, or ``None`` when it is not theirs."""
+    async with AsyncSessionLocal() as db:
+        row = (
+            await db.execute(
+                text(
+                    f"SELECT {_CHECK_COLUMNS} FROM fact_checks c WHERE c.id = :c AND c.user_id = :u"
+                ),
+                {"c": check_id, "u": user_id},
+            )
+        ).first()
+    return _check(row) if row is not None else None
+
+
+async def add_items(
+    check_id: UUID, user_id: UUID, items: Sequence[ItemResult], *, origin: Origin
+) -> int:
+    """Add the items of a run to a check, after the items that it has.
+
+    Args:
+        check_id: The check.
+        user_id: The owner.
+        items: The results, the main claim first.
+        origin: ``auto`` or ``ask``.
+
+    Returns:
+        The number of items added.
+    """
+    if not items:
+        return 0
+    async with AsyncSessionLocal() as db:
+        first = (
+            await db.execute(
+                text("SELECT COALESCE(MAX(n), 0) FROM fact_items WHERE check_id = :c"),
+                {"c": check_id},
+            )
+        ).scalar_one()
+        for offset, item in enumerate(items, start=1):
+            await db.execute(
+                text(
+                    "INSERT INTO fact_items (check_id, user_id, n, main, origin, statement, quote, "
+                    "quote_start, quote_end, verdict, found, sources) "
+                    "VALUES (:c, :u, :n, :main, :o, :st, :q, :qs, :qe, :v, :f, CAST(:src AS JSONB))"
+                ),
+                {
+                    "c": check_id,
+                    "u": user_id,
+                    "n": first + offset,
+                    "main": item.main,
+                    "o": origin,
+                    "st": item.statement,
+                    "q": item.quote,
+                    "qs": item.span[0] if item.span else None,
+                    "qe": item.span[1] if item.span else None,
+                    "v": item.verdict,
+                    "f": item.found,
+                    "src": json.dumps([s.as_json() for s in item.sources], ensure_ascii=False),
+                },
+            )
+        await db.commit()
+    return len(items)
+
+
+async def finish_check(check_id: UUID, state: str, reason: str, seconds: float) -> None:
+    """End a run: set the state, the reason and the time."""
+    async with AsyncSessionLocal() as db:
+        await db.execute(
+            text(
+                "UPDATE fact_checks SET state = :st, reason = :r, seconds = :sec, "
+                "finished_at = NOW(), updated_at = NOW() WHERE id = :c"
+            ),
+            {"st": state, "r": reason[:64], "sec": seconds, "c": check_id},
+        )
+        await db.commit()
+
+
+async def fail_running(reason: str, *, check_id: UUID | None = None) -> int:
+    """Set ``running`` checks to ``failed``: all of them (a restart), or one (the task's own end).
+
+    Args:
+        reason: The reason code.
+        check_id: One check, or ``None`` for every running check.
+
+    Returns:
+        The number of rows changed.
+    """
+    async with AsyncSessionLocal() as db:
+        result = await db.execute(
+            text(
+                "UPDATE fact_checks SET state = 'failed', reason = :r, finished_at = NOW(), "
+                "updated_at = NOW() WHERE state = 'running' AND (CAST(:c AS UUID) IS NULL OR id = :c)"
+            ),
+            {"r": reason[:64], "c": check_id},
+        )
+        await db.commit()
+        return int(result.rowcount or 0)  # type: ignore[attr-defined]
+
+
+async def reserve_search(
+    check_id: UUID, user_id: UUID, day: date, *, per_answer: int, daily_usd: float
+) -> str | None:
+    """Take one search from the answer and from the user's day, in one transaction.
+
+    Args:
+        check_id: The check.
+        user_id: The owner.
+        day: The UTC day.
+        per_answer: The most searches for one answer.
+        daily_usd: The most USD for one user and day.
+
+    Returns:
+        ``None`` when the search is allowed and counted, ``search_limit`` when the answer has its searches,
+        ``daily_limit`` when the user has spent the day.
+    """
+    async with AsyncSessionLocal() as db:
+        took = (
+            await db.execute(
+                text(
+                    "UPDATE fact_checks SET searches = searches + 1, updated_at = NOW() "
+                    "WHERE id = :c AND user_id = :u AND searches < :max RETURNING searches"
+                ),
+                {"c": check_id, "u": user_id, "max": per_answer},
+            )
+        ).first()
+        if took is None:
+            await db.rollback()
+            return "search_limit"
+        spent = (
+            await db.execute(
+                text(
+                    "INSERT INTO fact_check_spend (user_id, day, searches) VALUES (:u, :d, 1) "
+                    "ON CONFLICT (user_id, day) DO UPDATE SET searches = fact_check_spend.searches + 1 "
+                    "WHERE fact_check_spend.usd < :cap RETURNING usd"
+                ),
+                {"u": user_id, "d": day, "cap": daily_usd},
+            )
+        ).first()
+        if spent is None:
+            await db.rollback()
+            return "daily_limit"
+        await db.commit()
+    return None
+
+
+async def ask_searches_today(session_id: UUID, day: date) -> int:
+    """Return the checks on demand (one search each) that the conversation used on the day."""
+    async with AsyncSessionLocal() as db:
+        value = (
+            await db.execute(
+                text("SELECT searches FROM fact_ask_count WHERE session_id = :s AND day = :d"),
+                {"s": session_id, "d": day},
+            )
+        ).scalar_one_or_none()
+    return int(value or 0)
+
+
+async def reserve_ask_search(
+    check_id: UUID, user_id: UUID, session_id: UUID, day: date, *, per_day: int, daily_usd: float
+) -> str | None:
+    """Take one search of a check on demand. It has its own counter and ignores the 3 of the automatic check.
+
+    Args:
+        check_id: The check.
+        user_id: The owner.
+        session_id: The conversation. At most ``per_day`` checks on demand for it and the day.
+        day: The UTC day.
+        per_day: The most checks on demand for one conversation and day.
+        daily_usd: The most USD for one user and day. It stops a check on demand as it stops the automatic one.
+
+    Returns:
+        ``None`` when the search is allowed and counted, ``ask_limit`` when the conversation used its checks
+        of the day, ``daily_limit`` when the user has spent the day.
+    """
+    async with AsyncSessionLocal() as db:
+        took = (
+            await db.execute(
+                text(
+                    "INSERT INTO fact_ask_count (session_id, day, searches) VALUES (:s, :d, 1) "
+                    "ON CONFLICT (session_id, day) DO UPDATE SET searches = fact_ask_count.searches + 1 "
+                    "WHERE fact_ask_count.searches < :max RETURNING searches"
+                ),
+                {"s": session_id, "d": day, "max": per_day},
+            )
+        ).first()
+        if took is None:
+            await db.rollback()
+            return "ask_limit"
+        spent = (
+            await db.execute(
+                text(
+                    "INSERT INTO fact_check_spend (user_id, day, searches) VALUES (:u, :d, 1) "
+                    "ON CONFLICT (user_id, day) DO UPDATE SET searches = fact_check_spend.searches + 1 "
+                    "WHERE fact_check_spend.usd < :cap RETURNING usd"
+                ),
+                {"u": user_id, "d": day, "cap": daily_usd},
+            )
+        ).first()
+        if spent is None:
+            await db.rollback()
+            return "daily_limit"
+        await db.execute(
+            text(
+                "UPDATE fact_checks SET searches = searches + 1, updated_at = NOW() "
+                "WHERE id = :c AND user_id = :u"
+            ),
+            {"c": check_id, "u": user_id},
+        )
+        await db.commit()
+    return None
+
+
+async def charge_search(check_id: UUID, user_id: UUID, day: date, usd: float) -> None:
+    """Add the cost of a search to the check and to the user's day."""
+    async with AsyncSessionLocal() as db:
+        await db.execute(
+            text(
+                "UPDATE fact_checks SET cost_usd = cost_usd + :usd WHERE id = :c AND user_id = :u"
+            ),
+            {"usd": usd, "c": check_id, "u": user_id},
+        )
+        await db.execute(
+            text(
+                "INSERT INTO fact_check_spend (user_id, day, usd) VALUES (:u, :d, :usd) "
+                "ON CONFLICT (user_id, day) DO UPDATE SET usd = fact_check_spend.usd + EXCLUDED.usd"
+            ),
+            {"u": user_id, "d": day, "usd": usd},
+        )
+        await db.commit()
+
+
+async def spent_today(user_id: UUID, day: date) -> float:
+    """Return the USD that the user's checks spent on the day."""
+    async with AsyncSessionLocal() as db:
+        value = (
+            await db.execute(
+                text("SELECT usd FROM fact_check_spend WHERE user_id = :u AND day = :d"),
+                {"u": user_id, "d": day},
+            )
+        ).scalar_one_or_none()
+    return float(value or 0.0)
+
+
+# -- reads for the routes -------------------------------------------------------------------------------------
+
+
+async def checks_with_items(
+    user_id: UUID, *, session_id: UUID | None = None, open_only: bool = False
+) -> list[tuple[CheckRow, list[ItemRow]]]:
+    """Read the checks of the caller, with their items, oldest answer first.
+
+    Args:
+        user_id: The caller. Only their rows are read.
+        session_id: One conversation, or ``None`` for every conversation.
+        open_only: When ``True``: only checks that hold an open item that needs a look (not ``confirmed``),
+            and only those items.
+
+    Returns:
+        The checks with their items, ordered by session and time.
+    """
+    where = "c.user_id = :u" + (" AND c.session_id = :s" if session_id else "")
+    item_where = "i.user_id = :u" + (
+        " AND i.decision = 'open' AND i.verdict <> 'confirmed'" if open_only else ""
+    )
+    params: dict[str, Any] = {"u": user_id}
+    if session_id:
+        params["s"] = session_id
+    async with AsyncSessionLocal() as db:
+        checks = (
+            await db.execute(
+                text(
+                    f"SELECT {_CHECK_COLUMNS} FROM fact_checks c WHERE {where} "
+                    "ORDER BY c.session_id, c.created_at, c.id"
+                ),
+                params,
+            )
+        ).all()
+        items = (
+            await db.execute(
+                text(
+                    f"SELECT {_ITEM_COLUMNS} FROM fact_items i JOIN fact_checks c ON c.id = i.check_id "
+                    f"WHERE {where} AND {item_where} ORDER BY i.check_id, i.n"
+                ),
+                params,
+            )
+        ).all()
+    by_check: dict[UUID, list[ItemRow]] = {}
+    for row in items:
+        by_check.setdefault(row.check_id, []).append(_item(row))
+    out = [(_check(c), by_check.get(c.id, [])) for c in checks]
+    return [pair for pair in out if pair[1]] if open_only else out
+
+
+async def get_item(user_id: UUID, item_id: UUID) -> tuple[CheckRow, ItemRow] | None:
+    """Read one item of the caller with its check, or ``None`` when it is not theirs."""
+    async with AsyncSessionLocal() as db:
+        row = (
+            await db.execute(
+                text(
+                    f"SELECT {_ITEM_COLUMNS}, {_CHECK_COLUMNS.replace('c.id,', 'c.id AS cid,')} "
+                    "FROM fact_items i JOIN fact_checks c ON c.id = i.check_id "
+                    "WHERE i.id = :i AND i.user_id = :u AND c.user_id = :u"
+                ),
+                {"i": item_id, "u": user_id},
+            )
+        ).first()
+    if row is None:
+        return None
+    check = CheckRow(
+        id=row.cid,
+        session_id=row.session_id,
+        message_id=row.message_id,
+        state=row.state,
+        reason=row.reason,
+        searches=row.searches,
+        cost_usd=float(row.cost_usd),
+        seconds=float(row.seconds),
+        judge=row.judge,
+        against_limit=row.against_limit,
+        for_limit=row.for_limit,
+        created_at=row.created_at,
+        finished_at=row.finished_at,
+    )
+    return check, _item(row)
+
+
+async def set_decision(
+    user_id: UUID, item_id: UUID, decision: Decision, correction: str | None, memory_facts: int
+) -> ItemRow | None:
+    """Store the decision of the person on one item.
+
+    Args:
+        user_id: The caller. The item must be theirs.
+        item_id: The item.
+        decision: The decision.
+        correction: The correction text (``corrected`` only).
+        memory_facts: How many facts of the memory the correction reached.
+
+    Returns:
+        The item after the change, or ``None`` when it is not the caller's.
+    """
+    async with AsyncSessionLocal() as db:
+        row = (
+            await db.execute(
+                text(
+                    "UPDATE fact_items AS i SET decision = :d, correction = :c, "
+                    "decided_at = NOW(), memory_facts_corrected = :m "
+                    "WHERE i.id = :i AND i.user_id = :u "
+                    f"RETURNING {_ITEM_COLUMNS.replace('i.', 'i.')}"
+                ),
+                {"d": decision, "c": correction, "m": memory_facts, "i": item_id, "u": user_id},
+            )
+        ).first()
+        await db.commit()
+    return _item(row) if row is not None else None
+
+
+async def corrected_statements(user_id: UUID, message_id: str) -> list[tuple[str, str]]:
+    """Read the corrections of one turn: ``(statement, correction)`` for each corrected item.
+
+    Used by the consolidator, which writes the facts of a turn after the person decided.
+
+    Args:
+        user_id: The owner of the turn.
+        message_id: The trace id of the turn.
+
+    Returns:
+        The corrected statements of the turn.
+    """
+    async with AsyncSessionLocal() as db:
+        rows = (
+            await db.execute(
+                text(
+                    "SELECT i.statement, i.correction FROM fact_items i "
+                    "JOIN fact_checks c ON c.id = i.check_id "
+                    "WHERE c.user_id = :u AND c.message_id = :m AND i.decision = 'corrected' "
+                    "AND i.correction IS NOT NULL"
+                ),
+                {"u": user_id, "m": message_id},
+            )
+        ).all()
+    return [(r.statement, r.correction) for r in rows]

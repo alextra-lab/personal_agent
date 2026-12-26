@@ -59,17 +59,20 @@ from personal_agent.tools.types import ToolDefinition, ToolParameter, ToolResult
 # on every call, as the owner's small version needs the skill to be found). The limit is the new size plus 3.
 # FRE-1991: the text of the `type` parameter of `start_dev_job` is 4 characters shorter (it says that
 # the model may leave `type` out). Both together measure 62,399, so the limit is 62,402.
-# FRE-2004: the living outline. The fixture sets ``outline_enabled``, so the test measures the start that the
-# owner has with the switch on: the skill adds one catalog line (200 characters) and one name in the
-# ``read_skill`` list (18), 218 characters in all, about 56 tokens on every call. Measured 62,399 off and
-# 62,617 on. The limit is the new size plus 3.
+# FRE-2004: the living outline added a skill line and a name in the ``read_skill`` list, 218 characters (the
+# fixture set a switch, which is gone since FRE-2015). The start measured 62,617 with it.
+# FRE-2015: the outline of a conversation replaces that skill. Its catalog line and its name in the
+# ``read_skill`` list are 168 characters (50 fewer than before), and the skill is always on, with no switch.
+# The tool is skill-provided, so it is not in the first call. Measured 62,607. The limit is the new size
+# plus 3.
 # FRE-2005: the web_search rule is 40 characters longer (about 10 tokens on every call). Measured gain:
 # a search before the answer in 58 of 60 fact questions, 24 before, and none in 20 that need none.
 # FRE-2006: pictures in the chat. The fixture sets ``pictures_enabled``: the skill adds one catalog line and one
 # name in the ``read_skill`` list, 152 characters in all (about 39 tokens on every call). Measured 62,657
 # before and 62,809 after. The tool is skill-provided, so its definition is not in the first call. The limit
 # is the new size plus 3.
-LIMIT_CHARS = 62_812
+# Both together (FRE-2015 outline skill, 168; FRE-2006 pictures skill, 152) measure 62,759, so the limit is 62,762.
+LIMIT_CHARS = 62_762
 
 # Measured on 2026-12-22 (FRE-1944): the production configuration (this start without
 # ``expand_tool_result``, 61,318 characters) over the 15,652 input tokens of the owner's first call
@@ -148,10 +151,8 @@ def owner_registry(monkeypatch: pytest.MonkeyPatch) -> Iterator[ToolRegistry]:
     monkeypatch.setattr(settings, "r2_secret_access_key", "test-secret")
     monkeypatch.setattr(settings, "google_calendar_sa_key_b64", SecretStr("made-up-key"))
     monkeypatch.setattr(settings, "google_calendar_id", SecretStr("made-up-id"))
-    # FRE-2004: the owner's start with the living outline on. The name list of `read_skill` is built when
-    # the module loads, so the switch needs the rebuilt tool.
-    monkeypatch.setattr(settings, "outline_enabled", True)
-    # FRE-2006: the same for the pictures skill.
+    # FRE-2006: the pictures skill. The name list of `read_skill` is built when the module loads, so the
+    # switch needs the rebuilt tool.
     monkeypatch.setattr(settings, "pictures_enabled", True)
     monkeypatch.setattr(
         read_skill_module, "read_skill_tool", read_skill_module.build_read_skill_tool()

@@ -610,6 +610,8 @@ class ExecutionContext:
     # FRE-674: the value of the conversation ('private' or 'group'), read from its session row.
     # The capture carries it to the consolidator. A missing value is private.
     session_visibility: str = "private"
+    # FRE-2015: the turn-context block of the outline of this conversation; "" when it has none.
+    outline_block: str = ""
     # FRE-1886: True when the verified identity is the automated test identity. A probe turn
     # writes no capture, no reflection and no location, and holds the probe tool allow-list.
     probe_turn: bool = False

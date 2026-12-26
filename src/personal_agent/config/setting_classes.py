@@ -452,7 +452,6 @@ READ_ONLY_SETTINGS: Mapping[str, str] = {
     "cors_allowed_origins": _IMPORT,
     "database_echo": _IMPORT,
     "gateway_mount_local": _IMPORT,
-    "outline_enabled": _IMPORT,  # FRE-2004: the read_skill name list is built at import
     "pictures_enabled": _IMPORT,  # FRE-2006: the read_skill name list is built at import
     "log_dir": _IMPORT,
     "agent_id": _EARLY_START,

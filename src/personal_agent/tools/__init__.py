@@ -49,6 +49,7 @@ from personal_agent.tools.notes_tools import (
     notes_write_executor,
     notes_write_tool,
 )
+from personal_agent.tools.outline import outline_executor, outline_tool
 from personal_agent.tools.perplexity import (
     perplexity_query_executor,
     perplexity_query_tool,
@@ -138,6 +139,7 @@ def register_mvp_tools(registry: ToolRegistry) -> None:
     registry.register(measure_model_latency_tool, measure_model_latency_executor)
     registry.register(probe_services_tool, probe_services_executor)  # FRE-1803
     registry.register(price_check_tool, price_check_executor)  # FRE-1988
+    registry.register(outline_tool, outline_executor)  # FRE-2015
     # FRE-224: native Linear tool (Tier-1, no MCP gateway required)
     registry.register(create_linear_issue_tool, create_linear_issue_executor)
     registry.register(find_linear_issues_tool, find_linear_issues_executor)
@@ -201,21 +203,6 @@ def register_mvp_tools(registry: ToolRegistry) -> None:
 
         registry.register(get_location_tool, get_location_executor)
         log.info("location_tool_registered")
-
-    # FRE-2004 — the living outline. Skill-provided: the model sees the two tools after it loads the
-    # `living-outline` skill, and that skill is hidden while the switch is off, so the first prompt
-    # does not change.
-    if settings.outline_enabled:
-        from personal_agent.tools.outline import (  # noqa: PLC0415
-            outline_change_executor,
-            outline_change_tool,
-            outline_read_executor,
-            outline_read_tool,
-        )
-
-        registry.register(outline_read_tool, outline_read_executor)
-        registry.register(outline_change_tool, outline_change_executor)
-        log.info("outline_tools_registered")
 
     # FRE-2006 — pictures in the chat. Skill-provided: the model sees the tool after it loads the
     # `show-pictures` skill, and that skill is hidden while the switch is off, so the first prompt

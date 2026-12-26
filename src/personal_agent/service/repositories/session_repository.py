@@ -444,7 +444,8 @@ class SessionRepository:
         Clears ``messages`` to ``[]`` and stamps ``purged_at`` for every
         not-yet-purged session whose ``last_active_at`` is older than
         ``retention_days``. ``revealed_tools`` is cleared too: the skill context
-        that revealed the tools is gone (ADR-0156 A5.4). A hard ``DELETE`` is not used: ``artifacts`` and
+        that revealed the tools is gone (ADR-0156 A5.4). So is ``outline`` (FRE-2015): the outline of a
+        conversation goes away with its messages. A hard ``DELETE`` is not used: ``artifacts`` and
         ``session_events`` both FK to ``sessions(session_id)`` with no
         cascade. Resuming a pruned session (``append_message`` / ``update``)
         clears ``purged_at`` again.
@@ -467,7 +468,7 @@ class SessionRepository:
                     "gone AS (DELETE FROM session_tool_exchanges "
                     "WHERE session_id IN (SELECT session_id FROM expired)) "
                     "UPDATE sessions "
-                    "SET messages = '[]'::jsonb, revealed_tools = '{}', purged_at = NOW() "
+                    "SET messages = '[]'::jsonb, revealed_tools = '{}', outline = NULL, purged_at = NOW() "
                     "WHERE session_id IN (SELECT session_id FROM expired)"
                 ),
                 {"days": retention_days},

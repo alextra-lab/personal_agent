@@ -29,6 +29,7 @@ from sqlalchemy import text
 
 from personal_agent.app_turn_context import is_app_turn
 from personal_agent.config import settings
+from personal_agent.conversation_outline import Outline, to_json
 from personal_agent.owner_context import is_restricted_turn
 from personal_agent.probe_context import is_probe_turn
 from personal_agent.service.database import AsyncSessionLocal
@@ -1217,6 +1218,30 @@ async def emit_fact_check(*, session_id: str, payload: Mapping[str, object]) -> 
     """
     return await _push_event(
         StateUpdateEvent(key="fact_check", value=dict(payload), session_id=session_id),
+        session_id,
+    )
+
+
+async def emit_session_outline(*, session_id: str, outline: Outline | None) -> bool:
+    """Persist + enqueue an ``outline`` STATE_DELTA event (FRE-2015).
+
+    The value is the whole outline of the conversation, so the newest event replaces what the client
+    shows. ``items`` is ``null`` when the conversation has no outline (any more). The tool sends it
+    after each change. The text of the items goes to the stream of the conversation only.
+
+    Args:
+        session_id: Target session identifier.
+        outline: The list after the change, or ``None`` for none.
+
+    Returns:
+        ``True`` when the event was persisted (see :func:`_persist_and_enqueue`).
+    """
+    return await _push_event(
+        StateUpdateEvent(
+            key="outline",
+            value={"items": None if outline is None else to_json(outline)},
+            session_id=session_id,
+        ),
         session_id,
     )
 

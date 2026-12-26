@@ -9,8 +9,8 @@ Rules, decided on the server:
 * The switch ``fact_check_enabled`` is off by default. Off: nothing starts, no search is paid.
 * The automatic check runs only when the user's setting is ``on``. A check on demand runs when it is ``on`` or
   ``on_demand``. ``off`` runs none.
-* A conversation in which the living outline was used is never looked up. The check looks again when the job
-  starts. A probe turn, an eval conversation and a conversation of another user are never checked.
+* A probe turn, an eval conversation and a conversation of another user are never checked. The check looks
+  again when the job starts.
 * The split runs before any row is made. An answer with nothing to check leaves no row.
 * A turn that starts first goes first: every model call waits while a chat turn is live, and takes a
   ``BACKGROUND`` slot of the deployment (see :mod:`~personal_agent.fact_check.slm`).
@@ -174,7 +174,7 @@ class DbBudget:
         are for the automatic check only.
         """
         # The person can turn the lookup off while a job runs: read the setting again before each search.
-        if not await _may_search(self._session_id, self._user_id, self._trigger):
+        if not await _may_search(self._user_id, self._trigger):
             return "not_allowed"
         if self._trigger == "ask":
             return await store.reserve_ask_search(
@@ -230,18 +230,16 @@ async def _wait_for_answer(job: Job) -> store.AnswerRow | None:
         await asyncio.sleep(ANSWER_POLL_S)
 
 
-async def _may_search(session_id: UUID, user_id: UUID, trigger: store.Origin) -> bool:
-    """Tell whether the check may go on now: the switch, the user's setting and the outline rule."""
+async def _may_search(user_id: UUID, trigger: store.Origin) -> bool:
+    """Tell whether the check may go on now: the switch and the user's setting."""
     if not settings.fact_check_enabled:
         return False
-    if not lookup_allows(await store.get_lookup(user_id), trigger):
-        return False
-    return not await store.outline_in_session(session_id, user_id)
+    return lookup_allows(await store.get_lookup(user_id), trigger)
 
 
 async def _allowed(job: Job) -> bool:
     """Tell whether the job may run now."""
-    return await _may_search(job.session_id, job.user_id, job.trigger)
+    return await _may_search(job.user_id, job.trigger)
 
 
 async def run_job(
@@ -418,7 +416,7 @@ def schedule_after_answer(
     """Queue the automatic check of an answer, at the end of a turn that ended well.
 
     Decided here and again when the job starts: the switch, a probe turn, an eval conversation. The user's
-    setting and the outline rule are read by the job (they need the database).
+    setting is read by the job (they need the database).
 
     Args:
         session_id: The conversation.

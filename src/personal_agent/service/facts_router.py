@@ -321,7 +321,7 @@ async def check_selection(
 
     Raises:
         HTTPException: 404 when the switch is off, or the conversation or answer is not the caller's.
-            403 ``lookup_off``. 409 ``no_lookup_outline``, ``ask_limit``, ``daily_limit``, ``private_text`` or ``running``.
+            403 ``lookup_off``. 409 ``ask_limit``, ``daily_limit``, ``private_text`` or ``running``.
             503 ``private_check_failed`` (fail closed). 422 ``text_not_in_answer``.
     """
     _require_enabled()
@@ -333,8 +333,6 @@ async def check_selection(
         raise HTTPException(status_code=404, detail="Answer not found")
     if not runner.lookup_allows(await store.get_lookup(user_id), "ask"):
         raise _refuse(403, "lookup_off", "The lookup is off in your settings.")
-    if await store.outline_in_session(body.session_id, user_id):
-        raise _refuse(409, "no_lookup_outline", "This conversation is never looked up.")
     if not spans(answer.answer, body.text):
         raise _refuse(422, "text_not_in_answer", "The selected text is not in the answer.")
     limits = await _limits(user_id)

@@ -292,8 +292,6 @@ async def test_the_same_answer_is_never_checked_twice_by_itself(
         "setting_off",
         "setting_on_demand",
         "switch_off",
-        "outline_tool",
-        "outline_change",
         "eval",
         "no_answer",
     ],
@@ -310,42 +308,6 @@ async def test_a_conversation_that_must_not_be_looked_up_makes_no_search_and_no_
     )
     if case == "switch_off":
         monkeypatch.setattr(settings, "fact_check_enabled", False)
-    if case == "outline_tool":
-        async with maker() as db:
-            await db.execute(
-                text(
-                    "UPDATE sessions SET revealed_tools = ARRAY['outline_read'] WHERE session_id = :s"
-                ),
-                {"s": sid},
-            )
-            await db.commit()
-    if case == "outline_change":
-        admin = create_async_engine(settings.database_admin_url, poolclass=NullPool)
-        async with admin.begin() as conn:
-            oid = (
-                await conn.execute(
-                    text(
-                        "INSERT INTO outlines (user_id, title) VALUES (:u, 'Invented') RETURNING id"
-                    ),
-                    {"u": uid},
-                )
-            ).scalar_one()
-            eid = (
-                await conn.execute(
-                    text(
-                        "INSERT INTO outline_entries (outline_id, n, title) VALUES (:o, 1, 'x') RETURNING id"
-                    ),
-                    {"o": oid},
-                )
-            ).scalar_one()
-            await conn.execute(
-                text(
-                    "INSERT INTO outline_changes (outline_id, entry_id, entry_n, op, new_value, new_version, "
-                    "changed_by, session_id) VALUES (:o, :e, 1, 'add', '{}', 1, 'owner', :s)"
-                ),
-                {"o": oid, "e": eid, "s": sid},
-            )
-        await admin.dispose()
     message = TRACE if case != "no_answer" else "f" * 32
     search = _search(WRONG)
     await runner.run_job(runner.Job(sid, uid, message, "auto"), _model(WRONG), search)
@@ -813,7 +775,7 @@ async def test_check_this_makes_a_running_row_queues_one_job_and_refuses_what_it
     assert len(queue.jobs) == 2
 
 
-async def test_check_this_is_refused_for_off_outline_and_the_daily_limit(
+async def test_check_this_is_refused_for_off_and_the_daily_limit(
     maker: async_sessionmaker[AsyncSession],
     as_user: list[RequestUser],
     monkeypatch: pytest.MonkeyPatch,
@@ -830,23 +792,6 @@ async def test_check_this_is_refused_for_off_outline_and_the_daily_limit(
         off = await client.post("/api/facts/check", json=body)
         assert off.status_code == 403 and off.json()["detail"]["code"] == "lookup_off"
         await _set_lookup(uid, "on_demand")
-        async with maker() as db:
-            await db.execute(
-                text(
-                    "UPDATE sessions SET revealed_tools = ARRAY['outline_change'] WHERE session_id = :s"
-                ),
-                {"s": sid},
-            )
-            await db.commit()
-        outline = await client.post("/api/facts/check", json=body)
-        assert (
-            outline.status_code == 409 and outline.json()["detail"]["code"] == "no_lookup_outline"
-        )
-        async with maker() as db:
-            await db.execute(
-                text("UPDATE sessions SET revealed_tools = '{}' WHERE session_id = :s"), {"s": sid}
-            )
-            await db.commit()
         monkeypatch.setattr(settings, "fact_check_daily_usd_per_user", 0.0)
         daily = await client.post("/api/facts/check", json=body)
         assert daily.status_code == 409 and daily.json()["detail"]["code"] == "daily_limit"

@@ -55,12 +55,6 @@ const CONVERTED_FILES = [
   // FRE-1784 — the share sheet and the Shared links view.
   'components/ShareSheet.tsx',
   'components/SharedLinksView.tsx',
-  // FRE-2004 — the living outline.
-  'components/OutlinesView.tsx',
-  'components/OutlineView.tsx',
-  'components/OutlineEntryEditor.tsx',
-  'components/OutlineHistory.tsx',
-  'components/OutlinesNavLink.tsx',
   // FRE-2011 / FRE-2010 — the facts check.
   'components/FactIcons.tsx',
   'components/FactsHeaderIcon.tsx',

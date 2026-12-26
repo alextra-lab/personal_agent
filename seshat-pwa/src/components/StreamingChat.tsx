@@ -13,6 +13,7 @@ import { useQueuedMessages } from '@/hooks/useQueuedMessages';
 import { useSeshatEffort } from '@/hooks/useSeshatEffort';
 import { FactsContext, useSessionFacts } from '@/hooks/useSessionFacts';
 import { useConversationVisibility } from '@/hooks/useConversationVisibility';
+import { useSessionOutline } from '@/hooks/useSessionOutline';
 import {
   VisibilityControl,
   VisibilityMark,
@@ -38,6 +39,7 @@ import { DevJobCard } from './DevJobCard';
 import { FactsHeaderIcon } from './FactsHeaderIcon';
 import { LocationConsent } from './LocationConsent';
 import { ObserveLink } from './ObserveLink';
+import { OutlineTab } from './OutlineTab';
 import { PhaseIndicator } from './PhaseIndicator';
 import { QueuedMessages } from './QueuedMessages';
 import { ThinkingLine } from './ThinkingLine';
@@ -137,6 +139,7 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
     serverSelection,
     serverEffort,
     serverVisibility,
+    serverOutline,
     visibilityRefusal,
     devJob,
     pendingConstraint,
@@ -179,6 +182,8 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
   const effort = useSeshatEffort(sessionId, serverEffort);
   // FRE-674: Private or Group. The server holds the value; a new conversation lets the owner choose.
   const visibility = useConversationVisibility(sessionId, serverVisibility, visibilityRefusal);
+  // FRE-2015: the outline of the conversation, when it has one. The tab at the right edge shows it.
+  const outline = useSessionOutline(sessionId, serverOutline);
   const showVisibilityControl = visibility.isNew && messages.length === 0 && !isLoadingHistory;
   const selectedModel = modelCandidates.find((c) => c.key === selectedModelKey);
 
@@ -738,6 +743,8 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
         // text by itself. The code above decides when the list moves.
         className="relative flex-1 min-h-0 [overflow-anchor:none] overflow-y-auto overflow-x-hidden scrollbar-thin scrollbar-thumb-slate-700 scrollbar-track-transparent"
       >
+        {/* FRE-2015: the outline tab. First in the list, so that it sticks below the header and a scroll that starts on it scrolls the list. */}
+        <OutlineTab items={outline.items} hidden={isDrawerOpen} />
         {/* FRE-236: reconnecting banner — shown when WS was lost mid-turn */}
         {isReconnecting && (
           <div className="sticky top-0 z-10 px-4 py-2 bg-amber-900/80 backdrop-blur-sm text-amber-200 text-xs text-center border-b border-amber-800/50">

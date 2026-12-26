@@ -434,7 +434,6 @@ _BY_GROUP: Mapping[str, tuple[str, ...]] = {
         "mcp_gateway_enabled",
         "mcp_gateway_enabled_servers",
         "mcp_gateway_timeout_seconds",
-        "outline_enabled",
         "pictures_deadline_seconds",
         "pictures_enabled",
         "pictures_retention_days",

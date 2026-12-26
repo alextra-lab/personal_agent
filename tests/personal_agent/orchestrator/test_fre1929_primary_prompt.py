@@ -217,7 +217,7 @@ def test_a_prompt_injected_turn_keeps_its_call_format(registry: ToolRegistry) ->
 def test_the_skill_descriptions_are_the_reviewed_text(registry: ToolRegistry) -> None:
     """The ten edited SKILL.md files give the catalog lines of the final text."""
     final_skills = _skill_lines(_FINAL[_FINAL.index("## Skills") :])
-    assert len(final_skills) == 11
+    assert len(final_skills) == 12
     assert _skill_lines(assemble_skill_catalog(header=SKILLS_HEADER_PROMPT)) == final_skills
 
 

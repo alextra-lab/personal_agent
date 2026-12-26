@@ -100,7 +100,7 @@ above.
 The study fixed 0.9 and 0.9. The 20 fixtures give the same verdicts at 0.5 against and at 0.9 against. Compare other judges by changing the key and the thresholds. No code changes.
 
 Each user has a lookup setting: `on` (check each answer), `on_demand` (default: only when the person asks) or
-`off`. A conversation in which an outline tool was revealed or used is never looked up. A probe identity, an eval
+`off`. A probe identity, an eval
 conversation and a turn of the probe are never looked up. The server decides all of this, at the queue, at the
 start of the job and in `POST /api/facts/check`.
 

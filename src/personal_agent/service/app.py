@@ -981,7 +981,7 @@ async def _process_chat_stream_background(
 
             # FRE-2011: the facts check of the answer, in the background, after the answer. Off by default.
             # It is tied to nothing in this request and never reaches the turn. The job decides again when
-            # it starts (the user's setting, the living outline, an eval conversation).
+            # it starts (the user's setting, an eval conversation).
             if answer_ok:
                 schedule_fact_check(session_uuid, user_id, trace_id, probe_turn=probe_turn)
 
@@ -2610,9 +2610,11 @@ from personal_agent.service.queued_messages_router import (  # noqa: E402
 
 app.include_router(queued_messages_router)
 
-from personal_agent.service.outline_router import router as outline_router  # noqa: E402
+from personal_agent.service.session_outline_router import (  # noqa: E402
+    router as session_outline_router,
+)
 
-app.include_router(outline_router)  # FRE-2004: the living outline
+app.include_router(session_outline_router)  # FRE-2015: the outline of a conversation
 
 from personal_agent.service.pictures_router import router as pictures_router  # noqa: E402
 

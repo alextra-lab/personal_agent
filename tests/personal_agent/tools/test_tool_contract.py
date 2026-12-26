@@ -58,6 +58,7 @@ EXPECTED_TOOLS = frozenset(
         "measure_model_latency",
         "probe_services",  # FRE-1803
         "price_check",  # FRE-1988
+        "outline",  # FRE-2015
         "create_linear_issue",
         "find_linear_issues",
         "list_linear_projects",

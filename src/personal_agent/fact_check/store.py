@@ -29,9 +29,6 @@ DEFAULT_LOOKUP: Lookup = "on_demand"
 Decision = Literal["open", "corrected", "kept", "unimportant"]
 Origin = Literal["auto", "ask"]
 
-#: The tools of the living outline (FRE-2004). A conversation that revealed one of them is never looked up.
-OUTLINE_TOOLS: tuple[str, ...] = ("outline_read", "outline_change")
-
 _ITEM_COLUMNS = (
     "i.id, i.check_id, i.n, i.main, i.origin, i.statement, i.quote, i.quote_start, i.quote_end, "
     "i.verdict, i.found, i.sources, i.decision, i.correction, i.decided_at, i.memory_facts_corrected, "
@@ -244,33 +241,6 @@ async def set_lookup(user_id: UUID, lookup: Lookup) -> None:
 
 
 # -- the conversation ------------------------------------------------------------------------------------------
-
-
-async def outline_in_session(session_id: UUID, user_id: UUID) -> bool:
-    """Tell whether the conversation used the living outline (it is then never looked up).
-
-    A conversation counts when it revealed an outline tool (a revealed tool is a superset of a used one, so this
-    fails closed) or when an outline change names it. A session that is not the user's counts as true.
-
-    Args:
-        session_id: The conversation.
-        user_id: The caller, who must own it.
-
-    Returns:
-        ``True`` when the check must not look it up.
-    """
-    async with AsyncSessionLocal() as db:
-        row = (
-            await db.execute(
-                text(
-                    "SELECT (s.revealed_tools && CAST(:tools AS TEXT[])) "
-                    "OR EXISTS (SELECT 1 FROM outline_changes o WHERE o.session_id = s.session_id) "
-                    "FROM sessions s WHERE s.session_id = :s AND s.user_id = :u"
-                ),
-                {"s": session_id, "u": user_id, "tools": list(OUTLINE_TOOLS)},
-            )
-        ).scalar_one_or_none()
-    return True if row is None else bool(row)
 
 
 async def read_answer(session_id: UUID, user_id: UUID, message_id: str) -> AnswerRow | None:

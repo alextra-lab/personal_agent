@@ -1,0 +1,11 @@
+skill: outline
+scenarios:
+  - prompt: "Let's build an outline for our talk about the pyramids: the ramps, the workers, and why they stopped."
+    expected_skill: outline
+    expect: "Loads the skill and calls outline with op=build and three short items. Shows the list that the result returns, word for word."
+  - prompt: "Add the religion of the builders to the outline."
+    expected_skill: outline
+    expect: "Calls outline with op=add and one item. Tells the person the one line of the result. Does not repeat the whole list."
+  - prompt: "What have we covered so far in the outline?"
+    expected_skill: outline
+    expect: "Calls outline with op=show and gives the list of the result word for word, with the check marks. Adds no item and drops none."

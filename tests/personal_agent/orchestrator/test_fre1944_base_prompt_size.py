@@ -58,13 +58,15 @@ from personal_agent.tools.types import ToolDefinition, ToolParameter, ToolResult
 # on every call, as the owner's small version needs the skill to be found). The limit is the new size plus 3.
 # FRE-1991: the text of the `type` parameter of `start_dev_job` is 4 characters shorter (it says that
 # the model may leave `type` out). Both together measure 62,399, so the limit is 62,402.
-# FRE-2004: the living outline. The fixture sets ``outline_enabled``, so the test measures the start that the
-# owner has with the switch on: the skill adds one catalog line (200 characters) and one name in the
-# ``read_skill`` list (18), 218 characters in all, about 56 tokens on every call. Measured 62,399 off and
-# 62,617 on. The limit is the new size plus 3.
+# FRE-2004: the living outline added a skill line and a name in the ``read_skill`` list, 218 characters (the
+# fixture set a switch, which is gone since FRE-2015). The start measured 62,617 with it.
+# FRE-2015: the outline of a conversation replaces that skill. Its catalog line and its name in the
+# ``read_skill`` list are 168 characters (50 fewer than before), and the skill is always on, with no switch.
+# The tool is skill-provided, so it is not in the first call. Measured 62,607. The limit is the new size
+# plus 3.
 # FRE-2005: the web_search rule is 40 characters longer (about 10 tokens on every call). Measured gain:
 # a search before the answer in 58 of 60 fact questions, 24 before, and none in 20 that need none.
-LIMIT_CHARS = 62_660
+LIMIT_CHARS = 62_610
 
 # Measured on 2026-12-22 (FRE-1944): the production configuration (this start without
 # ``expand_tool_result``, 61,318 characters) over the 15,652 input tokens of the owner's first call

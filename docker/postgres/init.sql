@@ -50,6 +50,10 @@ CREATE TABLE IF NOT EXISTS sessions (
     -- The value of the conversation (FRE-674): 'private' (default) or 'group'. Chosen before the
     -- first message, fixed after. Mirrors docker/postgres/migrations/0062_sessions_visibility.sql.
     visibility VARCHAR(16) NOT NULL DEFAULT 'private',
+    -- The outline of the conversation (FRE-2015): a JSON list of {text, done, sub}, NULL when there
+    -- is none. Only personal_agent.service.session_outline names it. Mirrors
+    -- docker/postgres/migrations/0067_sessions_outline.sql.
+    outline JSONB,
     CONSTRAINT ck_sessions_seshat_effort CHECK (seshat_effort IN ('fast', 'standard', 'deep')),
     CONSTRAINT ck_sessions_visibility CHECK (visibility IN ('private', 'group'))
 );

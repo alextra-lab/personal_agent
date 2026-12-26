@@ -878,6 +878,35 @@ async def _load_revealed_tools(ctx: ExecutionContext) -> set[str]:
     return known
 
 
+async def _load_outline_block(ctx: ExecutionContext) -> str:
+    """Build the turn-context block of the outline of this conversation (FRE-2015).
+
+    Args:
+        ctx: The turn's execution context.
+
+    Returns:
+        The block, or ``""`` when the conversation has no outline or it cannot be read. A conversation
+        with no outline gets an empty block, so its request is the same as before. A failure never
+        stops the turn, and the log carries no item text.
+    """
+    owner = _session_owner(ctx)
+    if owner is None:
+        return ""
+    from personal_agent.conversation_outline import turn_block  # noqa: PLC0415
+    from personal_agent.service import session_outline  # noqa: PLC0415
+
+    try:
+        outline = await session_outline.read(*owner)
+    except session_outline.NoSession:
+        return ""  # a new conversation has no row yet
+    except Exception as exc:  # noqa: BLE001 - the outline is an aid; a turn goes on without it
+        log.warning(
+            "outline_load_failed", trace_id=ctx.trace_id, error_type=type(exc).__name__
+        )
+        return ""
+    return turn_block(outline) if outline else ""
+
+
 async def _persist_revealed_tools(ctx: ExecutionContext, names: frozenset[str]) -> None:
     """Add newly revealed tools to ``sessions.revealed_tools``; log a failure, never raise.
 
@@ -6679,6 +6708,8 @@ async def step_init(
     # ADR-0156 A5.4 (FRE-1595): the skill-provided tools this session revealed, read once
     # per turn. A reveal in a concurrent turn of the session shows at the next turn.
     ctx.revealed_tools = await _load_revealed_tools(ctx)
+    # FRE-2015: the present outline of the conversation, read once per turn. It rides the turn context.
+    ctx.outline_block = await _load_outline_block(ctx)
 
     # FRE-749: Check for pending cloud-attachment confirmation from a previous paused turn
     # and re-inject attachments if the user's message is affirmative.
@@ -8934,6 +8965,9 @@ async def step_llm_call(
                 ctx.salient_highlights,
                 ctx.artifact_builder_planning_note or "",
                 _current_datetime_block,
+                # FRE-2015: the outline of the conversation. Empty when there is none, so a
+                # conversation without an outline sends the same request as before.
+                ctx.outline_block,
                 _memory_line_in_fence or "",
             )
             if p

@@ -2610,6 +2610,11 @@ from personal_agent.service.queued_messages_router import (  # noqa: E402
 
 app.include_router(queued_messages_router)
 
+from personal_agent.service.session_outline_router import (  # noqa: E402
+    router as session_outline_router,
+)
+
+app.include_router(session_outline_router)  # FRE-2015: the outline of a conversation
 from personal_agent.service.facts_router import router as facts_router  # noqa: E402
 
 app.include_router(facts_router)  # FRE-2011: the facts check

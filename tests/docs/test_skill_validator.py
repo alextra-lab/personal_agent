@@ -37,6 +37,7 @@ _AGENT_SKILLS = frozenset(
         "log-search",
         "mermaid-diagrams",
         "model-latency",
+        "outline",
         "sequential-thinking",
         "service-health",
         "spend-and-tokens",

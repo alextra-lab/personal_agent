@@ -279,11 +279,12 @@ class TestGoIsLive:
     def test_the_start_prompt_limit_is_not_above_the_size_before_stage_4(self) -> None:
         """Criterion 1 of FRE-1968: stage 4 added nothing to the start prompt (it stayed at 62,414 or less).
 
-        FRE-2004 raised the limit by 218 characters, from 62,402 to 62,620, and made the fixture of
-        ``test_fre1944_base_prompt_size`` set the switch of the living outline. The skill adds one catalog
-        line and one name in the ``read_skill`` list. That is the whole price, and stage 4 added none of it.
+        FRE-2004 raised the limit by 218 characters, from 62,402 to 62,620, for the skill of the living
+        outline. FRE-2015 replaced that skill with a shorter one (168 characters). The skill adds one
+        catalog line and one name in the ``read_skill`` list. That is the whole price, and stage 4
+        added none of it.
         """
         from tests.personal_agent.orchestrator.test_fre1944_base_prompt_size import LIMIT_CHARS
 
-        # 62,414 before stage 4, the 218 of FRE-2004, and the 40 of the web_search rule (FRE-2005).
-        assert LIMIT_CHARS <= 62_414 + 218 + 40
+        # 62,414 before stage 4, the 168 of the outline skill (FRE-2015), and the 40 of the web_search rule (FRE-2005).
+        assert LIMIT_CHARS <= 62_414 + 168 + 40

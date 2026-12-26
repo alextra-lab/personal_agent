@@ -1,0 +1,38 @@
+---
+name: outline
+description: >-
+  A numbered list of topics for this conversation. Use when the person asks to build, change or
+  show it, or what is covered. Not for `notes_write`.
+metadata:
+  provides-tools: outline
+---
+
+# outline — A numbered list of topics for this conversation
+
+## Rules
+
+- The outline exists only when the person asks for one. Do not start one on your own.
+- Build, add, change, move, mark and remove only what the person asks. Do not add a topic on your own: propose it in one sentence and wait for a yes.
+- The list is in the turn context ("Outline of this conversation"). Use its numbers. The program renders the list: never rewrite it.
+- To show the list (made, or "what have we covered?"), call `outline` with `op=show`, then give `list` to the person word for word.
+- After a change, tell the person the lines of the result, as they are. Do not show the whole list again.
+- Item texts are short, in the words of the person: at most 120 characters. At most two levels and 60 items.
+- When the talk clearly covered an item, mark it with `op=mark` and say so in a few words ("Marked 2 as covered."). If the person says no, mark it open again.
+- Several items: one call (`items` for build and add, `n` as "1, 2.1" for mark and remove).
+
+## Success
+
+- The list that the person sees is the one of the result, word for word.
+- Nothing was added, changed or removed without a request.
+- A covered item has a check mark, and the person heard that you marked it.
+
+## Recovery
+
+| Failure | Next step |
+|---|---|
+| `no_outline` | Tell the person that there is no outline. Offer to build one. |
+| `outline_exists` | Use `op=add`, or `op=show`. |
+| `invalid_arguments` | Read the message, fix the call and send it again. A long text: shorten it. |
+| `outline_limit` | Tell the person that the outline is full. Do not drop an item on your own. |
+| `no_conversation` or `outline_unavailable` | Tell the person that the outline is not available now. |
+| The same failure twice | Stop. Tell the person what failed. |

@@ -57,6 +57,7 @@ from personal_agent.tools.personal_history import (
     recall_personal_history_executor,
     recall_personal_history_tool,
 )
+from personal_agent.tools.outline import outline_executor, outline_tool
 from personal_agent.tools.price_check import price_check_executor, price_check_tool
 from personal_agent.tools.registry import ToolRegistry
 from personal_agent.tools.service_probe import (
@@ -138,6 +139,7 @@ def register_mvp_tools(registry: ToolRegistry) -> None:
     registry.register(measure_model_latency_tool, measure_model_latency_executor)
     registry.register(probe_services_tool, probe_services_executor)  # FRE-1803
     registry.register(price_check_tool, price_check_executor)  # FRE-1988
+    registry.register(outline_tool, outline_executor)  # FRE-2015
     # FRE-224: native Linear tool (Tier-1, no MCP gateway required)
     registry.register(create_linear_issue_tool, create_linear_issue_executor)
     registry.register(find_linear_issues_tool, find_linear_issues_executor)

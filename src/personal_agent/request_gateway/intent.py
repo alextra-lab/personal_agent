@@ -159,7 +159,10 @@ _SELF_IMPROVE_PATTERNS: re.Pattern[str] = re.compile(
 
 _PLANNING_PATTERNS: re.Pattern[str] = re.compile(
     r"(?i)"
-    r"(?:(?:plan|outline|roadmap|break\s*down|decompose)\s+)"
+    # FRE-2015: "outline" is not here. A request for the outline of a conversation ("build an outline with
+    # me", "add this to the outline") is a plain talk turn: it stays with the primary, which holds the
+    # tool. A planning route would send it to workers, which never see the outline skill.
+    r"(?:(?:plan|roadmap|break\s*down|decompose)\s+)"
     r"|(?:(?:create|write|draft)\s+(?:a\s+)?(?:plan|roadmap|timeline|schedule))"
     r"|(?:(?:next|upcoming)\s+(?:sprint|iteration|phase|steps?))"
     r"|(?:(?:implementation|project)\s+(?:plan|steps|phases?))"

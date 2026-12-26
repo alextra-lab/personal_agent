@@ -167,3 +167,13 @@ def test_the_content_type_is_never_read() -> None:
     with pytest.raises(PictureRefused) as err:
         normalise_picture(b'<svg xmlns="http://www.w3.org/2000/svg"></svg>')
     assert err.value.reason == "svg"
+
+
+@pytest.mark.parametrize("fmt", ["BMP", "TIFF", "ICO", "PPM"])
+def test_a_format_outside_the_list_is_refused_though_pillow_reads_it(fmt: str) -> None:
+    """The format list is what keeps plugins out; a format that Pillow reads natively proves it."""
+    out = io.BytesIO()
+    Image.new("RGB", (16, 16), (1, 2, 3)).save(out, format=fmt)
+    with pytest.raises(PictureRefused) as err:
+        normalise_picture(out.getvalue())
+    assert err.value.reason == "not_a_picture"

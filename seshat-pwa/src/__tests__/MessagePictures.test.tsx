@@ -6,6 +6,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { ChatMessage } from '@/components/ChatMessage';
 import { MessagePictures, turnShowedPictures } from '@/components/MessagePictures';
 import { safeHttpUrl } from '@/lib/pictures';
 
@@ -59,7 +60,10 @@ beforeEach(() => {
       }
       const id = url.split('/api/v1/pictures/')[1];
       if (missing.has(id)) return new Response('no', { status: 404 });
-      return new Response(new Blob([`bytes-${id}`], { type: 'image/webp' }), { status: 200 });
+      return new Response(new Uint8Array([1, 2, 3]), {
+        status: 200,
+        headers: { 'content-type': 'image/webp' },
+      });
     }),
   );
   URL.createObjectURL = vi.fn(() => `blob:fake/${++counter}`);
@@ -216,5 +220,34 @@ describe('turnShowedPictures and safeHttpUrl', () => {
     for (const bad of ['javascript:alert(1)', 'data:text/html,x', 'file:///etc/passwd', 'not a url', '']) {
       expect(safeHttpUrl(bad)).toBeNull();
     }
+  });
+});
+
+describe('ChatMessage with pictures', () => {
+  const base = {
+    id: 'm1',
+    role: 'assistant' as const,
+    content: 'Here they are.',
+    timestamp: new Date('2026-01-01T10:00:00Z'),
+    toolCalls: [],
+    traceId: TRACE,
+    complete: true,
+  };
+
+  it('shows the row for a turn whose call history holds show_pictures', async () => {
+    const phaseSummary = {
+      phases: [],
+      tools: [{ name: 'show_pictures', status: 'completed' as const }],
+      terminalState: 'completed' as const,
+    };
+    render(<ChatMessage message={{ ...base, phaseSummary }} sessionId={SESSION} />);
+    await waitFor(() => expect(screen.getAllByTestId('picture-place').length).toBe(3));
+    expect(screen.getByText('Here they are.')).toBeTruthy();
+  });
+
+  it('asks for nothing for a turn without it', async () => {
+    render(<ChatMessage message={base} sessionId={SESSION} />);
+    expect(screen.getByText('Here they are.')).toBeTruthy();
+    expect(calls).toEqual([]);
   });
 });

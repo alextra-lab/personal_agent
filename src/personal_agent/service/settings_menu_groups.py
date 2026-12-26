@@ -422,6 +422,7 @@ _BY_GROUP: Mapping[str, tuple[str, ...]] = {
         "mcp_gateway_enabled",
         "mcp_gateway_enabled_servers",
         "mcp_gateway_timeout_seconds",
+        "outline_enabled",
         "orchestrator_max_tool_iterations",
         "orchestrator_max_tool_iterations_local",
         "perplexity_timeout_seconds",

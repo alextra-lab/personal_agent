@@ -50,6 +50,9 @@ class SkillDoc:
         folder: The skill folder.
         provides_tools: ``metadata.provides-tools``, split on commas: the skill-provided tools
             that loading this skill reveals (ADR-0156 A5.3).
+        requires_setting: ``metadata.requires-setting``: the name of a boolean setting. While it is
+            off, the skill does not exist for the catalog, ``read_skill`` and the checks (FRE-2004).
+            Empty for a skill that no switch gates.
     """
 
     name: str
@@ -58,6 +61,7 @@ class SkillDoc:
     body: str
     folder: Path
     provides_tools: tuple[str, ...] = ()
+    requires_setting: str = ""
 
 
 @dataclass(frozen=True)
@@ -107,6 +111,12 @@ def _parse_frontmatter(path: Path) -> tuple[dict[str, object], str]:
     content = path.read_text(encoding="utf-8")
     split = _split_frontmatter(content)
     return split if split is not None else ({}, content.strip())
+
+
+def _metadata_text(fm: dict[str, object], key: str) -> str:
+    metadata = fm.get("metadata")
+    raw = metadata.get(key) if isinstance(metadata, dict) else None
+    return raw.strip() if isinstance(raw, str) else ""
 
 
 def _metadata_tools(fm: dict[str, object], key: str) -> tuple[str, ...]:
@@ -175,6 +185,7 @@ def _load_all_skills(skills_dir: Path) -> _SkillCache:
             body=body,
             folder=path.parent,
             provides_tools=_metadata_tools(fm, "provides-tools"),
+            requires_setting=_metadata_text(fm, "requires-setting"),
         )
     return _SkillCache(docs=docs, mtimes=mtimes)
 
@@ -206,13 +217,29 @@ def _get_cache() -> _SkillCache:
 # ---------------------------------------------------------------------------
 
 
+def _visible_docs() -> dict[str, SkillDoc]:
+    """Return the loaded skills, without those whose ``requires-setting`` switch is off.
+
+    The switch is read at each call, so a change of the setting shows at once. A skill that is gated
+    off is absent everywhere: the catalog line, the ``read_skill`` name list and the provider checks.
+    That keeps the first prompt as it was before the skill existed (FRE-2004).
+    """
+    from personal_agent.config import settings  # noqa: PLC0415
+
+    return {
+        name: doc
+        for name, doc in _get_cache().docs.items()
+        if not doc.requires_setting or bool(getattr(settings, doc.requires_setting, False))
+    }
+
+
 def get_all_skills() -> dict[str, SkillDoc]:
     """Return every loaded agent skill keyed by name.
 
     Returns:
         Mapping of skill name to SkillDoc.
     """
-    return dict(_get_cache().docs)
+    return _visible_docs()
 
 
 def skill_names() -> tuple[str, ...]:
@@ -221,7 +248,7 @@ def skill_names() -> tuple[str, ...]:
     Returns:
         The sorted skill names.
     """
-    return tuple(sorted(_get_cache().docs))
+    return tuple(sorted(_visible_docs()))
 
 
 _CATALOG_HEADER = (
@@ -249,7 +276,7 @@ def skills_for_tools(held: Collection[str]) -> dict[str, SkillDoc]:
     tools = set(held)
     return {
         name: doc
-        for name, doc in _get_cache().docs.items()
+        for name, doc in _visible_docs().items()
         if {*doc.requires_tools, *doc.provides_tools} <= tools
     }
 
@@ -264,7 +291,7 @@ def providers_of(tool_name: str) -> tuple[str, ...]:
         The provider skill names, sorted; empty when no skill provides the tool.
     """
     return tuple(
-        sorted(name for name, doc in _get_cache().docs.items() if tool_name in doc.provides_tools)
+        sorted(name for name, doc in _visible_docs().items() if tool_name in doc.provides_tools)
     )
 
 
@@ -284,7 +311,7 @@ def tools_revealed_by(skill_name: str, held: Collection[str] | None = None) -> f
         The revealed tool names; empty for an unknown skill or one whose ``requires-tools``
         the principal lacks.
     """
-    doc = _get_cache().docs.get(skill_name)
+    doc = _visible_docs().get(skill_name)
     # The skill reveals tools that the principal does not hold yet, so B1's provides-tools
     # condition does not apply here: only the requires-tools subset rule (D9.1) does.
     if doc is None or (held is not None and not set(doc.requires_tools) <= set(held)):
@@ -339,7 +366,7 @@ def assemble_skill_catalog(
     Returns:
         The catalog block, or an empty string when no skill is listed.
     """
-    docs = _get_cache().docs if held is None else skills_for_tools(held)
+    docs = _visible_docs() if held is None else skills_for_tools(held)
     if not docs:
         return ""
     lines = "".join(f"- {docs[name].name}: {docs[name].description}\n" for name in sorted(docs))

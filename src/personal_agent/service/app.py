@@ -2582,6 +2582,10 @@ from personal_agent.service.queued_messages_router import (  # noqa: E402
 
 app.include_router(queued_messages_router)
 
+from personal_agent.service.outline_router import router as outline_router  # noqa: E402
+
+app.include_router(outline_router)  # FRE-2004: the living outline
+
 # FRE-368 — client-side telemetry for ADR-0070 D8 measurement (card_click events).
 from personal_agent.service.telemetry_router import router as telemetry_router  # noqa: E402
 

@@ -102,6 +102,8 @@ allow:
   - rule: "measure_model_latency"
   - rule: "probe_services"  # FRE-1803: read-only; runs the reviewed probe script
   - rule: "price_check"  # FRE-1988: read-only; reads the public price pages, changes nothing
+  - rule: "outline_read"  # FRE-2004: reads the person's own outline
+  - rule: "outline_change"  # FRE-2004: no card; one small entry, told to the person, undoable in the app
   - rule: "find_linear_issues"
   - rule: "list_linear_projects"
   - rule: "notes_write"

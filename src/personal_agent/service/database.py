@@ -10,9 +10,14 @@ from personal_agent.config.settings import get_settings
 
 settings = get_settings()
 
-# Create async engine
+# Create async engine. FRE-2004: ``hide_parameters`` keeps the bound values out of every error text, so a
+# failed write puts no entry text (the words of a person) in a traceback, a log record or a span.
 engine = create_async_engine(
-    settings.database_url, echo=settings.database_echo, pool_size=5, max_overflow=10
+    settings.database_url,
+    echo=settings.database_echo,
+    pool_size=5,
+    max_overflow=10,
+    hide_parameters=True,
 )
 
 # Session factory

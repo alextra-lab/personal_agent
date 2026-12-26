@@ -457,3 +457,26 @@ def test_the_icon_follows_the_contract() -> None:
     )
     payload = check_json(_check("done"), [_item("wrong", main=True)])
     assert payload["open_count"] == 1 and payload["icon"] == "red" and payload["judge"] == "judge"
+
+
+@pytest.mark.asyncio
+async def test_the_event_is_a_state_delta_with_the_key_fact_check() -> None:
+    """The app reads the key ``fact_check`` on the session stream (the exact JSON is in the PR)."""
+    from unittest.mock import AsyncMock, patch
+
+    from personal_agent.transport.agui.adapter import to_agui_event
+    from personal_agent.transport.agui.transport import emit_fact_check
+
+    payload = check_json(_check("done"), [_item("wrong", main=True)])
+    with patch(
+        "personal_agent.transport.agui.transport._push_event", AsyncMock(return_value=True)
+    ) as push:
+        assert await emit_fact_check(session_id="s1", payload=payload) is True
+    event, session_id = push.await_args.args
+    assert session_id == "s1"
+    assert to_agui_event(event) == {
+        "type": "STATE_DELTA",
+        "data": {"key": "fact_check", "value": payload},
+        "session_id": "s1",
+        "seq": None,
+    }

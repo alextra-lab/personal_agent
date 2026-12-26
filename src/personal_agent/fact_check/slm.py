@@ -129,9 +129,19 @@ class SlmClient:
 
     def __init__(self, chat_key: str | None = None, judge_key: str | None = None) -> None:
         """Resolve both deployments, their model ids and their origins."""
-        self._chat = _resolve(chat_key or settings.fact_check_model_key)
-        self._judge = _resolve(judge_key or settings.fact_check_judge_model_key)
+        self._chat_fixed = _resolve(chat_key) if chat_key else None
+        self._judge_fixed = _resolve(judge_key) if judge_key else None
         self._send_today = True
+
+    @property
+    def _chat(self) -> _Deployment:
+        """The chat deployment. Read from the setting at each call, so a change holds from the next job."""
+        return self._chat_fixed or _resolve(settings.fact_check_model_key)
+
+    @property
+    def _judge(self) -> _Deployment:
+        """The judge deployment. Read from the setting at each call."""
+        return self._judge_fixed or _resolve(settings.fact_check_judge_model_key)
 
     async def _post(self, target: _Deployment, path: str, body: dict[str, Any]) -> Any:
         """Send one request in a BACKGROUND slot, after the live turns."""
@@ -168,8 +178,9 @@ class SlmClient:
         Raises:
             ModelUnavailableError: The call failed or the answer is not a chat answer.
         """
+        chat = self._chat
         body = {
-            "model": self._chat.model,
+            "model": chat.model,
             "messages": [
                 {"role": "system", "content": system},
                 {"role": "user", "content": user},
@@ -178,7 +189,7 @@ class SlmClient:
             "max_tokens": max_tokens,
             "chat_template_kwargs": {"enable_thinking": False},
         }
-        data = await self._post(self._chat, "/v1/chat/completions", body)
+        data = await self._post(chat, "/v1/chat/completions", body)
         try:
             return str(data["choices"][0]["message"].get("content") or "")
         except (KeyError, IndexError, TypeError, AttributeError) as exc:
@@ -202,12 +213,13 @@ class SlmClient:
         Raises:
             ModelUnavailableError: The call failed or the answer has no probabilities.
         """
+        judge = self._judge
         for attempt in (0, 1):
             state = {"passage": passage, "statement": statement}
             if self._send_today:
                 state["today"] = today
             body = {
-                "model": self._judge.model,
+                "model": judge.model,
                 "cache_salt": uuid.uuid4().hex,
                 "state": state,
                 "questions": {
@@ -215,7 +227,7 @@ class SlmClient:
                 },
             }
             try:
-                data = await self._post(self._judge, "/v1/systemone", body)
+                data = await self._post(judge, "/v1/systemone", body)
             except ModelUnavailableError as exc:
                 if attempt == 0 and self._send_today and str(exc) in ("http_400", "http_422"):
                     self._send_today = False

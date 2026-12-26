@@ -41,8 +41,7 @@ only.
 | `AGENT_FACT_CHECK_AGAINST` | `0.5` | Probability at which a passage counts as against. |
 | `AGENT_FACT_CHECK_FOR` | `0.9` | Probability at which a passage counts as for. |
 
-The study fixed 0.9 and 0.9. The default of 0.5 against finds more errors on the 20 fixtures and costs no
-fixture its verdict. Compare other judges by changing the key and the thresholds. No code changes.
+The study fixed 0.9 and 0.9. The 20 fixtures give the same verdicts at 0.5 against and at 0.9 against. Compare other judges by changing the key and the thresholds. No code changes.
 
 Each user has a lookup setting: `on` (check each answer), `on_demand` (default: only when the person asks) or
 `off`. A conversation in which an outline tool was revealed or used is never looked up. A probe identity, an eval

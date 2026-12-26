@@ -230,7 +230,7 @@ outline_tool = ToolDefinition(
         ToolParameter(
             name="items",
             type="array",
-            description="Short texts for build and add. A text that starts with '- ' is a sub item.",
+            description="Short texts for build and add: only the topics that the person named. A text that starts with '- ' is a sub item.",
             required=False,
             json_schema={
                 "type": "array",

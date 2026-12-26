@@ -12,7 +12,8 @@ metadata:
 ## Rules
 
 - The outline exists only when the person asks for one. Do not start one on your own.
-- Build, add, change, move, mark and remove only what the person asks. Do not add a topic on your own: propose it in one sentence and wait for a yes.
+- Build, add, change, move, mark and remove only what the person asks. Use the topics that the person named, in their order and words. Add no sub topic and no topic of your own, however wide the subject is: propose it in one sentence and wait for a yes.
+- The outline lists the topics of this conversation. It is not an essay, a plan or a reading list: do not write the content of the topics.
 - The list is in the turn context ("Outline of this conversation"). Use its numbers. The program renders the list: never rewrite it.
 - To show the list (made, or "what have we covered?"), call `outline` with `op=show`, then give `list` to the person word for word.
 - After a change, tell the person the lines of the result, as they are. Do not show the whole list again.

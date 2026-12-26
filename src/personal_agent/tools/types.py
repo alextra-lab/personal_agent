@@ -50,6 +50,12 @@ class ToolParameter(BaseModel):
     json_schema: dict[str, Any] | None = Field(
         None, description="Full JSON Schema for complex nested types"
     )
+    # FRE-2004: the tool refuses a bad item of this array on its own, so the schema check keeps only
+    # the outer shape (an array of the right size). The model still reads the full schema.
+    items_checked_by_tool: bool = Field(
+        False,
+        description="Whether the tool checks each item and refuses it alone, not the whole call",
+    )
     # FRE-1941: the log record of a call holds the type and the length of a private value, not
     # the value. The flag never reaches the schema that the model reads.
     private: bool = Field(

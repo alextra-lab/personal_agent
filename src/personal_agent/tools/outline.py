@@ -643,6 +643,7 @@ outline_change_tool = ToolDefinition(
             required=True,
             json_schema=_OPS_SCHEMA,
             private=True,
+            items_checked_by_tool=True,
         ),
         ToolParameter(
             name="outline",

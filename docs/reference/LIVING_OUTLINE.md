@@ -84,6 +84,21 @@ says what it does not show. `outline_change` takes the list of operations.
 Both tools are `private` for the words of the person: the arguments are masked in logs, and no log line
 holds an entry. The result stays one turn. Helpers get neither tool.
 
+### A list that arrives as text, and one bad operation
+
+A model sometimes sends `ops` as a string that holds JSON, and one key of it lacks its opening quote
+(`places": ["Wick Street"]`). The execution layer (`tools/executor.py`, next to `coerce_whole_numbers`,
+through `read_json_text` in `tools/schema_validator.py`) parses each array or object parameter that arrives as
+text, for every tool. It repairs one fault only: a key that lacks its opening quote directly after `{` or
+`,`, outside a string (`tools/json_text.py`, a scanner, not a pattern over the text). It guesses nothing
+else. A text that is still not JSON is refused with the reason and the position ("... Expecting ',' delimiter
+at character 312, near `places": [`"). The excerpt goes to the model only: the log record and the capture
+hold the reason and the position, not a word of the text.
+
+`ops` has `items_checked_by_tool=True`: the schema check keeps only the outer shape (a list of 1 to 12). Each
+operation is checked by `parse_ops`, so a lone `v: 0` refuses that operation ("v must be a whole number of at
+least 1") and the others apply. The model still reads the full schema.
+
 ## Routes (`/api/outlines`, `service/outline_router.py`)
 
 | Route | Use |

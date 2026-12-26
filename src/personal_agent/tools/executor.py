@@ -1440,12 +1440,40 @@ class ToolExecutionLayer:
         # 3b. Full schema validation (required fields, types, nested structures)
         from personal_agent.tools.schema_validator import (
             coerce_whole_numbers,
+            read_json_text,
             validate_tool_arguments,
         )
 
         private = private_names(tool_def)
         # FRE-1978: 82.0 for a whole-number field is 82. 82.5 stays and the validator refuses it.
         filtered_arguments = coerce_whole_numbers(tool_def, filtered_arguments)
+        # FRE-2004: an array or object parameter that arrives as JSON text is parsed (a missing
+        # opening quote of a key is repaired). A text that is not JSON is refused with the reason and
+        # the position. The excerpt goes to the model only: the log and the capture get none.
+        filtered_arguments, text_problems = read_json_text(tool_def, filtered_arguments)
+        if text_problems:
+            log.warning(
+                TOOL_SCHEMA_VALIDATION_FAILED,
+                tool_name=tool_name,
+                schema_errors=[p.for_record() for p in text_problems],
+                arguments_preview={
+                    k: repr(v)[:80] for k, v in mask_arguments(filtered_arguments, private).items()
+                },
+                trace_id=trace_ctx.trace_id,
+            )
+            return _failed(
+                tool_name,
+                dispatch_error(
+                    "invalid_arguments",
+                    f"Invalid arguments for {tool_name}: "
+                    + "; ".join(p.for_model() for p in text_problems),
+                    retryable=True,
+                    next_action="Call again with the arguments as JSON values, not as text.",
+                ),
+                trace_ctx=trace_ctx,
+                error=f"Invalid arguments for {tool_name}: "
+                + "; ".join(p.for_record() for p in text_problems),
+            )
         schema_errors = validate_tool_arguments(tool_def, filtered_arguments)
         if schema_errors:
             log.warning(

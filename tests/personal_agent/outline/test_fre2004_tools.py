@@ -16,7 +16,7 @@ import pytest
 
 from personal_agent.outline import store
 from personal_agent.outline.engine import OutlineState, Refused, apply_op
-from personal_agent.outline.model import Entry, Op, OpInvalid
+from personal_agent.outline.model import Entry, Op, OpInvalid, parse_ops
 from personal_agent.telemetry import TraceContext
 from personal_agent.tools import outline as tool
 from personal_agent.tools.contract import ToolError
@@ -198,10 +198,13 @@ def test_the_example_of_the_change_tool_passes_its_own_schema() -> None:
     )
     assert errors == []
     assert validate_tool_arguments(tool.outline_change_tool, {"ops": []}) != []
+    # A bad operation passes the outer check and is refused alone, by parse_ops (FRE-2004).
     assert (
         validate_tool_arguments(tool.outline_change_tool, {"ops": [{"op": "fly", "reason": "r"}]})
-        != []
+        == []
     )
+    assert isinstance(parse_ops([{"op": "fly", "reason": "r"}])[0], OpInvalid)
+    assert validate_tool_arguments(tool.outline_change_tool, {"ops": "x"}) != []
     assert validate_tool_arguments(tool.outline_read_tool, {"kind": "entry"}) != []
     assert validate_tool_arguments(tool.outline_read_tool, {"ids": [1, 2], "page": 2}) == []
 

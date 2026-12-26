@@ -1,0 +1,459 @@
+"""FRE-2011: the calls to the local model, the search wrapper, the priority of a turn and the correction match.
+
+No network: the model server is an ``httpx.MockTransport``, the providers are fakes.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import Callable
+from types import SimpleNamespace
+from typing import Any
+from uuid import UUID
+
+import httpx
+import pytest
+import structlog
+
+from personal_agent.fact_check import corrections, slm
+from personal_agent.fact_check.rule import Reading
+from personal_agent.fact_check.slm import ModelUnavailableError, SlmClient
+from personal_agent.fact_check.views import check_json, icon
+from personal_agent.tools import web
+
+
+def _client_with(
+    handler: Callable[[httpx.Request], httpx.Response], monkeypatch: pytest.MonkeyPatch
+) -> SlmClient:
+    transport = httpx.MockTransport(handler)
+
+    def guarded(**kwargs: Any) -> httpx.AsyncClient:
+        return httpx.AsyncClient(transport=transport, timeout=kwargs.get("timeout"))
+
+    monkeypatch.setattr(slm, "create_guarded_http_client", guarded)
+    return SlmClient()
+
+
+#: The real waiter, kept before the fixture below replaces it for the other tests.
+REAL_WAIT = slm.wait_for_idle
+
+
+@pytest.fixture(autouse=True)
+def _idle(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def idle(max_wait_s: float = 0.0) -> None:
+        return None
+
+    monkeypatch.setattr(slm, "wait_for_idle", idle)
+
+
+OK = {
+    "answers": {
+        "v": {"probabilities": {"supported": 0.1, "contradicted": 0.85, "not_settled": 0.05}}
+    }
+}
+
+
+@pytest.mark.asyncio
+async def test_the_decision_request_has_a_new_salt_each_call_and_the_page_only_in_the_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json=OK)
+
+    client = _client_with(handler, monkeypatch)
+    first = await client.decide("PAGE TEXT", "A statement.", "2026-12-26")
+    await client.decide("PAGE TEXT", "A statement.", "2026-12-26")
+    assert first == Reading(0.1, 0.85, 0.05)
+    bodies = [json.loads(r.content) for r in seen]
+    assert all(r.url.path == "/v1/systemone" for r in seen)
+    assert bodies[0]["cache_salt"] != bodies[1]["cache_salt"]
+    assert bodies[0]["state"] == {
+        "passage": "PAGE TEXT",
+        "statement": "A statement.",
+        "today": "2026-12-26",
+    }
+    assert bodies[0]["model"] == "unsloth/qwen4-35b-a3b"
+    question = bodies[0]["questions"]["v"]
+    assert question["type"] == "choice"
+    assert question["instructions"] == slm.INSTRUCTIONS and question["criteria"] == slm.CRITERIA
+    assert "PAGE TEXT" not in json.dumps({k: v for k, v in bodies[0].items() if k != "state"})
+
+
+@pytest.mark.asyncio
+async def test_a_server_that_refuses_the_date_gets_one_retry_without_it_and_no_date_later(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    states: list[dict[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        state = json.loads(request.content)["state"]
+        states.append(state)
+        return httpx.Response(422 if "today" in state else 200, json=OK)
+
+    client = _client_with(handler, monkeypatch)
+    await client.decide("p", "s", "2026-12-26")
+    await client.decide("p", "s", "2026-12-26")
+    assert ["today" in s for s in states] == [True, False, False]
+
+
+@pytest.mark.asyncio
+async def test_the_chat_call_is_temperature_zero_with_thinking_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        return httpx.Response(200, json={"choices": [{"message": {"content": "hello"}}]})
+
+    client = _client_with(handler, monkeypatch)
+    assert await client.chat("SYSTEM", "USER", max_tokens=60) == "hello"
+    body = seen[0]
+    assert body["temperature"] == 0 and body["max_tokens"] == 60
+    assert body["chat_template_kwargs"] == {"enable_thinking": False}
+    assert [m["role"] for m in body["messages"]] == ["system", "user"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("response", "reason"),
+    [
+        (httpx.Response(503, json={}), "http_503"),
+        (httpx.Response(200, content=b"not json"), "bad_json"),
+        (httpx.Response(200, json={"answers": {}}), "bad_decision_answer"),
+        (
+            httpx.Response(
+                200,
+                json={
+                    "answers": {
+                        "v": {
+                            "probabilities": {"supported": 1, "contradicted": 1, "not_settled": 1}
+                        }
+                    }
+                },
+            ),
+            "bad_decision_answer",
+        ),
+    ],
+)
+async def test_a_bad_server_answer_is_one_reason_code(
+    response: httpx.Response, reason: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _client_with(lambda request: response, monkeypatch)
+    with pytest.raises(ModelUnavailableError) as raised:
+        await client.decide("p", "s", "2026-12-26")
+    assert str(raised.value) == reason
+
+
+def test_a_deployment_that_is_not_local_is_refused() -> None:
+    with pytest.raises(ModelUnavailableError, match="not_local"):
+        SlmClient(chat_key="claude_sonnet")
+    with pytest.raises(ModelUnavailableError, match="not_local"):
+        SlmClient(judge_key="claude_sonnet")
+    with pytest.raises(ModelUnavailableError, match="unknown_deployment"):
+        SlmClient(judge_key="no-such-model")
+
+
+@pytest.mark.asyncio
+async def test_the_judge_can_be_another_deployment_by_configuration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The judge key is a setting: a second local deployment needs no code change."""
+    seen: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        return httpx.Response(200, json=OK)
+
+    transport = httpx.MockTransport(handler)
+    monkeypatch.setattr(
+        slm, "create_guarded_http_client", lambda **kw: httpx.AsyncClient(transport=transport)
+    )
+    client = SlmClient(judge_key="nemochonk")
+    await client.decide("p", "s", "2026-12-26")
+    assert seen[0]["model"] == "nemochonk"
+
+
+# -- a turn goes first ------------------------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_call_waits_while_a_turn_is_live_and_gives_up_after_the_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from personal_agent.service import request_tasks
+
+    live = [SimpleNamespace(state="live")]
+    monkeypatch.setattr(
+        request_tasks,
+        "get_request_task_registry",
+        lambda: SimpleNamespace(records=lambda: tuple(live)),
+    )
+    monkeypatch.setattr(slm, "_IDLE_POLL_S", 0.01)
+    waiter = asyncio.create_task(REAL_WAIT(5.0))
+    await asyncio.sleep(0.05)
+    assert not waiter.done(), "a live turn holds the check back"
+    live.clear()
+    await asyncio.wait_for(waiter, 1.0)
+    live.append(SimpleNamespace(state="live"))
+    with pytest.raises(ModelUnavailableError, match="busy"):
+        await REAL_WAIT(0.05)
+
+
+# -- the search wrapper ------------------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_the_search_records_the_cost_with_purpose_fact_check_and_logs_no_query(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from personal_agent.telemetry.trace import SystemTraceContext
+
+    recorded: list[dict[str, Any]] = []
+
+    async def record(**kwargs: Any) -> None:
+        recorded.append(kwargs)
+
+    async def call(
+        provider: str, client: object, request: object, trace_id: str
+    ) -> web.ProviderCall:
+        hit = web.SearchHit("T", f"https://{provider}.example/a", "text", provider)  # type: ignore[arg-type]
+        return web.ProviderCall(provider, (hit,), None, 200, 5, 0.007)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(web, "record_vendor_cost", record)
+    monkeypatch.setattr(web, "_call_provider", call)
+    ctx = SystemTraceContext.new("fact_check", session_id="6f5e1d2c-0000-4000-8000-000000000001")
+    with structlog.testing.capture_logs() as logs:
+        found = await web.search_for_fact_check("SECRET QUERY WORDS", ctx=ctx)
+    assert found.providers_ok == 2 and found.cost_usd == pytest.approx(0.014)
+    assert [r["purpose"] for r in recorded] == ["fact_check", "fact_check"]
+    assert {r["provider"] for r in recorded} == {"exa", "brave"}
+    for row in recorded:  # a trace id and a session id that are not UUIDs are skipped silently
+        UUID(row["trace_id"])
+        UUID(row["session_id"])
+    assert "SECRET QUERY WORDS" not in json.dumps(logs, default=str)
+
+
+@pytest.mark.asyncio
+async def test_a_provider_that_fails_is_not_billed_and_both_failing_gives_providers_ok_zero(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from personal_agent.telemetry.trace import SystemTraceContext
+
+    async def record(**kwargs: Any) -> None:
+        raise AssertionError("no cost row for a call that was not billed")
+
+    async def call(
+        provider: str, client: object, request: object, trace_id: str
+    ) -> web.ProviderCall:
+        failure = web.ProviderFailure(provider, "refusal", "HTTP 429")  # type: ignore[arg-type]
+        return web.ProviderCall(provider, (), failure, 429, 5, None)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(web, "record_vendor_cost", record)
+    monkeypatch.setattr(web, "_call_provider", call)
+    found = await web.search_for_fact_check("q", ctx=SystemTraceContext.new("fact_check"))
+    assert found.providers_ok == 0 and found.hits == () and found.cost_usd == 0.0
+
+
+# -- the memory correction ----------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("statement", "fact", "expected"),
+    [
+        (
+            "The current Prime Minister of Japan is Fumio Kishida.",
+            "Fumio Kishida is the current Prime Minister of Japan.",
+            True,
+        ),
+        (
+            "The current Prime Minister of Japan is Fumio Kishida.",
+            "The user likes green tea.",
+            False,
+        ),
+        ("Paris is in France.", "Paris", False),
+        ("", "anything at all here", False),
+    ],
+)
+def test_a_fact_matches_a_statement_by_shared_words(
+    statement: str, fact: str, expected: bool
+) -> None:
+    assert corrections.matches(statement, fact) is expected
+
+
+@pytest.mark.asyncio
+async def test_the_consolidator_gets_the_correction_for_a_turn_it_has_not_written(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from personal_agent.config import settings
+
+    async def corrected(user_id: UUID, message_id: str) -> list[tuple[str, str]]:
+        assert message_id == "turn-1"
+        return [
+            (
+                "Fumio Kishida is the current Prime Minister of Japan.",
+                "Sanae Takaichi is the Prime Minister of Japan.",
+            )
+        ]
+
+    monkeypatch.setattr(corrections.store, "corrected_statements", corrected)
+    monkeypatch.setattr(settings, "fact_check_enabled", True)
+    facts = [
+        {"content": "Fumio Kishida is the current prime minister of Japan.", "about": ["Japan"]},
+        {"content": "Tea is green and hot."},
+    ]
+    uid = UUID("00000000-0000-4000-8000-000000000042")
+    out = await corrections.apply_to_extraction(uid, "turn-1", facts)
+    assert [f["content"] for f in out] == [
+        "Sanae Takaichi is the Prime Minister of Japan.",
+        "Tea is green and hot.",
+    ]
+    assert out[0]["about"] == ["Japan"]
+    monkeypatch.setattr(settings, "fact_check_enabled", False)
+    assert [f["content"] for f in await corrections.apply_to_extraction(uid, "turn-1", facts)] == [
+        f["content"] for f in facts
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_fault_in_the_corrections_never_fails_the_consolidation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from personal_agent.config import settings
+
+    async def boom(user_id: UUID, message_id: str) -> list[tuple[str, str]]:
+        raise RuntimeError("database down")
+
+    monkeypatch.setattr(corrections.store, "corrected_statements", boom)
+    monkeypatch.setattr(settings, "fact_check_enabled", True)
+    facts = [{"content": "A fact."}]
+    assert await corrections.apply_to_extraction(UUID(int=7), "t", facts) == facts
+
+
+class _Result:
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self._rows = rows
+
+    async def data(self) -> list[dict[str, Any]]:
+        return self._rows
+
+    async def single(self) -> dict[str, Any] | None:
+        return self._rows[0] if self._rows else None
+
+
+class _Session:
+    def __init__(self, facts: list[dict[str, str]]) -> None:
+        self.facts = facts
+        self.queries: list[tuple[str, dict[str, Any]]] = []
+
+    async def __aenter__(self) -> _Session:
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        return None
+
+    async def run(self, query: str, **params: Any) -> _Result:
+        self.queries.append((query, params))
+        if query.lstrip().startswith("MATCH"):
+            return _Result(self.facts)
+        return _Result([{"changed": len(params["ids"])}])
+
+
+@pytest.mark.asyncio
+async def test_the_memory_changes_only_the_matching_facts_of_the_owners_turn() -> None:
+    from personal_agent.memory.service import MemoryService
+
+    memory = MemoryService.__new__(MemoryService)
+    session = _Session(
+        [
+            {"fact_id": "f1", "content": "Fumio Kishida is the current Prime Minister of Japan."},
+            {"fact_id": "f2", "content": "The user likes green tea."},
+        ]
+    )
+    memory.driver = SimpleNamespace(session=lambda: session)  # type: ignore[assignment]
+    memory.connected = True
+    uid = UUID(int=9)
+    changed = await corrections.apply_to_memory(
+        memory,
+        user_id=uid,
+        turn_id="turn-1",
+        statement="The current Prime Minister of Japan is Fumio Kishida.",
+        correction="Sanae Takaichi is the Prime Minister of Japan.",
+    )
+    assert changed == 1
+    read, write = session.queries
+    assert "user_id: $user_id" in read[0] and read[1]["user_id"] == str(uid)
+    assert write[1]["ids"] == ["f1"] and "user_id: $user_id" in write[0]
+    assert "content_before_correction" in write[0]
+
+
+# -- the icon -------------------------------------------------------------------------------------------------------------
+
+
+def _check(state: str) -> Any:
+    from datetime import UTC, datetime
+
+    from personal_agent.fact_check.store import CheckRow
+
+    return CheckRow(
+        UUID(int=1),
+        UUID(int=2),
+        "m",
+        state,
+        "",
+        1,
+        0.01,
+        1.0,
+        "judge",
+        0.5,
+        0.9,
+        datetime.now(UTC),
+        None,
+    )
+
+
+def _item(verdict: str, *, main: bool = False, decision: str = "open", n: int = 1) -> Any:
+    from personal_agent.fact_check.store import ItemRow
+
+    return ItemRow(
+        UUID(int=n + 10),
+        UUID(int=1),
+        n,
+        main,
+        "auto",
+        "S.",
+        "q",
+        0,
+        1,
+        verdict,
+        None,
+        [],
+        decision,
+        None,
+        None,
+        0,
+    )
+
+
+def test_the_icon_follows_the_contract() -> None:
+    assert icon(_check("running"), []) == "grey"
+    assert icon(_check("done"), []) is None
+    assert icon(_check("done"), [_item("wrong", n=1), _item("confirmed", main=True, n=2)]) == "red"
+    assert icon(_check("done"), [_item("values_differ")]) == "red"
+    assert icon(_check("done"), [_item("wrong", decision="kept")]) is None
+    assert icon(_check("done"), [_item("confirmed", main=True)]) == "green"
+    assert icon(_check("done"), [_item("confirmed"), _item("unclear", main=True, n=2)]) is None
+    assert icon(_check("done"), [_item("unclear"), _item("no_source", n=2)]) is None
+    assert (
+        icon(
+            _check("done"),
+            [_item("confirmed", main=True), _item("wrong", decision="corrected", n=2)],
+        )
+        == "green"
+    )
+    payload = check_json(_check("done"), [_item("wrong", main=True)])
+    assert payload["open_count"] == 1 and payload["icon"] == "red" and payload["judge"] == "judge"

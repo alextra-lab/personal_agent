@@ -170,7 +170,7 @@ async def test_page_text_never_reaches_a_system_prompt() -> None:
         Limits(),
     )
     assert model.chats, "the chat judge ran"
-    for system, user in model.chats:
+    for system, _user in model.chats:
         assert evil not in system
     assert any(evil in user for _, user in model.chats[2:])
     assert all("<passage>" in user for _, user in model.chats[2:])

@@ -39,6 +39,47 @@ Page text is untrusted data. It goes only into the `passage` field of the judge 
 `<passage>` block of the user message of the chat judge. It never goes into a system prompt. Links are http(s)
 only.
 
+## Trial of a second judge
+
+The owner runs a trial with two judges: Qwen4 and Nemotron 3.5 Decision 8B (`nemotron-3.5-decision-8b` in
+`config/models.yaml`, model name `nvidia/nemotron-3.5-decision-8b`, `kind: decision`: it answers only
+`/v1/systemone`, so no chat role binds it and no picker offers it). Both answer `POST /v1/systemone`. The second
+one starts when `AGENT_FACT_CHECK_SECOND_JUDGE_MODEL_KEY` names it. With the default (empty) the check is the one
+above.
+
+* **Each judge applies the whole rule alone**, with its own thresholds: passages 1 to 3, the type rule and the
+  safe loop on passages 4 to 6, for its own red cases only. The second judge reads the same passages. It makes no
+  query and no search and takes nothing from the budget.
+* **Verdict of the item.** One alarm of the two raises the item. A red verdict of one judge stands: `wrong`, else
+  `values_differ`. Else `confirmed` when at least one judge confirms (so `confirmed` needs no red from the other
+  judge). Else `unclear`, else `no_source`. With equal verdicts the first judge decides. The links and the deciding
+  sentence come from the judge that raised the item (the first judge when both did).
+* **Order of the calls.** The first judge reads every statement of the answer (query, search, passages,
+  readings). Then the second judge reads the passages of all statements. Then the items are made, with the
+  deciding sentence, and stored. So the second model loads once. With two judges the items of an answer are stored
+  together at the end. A fault of the first judge in the middle still stores the statements that it had read.
+* **The second judge does not answer or is late.** It has 10 s for its first call (the model sleeps after 60 s
+  idle and needs about 1.3 s to wake) and 5 s for each call after it. At the first failure the second judge stops
+  for this check: the first judge decides alone, the check does not fail, and one log line
+  `fact_check_second_judge_down` (reason code, count of statements that it read, no text) is written. A key that
+  is not usable (unknown or not local) writes `fact_check_second_judge_unusable` and the check runs with one judge.
+* **Stored data.** `fact_items.judges` (migration 0065, nullable JSONB): one entry for each judge that read the
+  item, with `name` (the key of the deployment), `verdict` (of that judge alone), `against`, `for`, `readings`
+  (probabilities `[supported, contradicted, not_settled]` of passages 1 to 3) and `more` (passages 4 to 6). No text.
+  The first judge is stored also when the second is off, so the report works in week 1. An item of before the
+  migration has `NULL`. A second judge that is absent from an item means "did not read it" (off, down), never "did
+  not raise".
+* **JSON of an item.** `judges: [{"name", "verdict"}]`, one entry for each judge that read the item, the
+  verdict of that judge alone. A judge "raised" the item when its verdict is `wrong` or `values_differ`. An item
+  of before the migration has `judges: []`. No probabilities go to the client.
+* **Trial report (owner, read only).** `uv run python scripts/diag/fact_check_judges.py [--from D] [--to D]
+  [--by day|week|none] [--json|--sql]`. It counts the items by the judges that read them (`read_by`), by who raised
+  the alarm (`raised_by`: `<judge> only`, `both`, `none`) and by the decision of the user (`open`, `corrected`,
+  `kept`, `unimportant`). The range is `[from, to)` in UTC days on the creation of the item. It runs one SELECT in
+  a READ ONLY transaction and prints counts: no statement, quote, page text or id. `--sql` prints the query for
+  `seshat-diag pg`. An item that only one judge read is a separate row, so a second judge that was down never
+  looks like a second judge that did not raise.
+
 ## Switch, settings, limits
 
 | Name | Default | Meaning |
@@ -51,6 +92,9 @@ only.
 | `AGENT_FACT_CHECK_JUDGE_MODEL_KEY` | `qwen4-35b-a3b` | Judge deployment. Must be local. The key is stored with each check. |
 | `AGENT_FACT_CHECK_AGAINST` | `0.5` | Probability at which a passage counts as against. |
 | `AGENT_FACT_CHECK_FOR` | `0.9` | Probability at which a passage counts as for. |
+| `AGENT_FACT_CHECK_SECOND_JUDGE_MODEL_KEY` | empty | Second judge of the trial (below). Empty: one judge and nothing changes. A key of `config/models.yaml`, local. |
+| `AGENT_FACT_CHECK_SECOND_AGAINST` | `0.5` | Like `AGENT_FACT_CHECK_AGAINST`, for the second judge. |
+| `AGENT_FACT_CHECK_SECOND_FOR` | `0.9` | Like `AGENT_FACT_CHECK_FOR`, for the second judge. |
 | `AGENT_FACT_CHECK_PRIVATE_AT` | `0.3` | Privacy guard: a statement at this probability of yes or more is not searched. Lower is stricter. |
 
 The study fixed 0.9 and 0.9. The 20 fixtures give the same verdicts at 0.5 against and at 0.9 against. Compare other judges by changing the key and the thresholds. No code changes.
@@ -70,7 +114,8 @@ of the caller.
 ## Data
 
 Migration `0064_fact_checks.sql` (mirrored in `init.sql`): `fact_settings`, `fact_checks`, `fact_items`,
-`fact_check_spend`. The app role has no DELETE. A session delete cascades. The retention soft-prune of sessions
+`fact_check_spend`. Migration `0065_fact_item_judges.sql` adds `fact_items.judges` (nullable JSONB, see the trial of
+a second judge). The app role has no DELETE. A session delete cascades. The retention soft-prune of sessions
 (`purged_at`) does not touch these rows: the list stays. No statement text goes into a log line. One line
 `fact_check_completed` holds counts, seconds and cost.
 
@@ -109,10 +154,14 @@ It makes 60 judge calls on the local model and nothing else.
 
 ## Deploy order
 
-1. Merge. Apply `docker/postgres/migrations/0064_fact_checks.sql` as the `agent` superuser (`AGENT_DATABASE_ADMIN_URL`).
+1. Merge. Apply `docker/postgres/migrations/0064_fact_checks.sql` and then `0065_fact_item_judges.sql` as the
+   `agent` superuser (`AGENT_DATABASE_ADMIN_URL`; both can run again without harm). Apply 0065 BEFORE the new image
+   runs: the item queries read `judges`.
 2. Set `AGENT_FACT_CHECK_ENABLED=true` and restart the gateway. A start sweeps every `running` check to `failed`
    (reason `restart`).
 3. Check `GET /api/facts/settings` and one answer of the owner on demand.
+4. Week 2 of the trial: set `AGENT_FACT_CHECK_SECOND_JUDGE_MODEL_KEY=nemotron-3.5-decision-8b` (next turn, no restart).
+   Check that the model server serves `nvidia/nemotron-3.5-decision-8b`.
 
 ## Known weaknesses
 

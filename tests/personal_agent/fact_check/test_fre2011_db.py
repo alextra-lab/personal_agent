@@ -10,6 +10,7 @@ Marker: ``integration`` (needs the test Postgres on :5433).
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import json
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime
@@ -28,10 +29,12 @@ from sqlalchemy.pool import NullPool
 
 from personal_agent.config import settings
 from personal_agent.fact_check import runner, store
+from personal_agent.fact_check.pipeline import SecondJudge
+from personal_agent.fact_check.rule import Limits
 from personal_agent.service import app as app_module
 from personal_agent.service import facts_router
 from personal_agent.service.auth import RequestUser, get_request_user
-from tests.personal_agent.fact_check.fakes import FakeModel, FakeSearch
+from tests.personal_agent.fact_check.fakes import FakeJudge, FakeModel, FakeSearch
 from tests.personal_agent.fact_check.fixtures_data import FIXTURES
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
@@ -65,7 +68,11 @@ async def maker(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[async_sessionm
     admin = create_async_engine(settings.database_admin_url, poolclass=NullPool)
     async with admin.begin() as conn:
         await conn.execute(text(f"DROP TABLE IF EXISTS {_TABLES} CASCADE"))
-        for name in ("0063_living_outline.sql", "0064_fact_checks.sql"):
+        for name in (
+            "0063_living_outline.sql",
+            "0064_fact_checks.sql",
+            "0065_fact_item_judges.sql",
+        ):
             for statement in _sql_statements(name):
                 await conn.execute(text(statement))
     await admin.dispose()
@@ -198,8 +205,9 @@ async def test_the_app_role_can_write_but_not_delete_and_a_session_delete_cascad
 async def test_the_migration_can_run_twice(maker: async_sessionmaker[AsyncSession]) -> None:
     admin = create_async_engine(settings.database_admin_url, poolclass=NullPool)
     async with admin.begin() as conn:
-        for statement in _sql_statements("0064_fact_checks.sql"):
-            await conn.execute(text(statement))
+        for name in ("0064_fact_checks.sql", "0065_fact_item_judges.sql"):
+            for statement in _sql_statements(name):
+                await conn.execute(text(statement))
     await admin.dispose()
 
 
@@ -1121,3 +1129,200 @@ async def test_a_check_on_demand_does_not_guard_the_statement_again(
     assert model.privates == []
     ((_, items),) = await store.checks_with_items(uid)
     assert [i.verdict for i in items] == ["wrong"]
+
+
+# -- the trial of a second judge (migration 0065) ---------------------------------------------------------------------
+
+
+def _second(fx: dict[str, object], **more: Any) -> SecondJudge:
+    probs = {
+        (str(fx["id"]), n): tuple(p)  # type: ignore[misc]
+        for n, p in enumerate(fx["probs"], start=1)  # type: ignore[arg-type]
+    }
+    return SecondJudge(FakeJudge(probs=probs, **more), "second-judge", Limits(0.5, 0.9))
+
+
+async def _run_checked(
+    maker: async_sessionmaker[AsyncSession], fx: dict[str, object], second: SecondJudge | None
+) -> tuple[Any, list[dict[str, Any]]]:
+    uid = await _user(maker)
+    await _set_lookup(uid, "on")
+    sid = await _session(maker, uid, str(fx["statement"]))
+    with structlog.testing.capture_logs() as logs:
+        await runner.run_job(
+            runner.Job(sid, uid, TRACE, "auto"), _model(fx), _search(fx), second=second
+        )
+    ((_, (item,)),) = await store.checks_with_items(uid, session_id=sid)
+    return item, logs
+
+
+async def test_one_judge_still_stores_its_own_entry_so_the_report_works_in_week_one(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    item, logs = await _run_checked(maker, WRONG, None)
+    assert item.verdict == "wrong"
+    (entry,) = item.judges
+    assert entry["name"] == settings.fact_check_judge_model_key and entry["verdict"] == "wrong"
+    assert entry["against"] == 0.5 and entry["for"] == 0.9 and len(entry["readings"]) == 3
+    assert item.as_json()["judges"] == [
+        {"name": settings.fact_check_judge_model_key, "verdict": "wrong"}
+    ]
+    done = next(r for r in logs if r["event"] == "fact_check_completed")
+    assert done["second_judge"] == "" and done["second_items"] == 0
+
+
+async def test_two_judges_store_each_verdict_and_the_item_names_who_read_it(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    item, logs = await _run_checked(maker, WRONG, _second(CONFIRMED))
+    assert item.verdict == "wrong"  # the first judge says wrong, the second does not
+    assert [(j["name"], j["verdict"]) for j in item.judges] == [
+        (settings.fact_check_judge_model_key, "wrong"),
+        ("second-judge", "unclear"),
+    ]
+    assert (
+        item.judges[1]["readings"] == [[0.0, 0.0, 1.0]] * 3
+    )  # the second judge read three passages
+    shown = item.as_json()["judges"]
+    assert [set(j) for j in shown] == [{"name", "verdict"}] * 2
+    done = next(r for r in logs if r["event"] == "fact_check_completed")
+    assert done["second_judge"] == "second-judge" and done["second_items"] == 1
+    assert str(WRONG["statement"]) not in json.dumps(logs, default=str)
+
+
+async def test_a_second_judge_that_is_down_leaves_one_log_line_and_a_done_check(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    from personal_agent.fact_check.slm import ModelUnavailableError  # noqa: PLC0415
+
+    second = _second(WRONG, error=ModelUnavailableError("TimeoutError"))
+    item, logs = await _run_checked(maker, WRONG, second)
+    assert item.verdict == "wrong" and [j["name"] for j in item.judges] == [
+        settings.fact_check_judge_model_key
+    ]
+    (line,) = [r for r in logs if r["event"] == "fact_check_second_judge_down"]
+    assert line["reason"] == "TimeoutError" and line["session_id"] and "statement" not in line
+    rows = await _rows(maker, "SELECT state FROM fact_checks")
+    assert rows[0].state == "done"
+
+
+async def test_an_item_of_before_the_migration_has_no_judges(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    item, _ = await _run_checked(maker, WRONG, None)
+    uid = (await _rows(maker, "SELECT user_id FROM fact_items"))[0].user_id
+    async with maker() as db:
+        await db.execute(text("UPDATE fact_items SET judges = NULL WHERE id = :i"), {"i": item.id})
+        await db.commit()
+    found = await store.get_item(uid, item.id)
+    assert found is not None
+    old = found[1]
+    assert old.judges == [] and old.as_json()["judges"] == []
+
+
+def _report_module() -> Any:
+    path = Path(__file__).resolve().parents[3] / "scripts" / "diag" / "fact_check_judges.py"
+    spec = importlib.util.spec_from_file_location("fact_check_judges_report", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+async def _seed(
+    maker: async_sessionmaker[AsyncSession],
+    check_id: UUID,
+    uid: UUID,
+    n: int,
+    verdicts: dict[str, str] | None,
+    decision: str,
+    day: str,
+) -> None:
+    judges = (
+        None
+        if verdicts is None
+        else json.dumps([{"name": name, "verdict": verdict} for name, verdict in verdicts.items()])
+    )
+    async with maker() as db:
+        await db.execute(
+            text(
+                "INSERT INTO fact_items (check_id, user_id, n, statement, verdict, decision, judges, created_at) "
+                "VALUES (:c, :u, :n, 'An invented statement.', 'wrong', :d, CAST(:j AS JSONB), "
+                ":t)"
+            ),
+            {
+                "c": check_id,
+                "u": uid,
+                "n": n,
+                "d": decision,
+                "j": judges,
+                "t": datetime.fromisoformat(f"{day}T12:00:00+00:00"),
+            },
+        )
+        await db.commit()
+
+
+async def test_the_trial_report_counts_the_alarms_of_each_judge_and_the_decisions(
+    maker: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import date  # noqa: PLC0415
+
+    uid = await _user(maker)
+    sid = await _session(maker, uid, "The answer.")
+    check = await store.begin_check(
+        sid, TRACE, uid, rerun=False, judge="j", against=0.5, support=0.9
+    )
+    assert check is not None
+    a, b = "qwen-judge", "nemo-judge"
+    rows = [
+        # week 1 (one judge): an alarm and a calm item
+        ({a: "wrong"}, "open", "2026-12-21"),
+        ({a: "confirmed"}, "kept", "2026-12-22"),
+        # week 2 (two judges)
+        ({a: "wrong", b: "unclear"}, "corrected", "2026-12-28"),
+        ({a: "wrong", b: "unclear"}, "open", "2026-12-28"),
+        ({a: "unclear", b: "values_differ"}, "kept", "2026-12-29"),
+        ({a: "wrong", b: "wrong"}, "corrected", "2026-12-30"),
+        ({a: "unclear", b: "unclear"}, "unimportant", "2026-12-30"),
+        ({a: "wrong"}, "open", "2026-12-31"),  # the second judge was down: a different row
+        (None, "open", "2026-12-20"),  # before migration 0065
+    ]
+    for n, (verdicts, decision, day) in enumerate(rows, start=1):
+        await _seed(maker, check.id, uid, n, verdicts, decision, day)
+    import personal_agent.service.database as database  # noqa: PLC0415
+
+    monkeypatch.setattr(database, "AsyncSessionLocal", maker)
+    report = _report_module()
+    got = await report.fetch(date(2026, 12, 28), date(2027, 1, 4), "none")
+    table = {(r["read_by"], r["raised_by"]): r for r in got}
+    pair = f"{b}+{a}"
+    assert table[(pair, f"{a} only")]["items"] == 2
+    assert (table[(pair, f"{a} only")]["corrected"], table[(pair, f"{a} only")]["open"]) == (1, 1)
+    assert table[(pair, f"{b} only")]["kept"] == 1
+    assert table[(pair, "both")]["items"] == 1 and table[(pair, "both")]["corrected"] == 1
+    assert table[(pair, "none")]["unimportant"] == 1
+    assert table[(a, f"{a} only")]["items"] == 1  # read by one judge only
+    assert ("no judge data", "none") not in table  # outside the range
+    whole = await report.fetch(None, None, "none")
+    assert sum(r["items"] for r in whole) == 9
+    assert any(r["read_by"] == "no judge data" for r in whole)
+    weeks = await report.fetch(date(2026, 12, 21), date(2027, 1, 4), "week")
+    assert {r["bucket"] for r in weeks} == {"2026-12-21", "2026-12-28"}
+    days = await report.fetch(date(2026, 12, 28), date(2026, 12, 29), "day")
+    assert {r["bucket"] for r in days} == {"2026-12-28"} and sum(r["items"] for r in days) == 2
+    only_week_one = await report.fetch(date(2026, 12, 21), date(2026, 12, 28), "none")
+    assert {r["read_by"] for r in only_week_one} == {a}  # week 1: one judge, the report still works
+    text_out = report.format_table(got)
+    assert "An invented statement" not in text_out
+
+
+async def test_the_trial_report_runs_in_a_read_only_transaction(
+    maker: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import personal_agent.service.database as database  # noqa: PLC0415
+
+    monkeypatch.setattr(database, "AsyncSessionLocal", maker)
+    report = _report_module()
+    monkeypatch.setattr(report, "render_sql", lambda *a: "UPDATE fact_items SET decision = 'kept'")
+    with pytest.raises(DBAPIError):
+        await report.fetch()

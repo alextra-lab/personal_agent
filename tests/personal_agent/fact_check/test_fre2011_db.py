@@ -139,6 +139,21 @@ async def _set_lookup(uid: UUID, value: store.Lookup) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _private_guard(monkeypatch: pytest.MonkeyPatch) -> list[float | Exception]:
+    """The privacy guard of the route: public (0.0) unless a test puts another answer in the list."""
+    answers: list[float | Exception] = []
+
+    async def probability(selected: str) -> float:
+        answer = answers[-1] if answers else 0.0
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(facts_router, "_private_probability", probability)
+    return answers
+
+
+@pytest.fixture(autouse=True)
 def _events(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     """Catch the ``fact_check`` state events instead of a live stream."""
     sent: list[dict[str, Any]] = []
@@ -617,7 +632,8 @@ async def test_corrected_stores_the_correction_gives_it_to_the_memory_and_leaves
     assert body["decision"] == "corrected" and body["correction"] == "The corrected value is 12."
     assert body["memory_facts_corrected"] == 2
     assert calls[-1]["user_id"] == uid and calls[-1]["turn_id"] == TRACE
-    assert calls[-1]["correction"] == "The corrected value is 12."
+    assert calls[-1]["compose"]("An old text.") == "The corrected value is 12."
+    assert calls[-1]["item_id"] == item
     after = (await _rows(maker, "SELECT messages FROM sessions WHERE session_id = :s", s=sid))[
         0
     ].messages
@@ -946,4 +962,162 @@ async def test_the_tap_on_correct_it_sends_found_as_the_correction(
             f"/api/facts/items/{item}/decision", json={"decision": "corrected", "correction": found}
         )
     assert got.status_code == 200 and got.json()["item"]["correction"] == found
-    assert calls[-1]["correction"] == found
+    assert calls[-1]["compose"]("An old text.") == found
+
+
+async def test_leaving_corrected_gives_the_old_text_back_to_the_memory(
+    maker: async_sessionmaker[AsyncSession],
+    as_user: list[RequestUser],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    uid = await _user(maker)
+    _, item = await _checked(maker, uid)
+    as_user[:] = [_who(uid)]
+    restored: list[dict[str, Any]] = []
+
+    class Memory:
+        async def correct_turn_facts(self, **kwargs: Any) -> int:
+            return 1
+
+        async def restore_turn_facts(self, **kwargs: Any) -> int:
+            restored.append(kwargs)
+            return 1
+
+    monkeypatch.setattr(app_module, "memory_service", Memory())
+    async with _client() as client:
+        await client.post(
+            f"/api/facts/items/{item}/decision",
+            json={"decision": "corrected", "correction": "A saved correction here."},
+        )
+        again = await client.post(
+            f"/api/facts/items/{item}/decision",
+            json={"decision": "corrected", "correction": "A second correction here."},
+        )
+        assert restored == [], "a second correction replaces the first, it does not restore"
+        assert again.json()["item"]["correction"] == "A second correction here."
+        left = await client.post(f"/api/facts/items/{item}/decision", json={"decision": "kept"})
+        assert left.json()["item"]["correction"] is None
+        assert left.json()["item"]["memory_facts_corrected"] == 0
+        await client.post(f"/api/facts/items/{item}/decision", json={"decision": "unimportant"})
+    assert len(restored) == 1, "restored once: from corrected to kept"
+    assert restored[0]["item_id"] == item and restored[0]["turn_id"] == TRACE
+    assert restored[0]["user_id"] == uid
+
+
+async def test_turning_the_lookup_off_stops_a_running_job_before_its_next_search(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    uid = await _user(maker)
+    await _set_lookup(uid, "on")
+    one, two = "The first claim stands here.", "The second claim stands here."
+    sid = await _session(maker, uid, f"{one} {two}")
+    split = json.dumps(
+        {"main": {"quote": one, "statement": one}, "facts": [{"quote": two, "statement": two}]}
+    )
+
+    async def switch_off() -> None:
+        await store.set_lookup(uid, "off")
+
+    model = FakeModel(split=split, on_first_decide=switch_off)
+    search = FakeSearch("c", "claim")
+    await runner.run_job(runner.Job(sid, uid, TRACE, "auto"), model, search)
+    ((check, items),) = await store.checks_with_items(uid)
+    assert (check.state, check.reason) == ("failed", "not_allowed")
+    assert len(search.queries) == 1 and len(items) == 1
+
+
+async def test_a_private_statement_of_an_automatic_check_is_not_searched_and_leaves_no_item(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    uid = await _user(maker)
+    await _set_lookup(uid, "on")
+    private = "My sister Anna was diagnosed with diabetes last spring."
+    sid = await _session(maker, uid, private)
+    model = FakeModel(
+        split=json.dumps({"main": {"quote": private, "statement": private}, "facts": []}),
+        private_words=("my sister",),
+    )
+    search = FakeSearch("c", "x")
+    with structlog.testing.capture_logs() as logs:
+        await runner.run_job(runner.Job(sid, uid, TRACE, "auto"), model, search)
+    assert search.queries == [] and model.chats[1:] == [], "no query was written"
+    ((check, items),) = await store.checks_with_items(uid)
+    assert (check.state, items, check.searches, check.cost_usd) == ("done", [], 0, 0.0)
+    done = next(r for r in logs if r["event"] == "fact_check_completed")
+    assert done["private_dropped"] == 1
+    assert private not in json.dumps(logs, default=str)
+
+
+async def test_check_this_answers_409_private_text_and_a_confirmed_one_is_searched(
+    maker: async_sessionmaker[AsyncSession],
+    as_user: list[RequestUser],
+    monkeypatch: pytest.MonkeyPatch,
+    _private_guard: list[float | Exception],
+) -> None:
+    uid = await _user(maker)
+    selected = "My sister Anna was diagnosed with diabetes last spring."
+    sid = await _session(maker, uid, f"Intro text here. {selected} More text.")
+    queue = _Queue()
+    monkeypatch.setattr(runner, "enqueue", queue)
+    as_user[:] = [_who(uid)]
+    body = {"session_id": str(sid), "message_id": TRACE, "text": selected}
+    _private_guard.append(0.8)
+    async with _client() as client:
+        refused = await client.post("/api/facts/check", json=body)
+        assert refused.status_code == 409
+        assert refused.json()["detail"] == {
+            "code": "private_text",
+            "message": "This looks private, so it is not searched on the internet.",
+            "confirm_field": "confirm_private",
+        }
+        assert queue.jobs == [] and await store.checks_with_items(uid) == []
+        just_under = 0.29
+        _private_guard.append(just_under)
+        assert (await client.post("/api/facts/check", json=body)).status_code == 202
+        await store.finish_check((await store.checks_with_items(uid))[0][0].id, "done", "", 1.0)
+        _private_guard.append(0.3)
+        assert (await client.post("/api/facts/check", json=body)).status_code == 409
+        _private_guard.append(0.95)
+        sent = await client.post("/api/facts/check", json={**body, "confirm_private": True})
+        assert sent.status_code == 202, "the person sent it anyway"
+    assert len(queue.jobs) == 2
+
+
+async def test_check_this_fails_closed_when_the_guard_does_not_answer(
+    maker: async_sessionmaker[AsyncSession],
+    as_user: list[RequestUser],
+    monkeypatch: pytest.MonkeyPatch,
+    _private_guard: list[float | Exception],
+) -> None:
+    uid = await _user(maker)
+    selected = str(WRONG["statement"])
+    sid = await _session(maker, uid, f"Intro text here. {selected} More text.")
+    queue = _Queue()
+    monkeypatch.setattr(runner, "enqueue", queue)
+    as_user[:] = [_who(uid)]
+    body = {"session_id": str(sid), "message_id": TRACE, "text": selected}
+    _private_guard.append(TimeoutError())
+    async with _client() as client:
+        down = await client.post("/api/facts/check", json=body)
+        assert down.status_code == 503 and down.json()["detail"]["code"] == "private_check_failed"
+        assert queue.jobs == [] and await store.checks_with_items(uid) == []
+        _private_guard.append(0.0)
+        assert (await client.post("/api/facts/check", json=body)).status_code == 202
+
+
+async def test_a_check_on_demand_does_not_guard_the_statement_again(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    uid = await _user(maker)
+    await _set_lookup(uid, "on_demand")
+    selected = str(WRONG["statement"])
+    sid = await _session(maker, uid, f"Intro text here. {selected} More text.")
+    row = await store.begin_check(sid, TRACE, uid, rerun=True, **runner.judge_fields())
+    assert row is not None
+    model = _model(WRONG, private_words=("norland",))
+    await runner.run_job(
+        runner.Job(sid, uid, TRACE, "ask", selection=selected, row_id=row.id), model, _search(WRONG)
+    )
+    assert model.privates == []
+    ((_, items),) = await store.checks_with_items(uid)
+    assert [i.verdict for i in items] == ["wrong"]

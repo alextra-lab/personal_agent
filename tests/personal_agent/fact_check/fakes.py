@@ -7,6 +7,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from importlib import resources
+from typing import Any
 
 from personal_agent.fact_check.pipeline import SearchResult
 from personal_agent.fact_check.rule import Reading
@@ -39,6 +40,10 @@ class FakeModel:
     chat_verdict: str = "contradicted"
     chat_quote: str | None = None
     raise_on_decide: tuple[int, Exception] | None = None
+    private_words: tuple[str, ...] = ()
+    private_error: Exception | None = None
+    privates: list[str] = field(default_factory=list)
+    on_first_decide: Any = None
     chats: list[tuple[str, str]] = field(default_factory=list)
     decisions: list[tuple[str, str, str]] = field(default_factory=list)
 
@@ -59,9 +64,18 @@ class FakeModel:
             )
         return json.dumps({"quote": quote, "verdict": self.chat_verdict})
 
+    async def private(self, statement: str) -> float:
+        """Say 0.9 for a statement that holds one of ``private_words`` and 0.02 for any other."""
+        self.privates.append(statement)
+        if self.private_error is not None:
+            raise self.private_error
+        return 0.9 if any(w in statement.lower() for w in self.private_words) else 0.02
+
     async def decide(self, passage: str, statement: str, today: str) -> Reading:
         """Return the stored probabilities of the passage that the marker names."""
         self.decisions.append((passage, statement, today))
+        if self.on_first_decide is not None and len(self.decisions) == 1:
+            await self.on_first_decide()
         if self.raise_on_decide and len(self.decisions) == self.raise_on_decide[0]:
             raise self.raise_on_decide[1]
         found = _MARK.search(passage)

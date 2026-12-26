@@ -422,6 +422,7 @@ _BY_GROUP: Mapping[str, tuple[str, ...]] = {
         "fact_check_daily_usd_per_user",
         "fact_check_enabled",
         "fact_check_for",
+        "fact_check_private_at",
         "fact_check_judge_model_key",
         "fact_check_model_key",
         "fact_check_ask_searches_per_day",

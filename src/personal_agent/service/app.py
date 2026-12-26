@@ -777,6 +777,9 @@ async def _process_chat_stream_background(
             # text of a local model as it is written; the final push below sends the rest.
             answer_stream = AnswerStream(session_id)
             answer_token = bind_answer_stream(answer_stream)
+            # FRE-2011: only an answer that the model gave counts for the facts check, not a caught error
+            # or an ended turn (output cap, broken tool call).
+            answer_ok = False
             try:
                 from personal_agent.orchestrator import Orchestrator
                 from personal_agent.orchestrator.channels import Channel
@@ -835,6 +838,7 @@ async def _process_chat_stream_background(
                 )
                 response_content = result.get("reply", "No response generated")
                 turn_result = result
+                answer_ok = not result.get("error_category")
                 error_category = result.get("error_category")
                 end_error_category = error_category if isinstance(error_category, str) else None
                 # FRE-1697: the orchestrator returns normally when a call spends its whole output
@@ -978,7 +982,8 @@ async def _process_chat_stream_background(
             # FRE-2011: the facts check of the answer, in the background, after the answer. Off by default.
             # It is tied to nothing in this request and never reaches the turn. The job decides again when
             # it starts (the user's setting, the living outline, an eval conversation).
-            schedule_fact_check(session_uuid, user_id, trace_id, probe_turn=probe_turn)
+            if answer_ok:
+                schedule_fact_check(session_uuid, user_id, trace_id, probe_turn=probe_turn)
 
             # FRE-1997: the very last statement of the try. A cancel (Stop, a gateway shutdown) leaves
             # no stamp on the record, so "no stamp" alone would read as "ended well" and start a

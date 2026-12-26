@@ -74,6 +74,28 @@ async def wait_for_idle(max_wait_s: float = MAX_IDLE_WAIT_S) -> None:
         await asyncio.sleep(_IDLE_POLL_S)
 
 
+#: The question of the privacy guard. It is asked with the same endpoint as the judge, on the chat deployment.
+PRIVATE_INSTRUCTIONS = (
+    "Is this statement about a private person or the user's own life (family, friends, health, work, home, "
+    "plans), and not about a public person, place, work, product or event?"
+)
+PRIVATE_CRITERIA = {
+    "yes": (
+        "The statement is about a private person or about the personal life of the user: family, friends, "
+        "health, work, home or plans."
+    ),
+    "no": "The statement is about a public person, place, work, product or event, or about a general fact.",
+}
+
+
+def _private_yes(body: Any) -> float:
+    answer = body["answers"]["v"]["probabilities"]
+    yes, no = float(answer["yes"]), float(answer["no"])
+    if abs(yes + no - 1.0) > 0.05 or not 0.0 <= yes <= 1.0:
+        raise ValueError("the probabilities do not add up to 1")
+    return yes
+
+
 def _probabilities(body: Any) -> Reading:
     answer = body["answers"]["v"]["probabilities"]
     reading = Reading(
@@ -143,9 +165,12 @@ class SlmClient:
         """The judge deployment. Read from the setting at each call."""
         return self._judge_fixed or _resolve(settings.fact_check_judge_model_key)
 
-    async def _post(self, target: _Deployment, path: str, body: dict[str, Any]) -> Any:
-        """Send one request in a BACKGROUND slot, after the live turns."""
-        await wait_for_idle()
+    async def _post(
+        self, target: _Deployment, path: str, body: dict[str, Any], *, wait: bool = True
+    ) -> Any:
+        """Send one request in a BACKGROUND slot, after the live turns (unless ``wait`` is false)."""
+        if wait:
+            await wait_for_idle()
         controller = get_inference_concurrency_controller()
         try:
             async with controller.request_slot(
@@ -194,6 +219,42 @@ class SlmClient:
             return str(data["choices"][0]["message"].get("content") or "")
         except (KeyError, IndexError, TypeError, AttributeError) as exc:
             raise ModelUnavailableError("bad_chat_answer") from exc
+
+    async def private(self, statement: str, *, wait: bool = True) -> float:
+        """Return the probability that a statement is about a private person or the user's own life.
+
+        The privacy guard of the facts check: a statement with a probability at or over the threshold is not
+        searched on the internet. It fails closed: an answer that is missing or not valid raises, so that no
+        search follows.
+
+        Args:
+            statement: The statement or the selected text.
+            wait: ``False`` for the request of a person (the route): the call does not wait for an idle model.
+
+        Returns:
+            The probability of ``yes``, from 0 to 1.
+
+        Raises:
+            ModelUnavailableError: The call failed or the answer has no valid probabilities.
+        """
+        chat = self._chat
+        body = {
+            "model": chat.model,
+            "cache_salt": uuid.uuid4().hex,
+            "state": {"statement": statement},
+            "questions": {
+                "v": {
+                    "type": "choice",
+                    "instructions": PRIVATE_INSTRUCTIONS,
+                    "criteria": PRIVATE_CRITERIA,
+                }
+            },
+        }
+        data = await self._post(chat, "/v1/systemone", body, wait=wait)
+        try:
+            return _private_yes(data)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ModelUnavailableError("bad_private_answer") from exc
 
     async def decide(self, passage: str, statement: str, today: str) -> Reading:
         """Judge one passage against one statement with the decision endpoint.

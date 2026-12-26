@@ -39,6 +39,8 @@ MAX_STATEMENT_CHARS = 400
 MAX_QUOTE_CHARS = 1_000
 MAX_QUERY_CHARS = 120
 MAX_FOUND_CHARS = MAX_PLAIN_CHARS
+#: A statement with this probability or more of being private is not searched (the default of the setting).
+DEFAULT_PRIVATE_AT = 0.3
 
 _ASSISTANT = re.compile(
     r"\b(assistant|language model|modèle de langage|knowledge (cutoff|base|update)|"
@@ -61,6 +63,10 @@ class Model(Protocol):
 
     def decide(self, passage: str, statement: str, today: str) -> Awaitable[Reading]:
         """Return the probabilities of the three choices for one passage."""
+        ...
+
+    def private(self, statement: str) -> Awaitable[float]:
+        """Return the probability that the statement is about a private person or the user's own life."""
         ...
 
 
@@ -174,6 +180,7 @@ class Counts:
     cost_usd: float = 0.0
     verdicts: dict[str, int] = field(default_factory=dict)
     reason: str = ""
+    private: int = 0
 
 
 def parse_split(raw: str, *, limit: int = MAX_STATEMENTS) -> list[Statement]:
@@ -395,6 +402,7 @@ async def check_answer(
     *,
     today: date | None = None,
     on_item: Callable[[ItemResult], Awaitable[None]] | None = None,
+    private_at: float | None = DEFAULT_PRIVATE_AT,
 ) -> list[ItemResult]:
     """Check each statement one after the other, inside the limits of the budget.
 
@@ -411,6 +419,10 @@ async def check_answer(
         limits: The thresholds of the judge.
         today: The date of today. Defaults to the UTC date.
         on_item: Called with each finished item, so that a crash later in the run keeps what is done.
+        private_at: The privacy guard. Before the query of a statement the local model says how likely it is
+            about a private person or the user's own life. At this value or more the statement is dropped: no
+            query, no search, nothing stored but ``counts.private``. ``None`` turns the guard off (a selection
+            that the person confirmed). A model that does not answer raises, so no search follows.
 
     Returns:
         The items, in the order of the statements.
@@ -419,6 +431,9 @@ async def check_answer(
     items: list[ItemResult] = []
     counts.statements = len(statements)
     for statement in statements:
+        if private_at is not None and await model.private(statement.statement) >= private_at:
+            counts.private += 1
+            continue
         refused = await budget.reserve()
         if refused is not None:
             counts.reason = refused

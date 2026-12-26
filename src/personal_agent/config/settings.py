@@ -202,6 +202,16 @@ class AppConfig(BaseSettings):
             "At most this many web searches for the automatic check of one answer (FRE-2011)."
         ),
     )
+    fact_check_private_at: float = Field(
+        default=0.3,
+        ge=0.0,
+        le=1.0,
+        description=(
+            "Privacy guard of the facts check: a statement that the local model finds this likely "
+            "(probability of yes) to be about a private person or the user's own life is not searched "
+            "on the internet. Lower is stricter (FRE-2011)."
+        ),
+    )
     fact_check_ask_searches_per_day: int = Field(
         default=10,
         ge=1,

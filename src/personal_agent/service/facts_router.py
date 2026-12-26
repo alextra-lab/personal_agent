@@ -16,6 +16,7 @@ Log lines carry counts and ids, never the text of a statement, a quote or a sour
 
 from __future__ import annotations
 
+import asyncio
 from collections import defaultdict
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
@@ -28,6 +29,7 @@ from personal_agent.config import settings
 from personal_agent.fact_check import corrections, runner, store
 from personal_agent.fact_check.plain import clean_plain
 from personal_agent.fact_check.quote import spans
+from personal_agent.fact_check.slm import SlmClient
 from personal_agent.fact_check.views import check_json, open_count
 from personal_agent.service.auth import RequestUser, get_request_user
 from personal_agent.telemetry import get_logger
@@ -57,6 +59,7 @@ class CheckBody(BaseModel):
     session_id: UUID
     message_id: str = Field(min_length=1, max_length=128)
     text: str = Field(min_length=MIN_SELECTION_CHARS, max_length=runner.MAX_SELECTION_CHARS)
+    confirm_private: bool = False
 
 
 class SettingsBody(BaseModel):
@@ -81,6 +84,15 @@ def _uuid(raw: str) -> UUID:
 
 def _refuse(status: int, code: str, message: str) -> HTTPException:
     return HTTPException(status_code=status, detail={"code": code, "message": message})
+
+
+#: How long the route waits for the privacy guard, in seconds.
+GUARD_TIMEOUT_S = 30.0
+
+
+async def _private_probability(selected: str) -> float:
+    """Ask the local model how likely a selected text is private. It raises when it cannot say."""
+    return await asyncio.wait_for(SlmClient().private(selected, wait=False), GUARD_TIMEOUT_S)
 
 
 async def _limits(user_id: UUID) -> dict[str, Any]:
@@ -205,11 +217,13 @@ async def decide_item(
 ) -> dict[str, Any]:
     """Store the decision of the caller on one item.
 
-    ``corrected`` stores the correction and gives it to the memory: the facts of that turn that cover the
-    statement take the correction as their text. The app pre-fills the ``found`` text of the item and sends it as
-    the correction when the person taps "Correct it". The server never uses ``found`` by itself: only text in the
-    body counts. The text is cleaned (no control characters, no Markdown, no links, at most 200 characters) before
-    it is stored. The stored message is not rewritten. ``memory_facts_corrected`` says how many facts the correction reached.
+    ``corrected`` stores the correction and gives it to the memory: ONE fact of that turn (the one that holds
+    most words of the statement; none on a tie) takes it as its text. A bare value goes into the sentence or
+    after "Correction:". The app shows the ``found`` text of the item, the person sees it and saves it (a tap
+    on "Correct it" or an edit), and the body carries it. The server never uses ``found`` by itself: only text
+    in the body counts. The text is cleaned (no control characters, no Markdown, no links, at most 200
+    characters). A later decision other than ``corrected`` gives the old text back to the memory. The stored
+    message is not rewritten. ``memory_facts_corrected`` says how many facts the correction reached (0 or 1).
 
     Args:
         item_id: The item.
@@ -235,8 +249,10 @@ async def decide_item(
         if correction is None:
             raise _refuse(422, "correction_needed", "Send the corrected value in `correction`.")
         reached = await _correct_memory(
-            request_user.user_id, check.message_id, item.statement, correction
+            request_user.user_id, check.message_id, item.id, item.statement, correction
         )
+    elif item.decision == "corrected":
+        await _restore_memory(request_user.user_id, check.message_id, item.id)
     changed = await store.set_decision(
         request_user.user_id, item.id, body.decision, correction, reached
     )
@@ -248,7 +264,9 @@ async def decide_item(
     return {"item": changed.as_json()}
 
 
-async def _correct_memory(user_id: UUID, turn_id: str, statement: str, correction: str) -> int:
+async def _correct_memory(
+    user_id: UUID, turn_id: str, item_id: UUID, statement: str, correction: str
+) -> int:
     """Give a correction to the memory. A fault is logged and the decision is stored all the same."""
     from personal_agent.service import app as app_module  # noqa: PLC0415
 
@@ -257,11 +275,31 @@ async def _correct_memory(user_id: UUID, turn_id: str, statement: str, correctio
         return 0
     try:
         return await corrections.apply_to_memory(
-            memory, user_id=user_id, turn_id=turn_id, statement=statement, correction=correction
+            memory,
+            user_id=user_id,
+            turn_id=turn_id,
+            item_id=item_id,
+            statement=statement,
+            correction=correction,
         )
     except Exception:  # noqa: BLE001 - the decision is in Postgres first and must not fail for Neo4j
         log.warning("fact_correction_memory_failed", turn_id=turn_id)
         return 0
+
+
+async def _restore_memory(user_id: UUID, turn_id: str, item_id: UUID) -> None:
+    """Give back the old text of the fact that the item corrected. A fault is logged, never raised."""
+    from personal_agent.service import app as app_module  # noqa: PLC0415
+
+    memory = app_module.memory_service
+    if memory is None:
+        return
+    try:
+        await corrections.restore_in_memory(
+            memory, user_id=user_id, turn_id=turn_id, item_id=item_id
+        )
+    except Exception:  # noqa: BLE001 - the decision is stored all the same
+        log.warning("fact_correction_restore_failed", turn_id=turn_id)
 
 
 @router.post("/check", status_code=202)
@@ -283,8 +321,8 @@ async def check_selection(
 
     Raises:
         HTTPException: 404 when the switch is off, or the conversation or answer is not the caller's.
-            403 ``lookup_off``. 409 ``no_lookup_outline``, ``ask_limit``, ``daily_limit`` or ``running``.
-            422 ``text_not_in_answer``.
+            403 ``lookup_off``. 409 ``no_lookup_outline``, ``ask_limit``, ``daily_limit``, ``private_text`` or ``running``.
+            503 ``private_check_failed`` (fail closed). 422 ``text_not_in_answer``.
     """
     _require_enabled()
     user_id = request_user.user_id
@@ -307,6 +345,32 @@ async def check_selection(
         >= settings.fact_check_ask_searches_per_day
     ):
         raise _refuse(409, "ask_limit", "This conversation used its checks on demand for today.")
+    if not body.confirm_private:
+        # The privacy guard. Fail closed: no answer of the model means no search. A selection is the person's
+        # own decision, so the person can send it anyway with ``confirm_private``.
+        try:
+            probability = await _private_probability(body.text)
+        except Exception as exc:  # noqa: BLE001 - one reason code, never the text
+            log.warning(
+                "fact_check_private_guard_failed",
+                session_id=str(body.session_id),
+                error_type=type(exc).__name__,
+            )
+            raise _refuse(
+                503,
+                "private_check_failed",
+                "The privacy check did not answer, so nothing was searched.",
+            ) from exc
+        if probability >= settings.fact_check_private_at:
+            log.info("fact_check_private_text", session_id=str(body.session_id))
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "private_text",
+                    "message": "This looks private, so it is not searched on the internet.",
+                    "confirm_field": "confirm_private",
+                },
+            )
     row = await store.begin_check(
         body.session_id, body.message_id, user_id, rerun=True, **runner.judge_fields()
     )

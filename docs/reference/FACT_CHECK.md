@@ -11,18 +11,27 @@ of FRE-2009. This page describes the server part.
    uses the background slot of the inference controller.
 2. The local model (`AGENT_FACT_CHECK_MODEL_KEY`, chat, no thinking) picks at most 3 checkable statements, the
    main claim first, each with an exact quote. Nothing to check means no row and no icon.
-3. For each statement the model writes a query. One search runs through the web search code (Exa and Brave, cost
+3. **Privacy guard.** Before it writes a query, the local model answers one question for each statement: is the
+   statement about a private person or the user's own life (family, friends, health, work, home, plans), and not
+   about a public person, place, work, product or event? At a probability of yes of `AGENT_FACT_CHECK_PRIVATE_AT`
+   (0.3) or more, the statement is dropped: no query, no search, no cost, nothing stored but a count (the log line
+   `fact_check_completed` has `private_dropped`). The guard fails closed: when the model gives no valid answer, no
+   search follows and the check ends `failed`. "Check this" asks the same question about the selected text and
+   answers 409 `private_text` ("This looks private, so it is not searched on the internet."). The person can send
+   it anyway with `confirm_private: true`, because a selection is their own decision. If the guard does not
+   answer, "Check this" answers 503 `private_check_failed`, and nothing is searched.
+4. For each statement the model writes a query. One search runs through the web search code (Exa and Brave, cost
    recorded with purpose `fact_check`). The best passage of 250 words from each of at most 6 different sites is
    kept. Archive hosts and links that are not http or https are dropped. Among equal matches a newer page comes
    first.
-4. The judge (`AGENT_FACT_CHECK_JUDGE_MODEL_KEY`, `POST /v1/systemone`, a new `cache_salt` for each call) reads
+5. The judge (`AGENT_FACT_CHECK_JUDGE_MODEL_KEY`, `POST /v1/systemone`, a new `cache_salt` for each call) reads
    passages 1 to 3 with the statement and today's date. The rule gives the verdict:
    * `wrong`: two sites contradict (probability at least `AGENT_FACT_CHECK_AGAINST`) and none supports
      (probability at least `AGENT_FACT_CHECK_FOR`). Before `wrong` stands, passages 4 to 6 can only remove it.
    * `values_differ`: the same, but the statement holds a quantity with a tolerance, a range or a rule of thumb
      (the type rule). Such a statement is never `wrong`.
    * `confirmed`: one source supports and none contradicts. `no_source`: nothing found. Else `unclear`.
-5. For `wrong` and `values_differ` the chat model picks the deciding sentence from a contradicting passage. The
+6. For `wrong` and `values_differ` the chat model picks the deciding sentence from a contradicting passage. The
    quote stays only if it is in that passage. The verdict never changes here.
 
 Page text is untrusted data. It goes only into the `passage` field of the judge request and into the
@@ -41,6 +50,7 @@ only.
 | `AGENT_FACT_CHECK_JUDGE_MODEL_KEY` | `qwen4-35b-a3b` | Judge deployment. Must be local. The key is stored with each check. |
 | `AGENT_FACT_CHECK_AGAINST` | `0.5` | Probability at which a passage counts as against. |
 | `AGENT_FACT_CHECK_FOR` | `0.9` | Probability at which a passage counts as for. |
+| `AGENT_FACT_CHECK_PRIVATE_AT` | `0.3` | Privacy guard: a statement at this probability of yes or more is not searched. Lower is stricter. |
 
 The study fixed 0.9 and 0.9. The 20 fixtures give the same verdicts at 0.5 against and at 0.9 against. Compare other judges by changing the key and the thresholds. No code changes.
 
@@ -65,14 +75,36 @@ Migration `0064_fact_checks.sql` (mirrored in `init.sql`): `fact_settings`, `fac
 
 ## Correction and the memory
 
-`corrected` needs a correction text in the body (the route answers 422 `correction_needed` when it is empty). The app pre-fills the `found` text and sends it when the person taps "Correct it"; the server never uses `found` by itself. Both `found` and the correction are cleaned (no control characters, no Markdown, no links, at most 200 characters). The route stores the correction on the item. The stored message is not rewritten. The memory gets the
-correction in two places: at once, the `:Fact` nodes of that turn whose text covers the statement take the correction
-as their text (the old text stays in `content_before_correction`); and the consolidator, which writes the facts
-of a turn later, replaces a matching extracted fact before it writes it.
+`corrected` needs a correction text in the body (the route answers 422 `correction_needed` when it is empty). The
+app shows the `found` text of the item and pre-fills it. A sentence of a web page reaches the memory only after
+the person saw it and saved it: a tap on "Correct it" or an edit sends it as `correction`. The server never uses
+`found` by itself. Both `found` and the correction are cleaned (no control characters, no Markdown, no links, at
+most 200 characters). The route stores the correction on the item. The stored message is not rewritten.
+
+The memory gets the correction in two places:
+
+* At once: of the `:Fact` nodes of that turn, ONE takes the correction as its text. It is the fact with the
+  highest share of the words of the statement (at least 60 percent and two words). When two facts tie, none
+  changes. The match reads `coalesce(content_before_correction, content)`, so a second correction finds the same
+  fact and replaces the first. The old text stays in `content_before_correction`, and the fact keeps the item id
+  in `corrected_by`. When the decision leaves "corrected" (`kept`, `unimportant`, `open`), the old text comes back.
+* Later: the consolidator, which writes the facts of a turn after it, applies the same choice and the same
+  composition to the extracted facts before it writes them.
+
+A bare value (at most three words, such as "1889") does not become the whole fact. When the fact holds exactly one
+number and the value starts with a number, the value replaces that number in the sentence. Otherwise the fact
+becomes "<statement> Correction: <value>".
 
 It does not reach: the summary and assistant text of the `Turn` node, message passages and embeddings, entity
 descriptions, facts of other turns that repeat the claim, a fact worded so differently that fewer than 60 percent
 of the statement words are in it, and the text of the conversation.
+
+## Live check of the judge
+
+`scripts/eval/fact_check_live_fixtures.py <path of fixtures.jsonl>` runs the 20 fixtures of the study (not in the
+repo) on the live local judge, with and without the `today` field, and prints the verdicts that differ from the
+expected ones. With `--guard` it also prints the probabilities of the privacy guard for a few invented statements.
+It makes 120 judge calls on the local model and nothing else.
 
 ## Deploy order
 
@@ -87,5 +119,6 @@ of the statement words are in it, and the text of the conversation.
   is not a guarantee.
 * One model call can still overlap a new turn: the check waits for an idle model before each call, but a turn
   can start during the call.
-* Only the streaming chat path queues a check. The synchronous `/chat` path does not.
+* Only the streaming chat path queues a check, and only after an answer that the model gave (not after a caught error, an output cap or a broken tool call). The synchronous `/chat` path does not queue one.
+* The user setting is read again before each search, so "off" stops a running job at its next search.
 * "Check this" has its own counter (one search each, at most 10 for a conversation and day). Only the daily USD limit of the user also stops it.

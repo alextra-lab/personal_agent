@@ -334,61 +334,77 @@ async def test_a_fault_in_the_corrections_never_fails_the_consolidation(
     assert await corrections.apply_to_extraction(UUID(int=7), "t", facts) == facts
 
 
-class _Result:
-    def __init__(self, rows: list[dict[str, Any]]) -> None:
-        self._rows = rows
+@pytest.mark.parametrize(
+    ("statement", "texts", "expected"),
+    [
+        (
+            "The pump needs a 12 millimetre hose.",
+            ["The Kestrel pump needs a 12 millimetre hose.", "Tea is green."],
+            0,
+        ),
+        # the highest share wins, even when two facts pass the threshold
+        (
+            "The Kestrel pump needs a 12 millimetre hose and a clamp.",
+            [
+                "The Kestrel pump needs a 12 millimetre hose.",
+                "The Kestrel pump needs a 12 millimetre hose and a clamp.",
+            ],
+            1,
+        ),
+        # a tie: none changes
+        (
+            "The pump needs a 12 millimetre hose.",
+            ["The pump needs a 12 millimetre hose.", "The pump needs a 12 millimetre hose."],
+            None,
+        ),
+        ("The pump needs a 12 millimetre hose.", ["Tea is green.", "Coffee is brown."], None),
+        ("Paris", ["Paris is in France."], None),
+        ("", ["anything"], None),
+    ],
+)
+def test_one_fact_is_chosen_the_highest_share_and_none_on_a_tie(
+    statement: str, texts: list[str], expected: int | None
+) -> None:
+    assert corrections.choose(statement, texts) == expected
 
-    async def data(self) -> list[dict[str, Any]]:
-        return self._rows
 
-    async def single(self) -> dict[str, Any] | None:
-        return self._rows[0] if self._rows else None
-
-
-class _Session:
-    def __init__(self, facts: list[dict[str, str]]) -> None:
-        self.facts = facts
-        self.queries: list[tuple[str, dict[str, Any]]] = []
-
-    async def __aenter__(self) -> _Session:
-        return self
-
-    async def __aexit__(self, *exc: object) -> None:
-        return None
-
-    async def run(self, query: str, **params: Any) -> _Result:
-        self.queries.append((query, params))
-        if query.lstrip().startswith("MATCH"):
-            return _Result(self.facts)
-        return _Result([{"changed": len(params["ids"])}])
-
-
-@pytest.mark.asyncio
-async def test_the_memory_changes_only_the_matching_facts_of_the_owners_turn() -> None:
-    from personal_agent.memory.service import MemoryService
-
-    memory = MemoryService.__new__(MemoryService)
-    session = _Session(
-        [
-            {"fact_id": "f1", "content": "Hana Verrin is the current Prime Minister of Norland."},
-            {"fact_id": "f2", "content": "The user likes green tea."},
-        ]
-    )
-    memory.driver = SimpleNamespace(session=lambda: session)  # type: ignore[assignment]
-    memory.connected = True
-    uid = UUID(int=9)
-    changed = await corrections.apply_to_memory(
-        memory,
-        user_id=uid,
-        turn_id="turn-1",
-        statement="The current Prime Minister of Norland is Hana Verrin.",
-        correction="Oren Taldis is the Prime Minister of Norland.",
-    )
-    assert changed == 1
-    read, write = session.queries
-    assert "user_id: $user_id" in read[0] and read[1]["user_id"] == str(uid)
-    assert write[1]["ids"] == ["f1"] and "user_id: $user_id" in write[0]
-    assert "content_before_correction" in write[0]
+@pytest.mark.parametrize(
+    ("original", "correction", "expected"),
+    [
+        # a sentence is the new text
+        (
+            "The tower opened in 1887.",
+            "The tower opened in 1889, for the fair.",
+            "The tower opened in 1889, for the fair.",
+        ),
+        # a bare value goes into the sentence when the old value occurs once
+        ("The tower opened in 1887.", "1889", "The tower opened in 1889."),
+        ("The hose is 12 mm wide.", "16 mm", "The hose is 16 mm wide."),
+        # two numbers: the old value is not known, so the statement plus the value
+        (
+            "The tower opened in 1887 and is 300 m tall.",
+            "1889",
+            "The tower opened in 1889. Correction: 1889",
+        ),
+        # a bare value that is not a number
+        (
+            "The capital of Norland is Altis.",
+            "Brenn",
+            "The capital of Norland is Altis. Correction: Brenn",
+        ),
+        # the unit of the value is not in the sentence
+        ("The hose is 12 wide.", "16 mm", "The hose is 12 wide. Correction: 16 mm"),
+    ],
+)
+def test_a_bare_value_never_becomes_the_whole_fact(
+    original: str, correction: str, expected: str
+) -> None:
+    statement = {
+        "The tower opened in 1887 and is 300 m tall.": "The tower opened in 1889.",
+        "The capital of Norland is Altis.": "The capital of Norland is Altis.",
+        "The hose is 12 wide.": "The hose is 12 wide.",
+    }.get(original, original)
+    assert corrections.compose(statement, original, correction) == expected
 
 
 # -- the icon -------------------------------------------------------------------------------------------------------------
@@ -480,3 +496,19 @@ async def test_the_event_is_a_state_delta_with_the_key_fact_check() -> None:
         "session_id": "s1",
         "seq": None,
     }
+
+
+def test_the_stream_queues_a_check_only_after_a_good_answer() -> None:
+    """The check is queued behind ``answer_ok``: set only by an orchestrator result with no error category."""
+    import inspect
+
+    from personal_agent.service import app
+
+    stream = inspect.getsource(app._process_chat_stream_background)
+    assert stream.count("answer_ok") == 3
+    start = stream.index("answer_ok = False")
+    good = stream.index('answer_ok = not result.get("error_category")')
+    caught = stream.index("chat_stream.orchestrator_failed")
+    queue = stream.index("schedule_fact_check(")
+    assert start < stream.index("handle_user_request(") < good < caught < queue
+    assert stream[:queue].rstrip().endswith("if answer_ok:")

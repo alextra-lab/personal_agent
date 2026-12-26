@@ -141,12 +141,15 @@ class DbBudget:
         self._trigger = trigger
 
     async def reserve(self) -> str | None:
-        """Take one search. ``None`` when allowed, else ``search_limit``, ``ask_limit`` or ``daily_limit``.
+        """Take one search. ``None`` when allowed, else ``not_allowed``, ``search_limit``, ``ask_limit`` or ``daily_limit``.
 
         A check on demand has its own counter (one search each, at most
         ``fact_check_ask_searches_per_day`` for the conversation and day). The 3 searches of an answer
         are for the automatic check only.
         """
+        # The person can turn the lookup off while a job runs: read the setting again before each search.
+        if not await _may_search(self._session_id, self._user_id, self._trigger):
+            return "not_allowed"
         if self._trigger == "ask":
             return await store.reserve_ask_search(
                 self._check_id,
@@ -201,13 +204,18 @@ async def _wait_for_answer(job: Job) -> store.AnswerRow | None:
         await asyncio.sleep(ANSWER_POLL_S)
 
 
-async def _allowed(job: Job) -> bool:
-    """Tell whether the job may run now: the switch, the user's setting and the outline rule."""
+async def _may_search(session_id: UUID, user_id: UUID, trigger: store.Origin) -> bool:
+    """Tell whether the check may go on now: the switch, the user's setting and the outline rule."""
     if not settings.fact_check_enabled:
         return False
-    if not lookup_allows(await store.get_lookup(job.user_id), job.trigger):
+    if not lookup_allows(await store.get_lookup(user_id), trigger):
         return False
-    return not await store.outline_in_session(job.session_id, job.user_id)
+    return not await store.outline_in_session(session_id, user_id)
+
+
+async def _allowed(job: Job) -> bool:
+    """Tell whether the job may run now."""
+    return await _may_search(job.session_id, job.user_id, job.trigger)
 
 
 async def run_job(job: Job, model: Model | None = None, search: Any = None) -> None:
@@ -263,6 +271,9 @@ async def run_job(job: Job, model: Model | None = None, search: Any = None) -> N
                     counts,
                     current_limits(),
                     on_item=keep,
+                    # A selection is the person's own decision (the route asked the guard and the person
+                    # may have confirmed): only the automatic check guards each statement.
+                    private_at=settings.fact_check_private_at if job.trigger == "auto" else None,
                 )
             state, reason = ("failed", counts.reason) if counts.reason else ("done", "")
     except _Stop as stop:
@@ -289,6 +300,7 @@ async def run_job(job: Job, model: Model | None = None, search: Any = None) -> N
             searches=counts.searches,
             judge_calls=counts.judge_calls,
             chat_calls=counts.chat_calls,
+            private_dropped=counts.private,
             loops=counts.loops,
             verdicts=counts.verdicts,
             cost_usd=round(counts.cost_usd, 6),

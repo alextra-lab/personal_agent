@@ -267,6 +267,37 @@ class AppConfig(BaseSettings):
         ),
     )
 
+    pictures_enabled: bool = Field(
+        default=False,
+        description=(
+            "True turns on pictures in the chat (FRE-2006): the skill show-pictures reveals the tool "
+            "show_pictures, which searches Brave Image Search (safe search strict), fetches the "
+            "pictures on the server, stores each one new as WebP, and serves them to the owner of the "
+            "conversation only. It needs migration 0066, AGENT_BRAVE_API_KEY with the Images endpoint "
+            "in its plan, and a gateway restart. False: no tool, no skill line and no route works, and "
+            "the first prompt is the same as before."
+        ),
+    )
+    pictures_retention_days: int = Field(
+        default=90,
+        ge=1,
+        le=365,
+        description=(
+            "Days that a stored picture is kept (FRE-2006). A sweep deletes the row and its bytes "
+            "after this time, and at once when the conversation was purged by the session retention."
+        ),
+    )
+    pictures_deadline_seconds: int = Field(
+        default=10,
+        ge=3,
+        le=14,
+        description=(
+            "Total time limit of one show_pictures call: the image searches and every download "
+            "(FRE-2006). A picture that is not ready then keeps its place as a title and a link. Keep "
+            "it below the 15 s of the whole answer, because the model first reads the skill."
+        ),
+    )
+
     # Telemetry
     log_dir: Path = Field(default=Path("telemetry/logs"), description="Log directory path")
     log_level: str = Field(

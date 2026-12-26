@@ -10,6 +10,10 @@ import { VisibilityIcon } from './ConversationVisibility';
 import { getSessionSeenAt, markSessionSeen, sessionStateOf } from '@/lib/session-seen';
 import type { SessionState } from '@/lib/session-seen';
 import { OutlinesNavLink } from './OutlinesNavLink';
+import { FactsNavLink } from './FactsNavLink';
+import { WarnGlyph } from './FactIcons';
+import { getOpenFacts } from '@/lib/facts';
+import type { OpenFacts } from '@/lib/facts';
 
 interface SessionListProps {
   currentSessionId?: string;
@@ -54,6 +58,21 @@ export function SessionList({ currentSessionId, onSelect }: SessionListProps) {
   const [query, setQuery] = useState('');
   const term = query.trim();
   const lastFetchAt = useRef(0);
+  // FRE-2011: open facts of all conversations. Null while unknown or when the server switch is off.
+  const [openFacts, setOpenFacts] = useState<OpenFacts | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    getOpenFacts()
+      .then((open) => {
+        if (!cancelled) setOpenFacts(open.enabled ? open : null);
+      })
+      .catch(() => {
+        // No entry and no marks when the answer fails.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Runs on open (parent re-mounts when drawer opens) and again when the search text changes.
   // An empty box lists the recent sessions at once. Search text waits for a pause in typing.
@@ -157,10 +176,22 @@ export function SessionList({ currentSessionId, onSelect }: SessionListProps) {
               <button
                 onClick={() => handleSelect(s.session_id)}
                 className={[
-                  'block w-full text-left px-4 py-3 border-b border-line hover:bg-surface transition-colors',
+                  'relative block w-full text-left px-4 py-3 border-b border-line hover:bg-surface transition-colors',
                   isActive ? 'bg-surface' : '',
+                  openFacts?.counts[s.session_id] ? 'pr-16' : '',
                 ].join(' ')}
               >
+                {/* FRE-2011: a red mark with the number of open facts. No green here: the list stays calm. */}
+                {openFacts?.counts[s.session_id] ? (
+                  <span
+                    data-testid="session-facts-mark"
+                    aria-label={`${openFacts.counts[s.session_id]} facts to review`}
+                    className="absolute right-4 top-3 inline-flex items-center gap-1 text-sm font-bold text-bad"
+                  >
+                    <WarnGlyph size={16} />
+                    {openFacts.counts[s.session_id]}
+                  </span>
+                ) : null}
                 <p className={['text-sm font-medium truncate', isActive ? 'text-ink' : 'text-ink-muted'].join(' ')}>
                   {s.session_label ?? s.title ?? '(empty session)'}
                   {/* FRE-674: the group sign shows for Group only; Private is the default. */}
@@ -211,6 +242,7 @@ export function SessionList({ currentSessionId, onSelect }: SessionListProps) {
     <div className="flex flex-col flex-1 min-h-0">
       {/* FRE-2004: the Outlines link sits here, not in the drawer of StreamingChat, which FRE-674 changes. */}
       <OutlinesNavLink onNavigate={onSelect} />
+      <FactsNavLink open={openFacts} onNavigate={onSelect} />
       <div className="px-4 py-2 border-b border-line">
         <input
           type="search"

@@ -11,6 +11,7 @@ import { LAST_SESSION_KEY } from '@/lib/session';
 import { useAgentStream } from '@/hooks/useAgentStream';
 import { useQueuedMessages } from '@/hooks/useQueuedMessages';
 import { useSeshatEffort } from '@/hooks/useSeshatEffort';
+import { FactsContext, useSessionFacts } from '@/hooks/useSessionFacts';
 import { useConversationVisibility } from '@/hooks/useConversationVisibility';
 import {
   VisibilityControl,
@@ -30,9 +31,11 @@ import { QuestionCard } from './QuestionCard';
 import { BudgetDeniedCard } from './BudgetDeniedCard';
 import { ChatInput, type RestoredDraft } from './ChatInput';
 import { ChatMessage } from './ChatMessage';
+import { CheckThis } from './CheckThis';
 import { ClassifiedErrorCard } from './ClassifiedErrorCard';
 import { DecisionCard } from './DecisionCard';
 import { DevJobCard } from './DevJobCard';
+import { FactsHeaderIcon } from './FactsHeaderIcon';
 import { LocationConsent } from './LocationConsent';
 import { ObserveLink } from './ObserveLink';
 import { PhaseIndicator } from './PhaseIndicator';
@@ -120,6 +123,8 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
 
   // FRE-1997: messages sent while a turn runs. The server keeps them; this is its list.
   const queue = useQueuedMessages(sessionId);
+  // FRE-2011: the checks of this conversation. `facts` is null while the switch is off.
+  const { api: facts, applyEvent: applyFactCheck } = useSessionFacts(sessionId);
 
   const {
     messages,
@@ -166,6 +171,7 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
       if (isAtEnd()) sentPendingRef.current = true;
     },
     onTurnRunning: (text, attachments) => handleQueue(text, attachments),
+    onFactCheck: applyFactCheck,
   });
 
   // ADR-0157 D2: the Seshat effort level. The server holds it; this hook shows it, writes a
@@ -539,6 +545,7 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
   };
 
   return (
+    <FactsContext.Provider value={facts}>
     <div className="relative flex flex-col h-full bg-bg text-ink">
       {/* Tool-approval modal — rendered above everything else (z-50) */}
       {pendingApproval !== null && (
@@ -670,6 +677,9 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
           </span>
         </div>
 
+        <div className="flex flex-shrink-0 items-center">
+          {/* FRE-2011: the facts icon. Its 44 px target reaches into the header padding. */}
+          <FactsHeaderIcon />
         {messages.length > 0 ? (
           <button
             onClick={handleNewConversation}
@@ -685,6 +695,7 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
           // Symmetric spacer so the title stays centred when there's no New button.
           <div className="w-8 h-8 flex-shrink-0" aria-hidden="true" />
         )}
+        </div>
       </header>
 
       {visibility.refusal !== null && <VisibilityRefusalLine stored={visibility.refusal.stored} />}
@@ -940,6 +951,8 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
           </>
         )}
         </div>
+        {/* FRE-2010: "Check this" shows while text of an answer is selected. */}
+        <CheckThis />
         <ChatInput
           onSend={handleSend}
           // Block Send only while a decision is pending; streaming shows Stop,
@@ -973,5 +986,6 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
         />
       </footer>
     </div>
+    </FactsContext.Provider>
   );
 }

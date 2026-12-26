@@ -33,6 +33,15 @@
      value failed in light mode ~3.3:1). */
   --accent: 168 80 46;       /* #a8502e */
   --accent-hover: 143 66 38; /* #8f4226 */
+  /* Facts check (FRE-2011): red for a wrong fact, green for a confirmed one, amber for "sources differ".
+     Each text colour reaches 4.5:1 on --bg, --surface and on its own tint (-bg), in both themes
+     (e2e/facts.spec.ts measures it). */
+  --bad: 180 22 27;          /* #b4161b */
+  --bad-bg: 251 233 231;     /* #fbe9e7 */
+  --ok: 31 112 68;           /* #1f7044 */
+  --ok-bg: 230 243 235;      /* #e6f3eb */
+  --warn: 107 74 0;          /* #6b4a00 */
+  --warn-bg: 244 239 226;    /* #f4efe2 */
 }
 
 .dark {
@@ -46,6 +55,12 @@
   --ink-muted: 154 166 182;  /* #9aa6b6 */
   --accent: 209 130 106;     /* #d1826a */
   --accent-hover: 226 161 136; /* #e2a188 */
+  --bad: 255 138 133;        /* #ff8a85 */
+  --bad-bg: 74 37 48;        /* #4a2530 */
+  --ok: 111 208 154;         /* #6fd09a */
+  --ok-bg: 30 66 58;         /* #1e423a */
+  --warn: 240 196 110;       /* #f0c46e */
+  --warn-bg: 66 56 38;       /* #423826 */
 }
 
 /* FRE-1425: THEME_INIT_SCRIPT (src/lib/theme.ts) adds this class for the two
@@ -119,4 +134,27 @@ body {
 :root {
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* --------------------------------------------------------------------------
+   Facts check marks in a rendered answer (FRE-2011, src/lib/fact-marks.ts).
+   Shape carries the meaning as well as colour: an underline marks a fact to review;
+   a crossed-out old value with a bold new value marks a correction.
+   -------------------------------------------------------------------------- */
+.fact-mark {
+  background-color: rgb(var(--bad-bg));
+  color: inherit;
+  border-bottom: 2px solid rgb(var(--bad));
+  border-radius: 3px;
+  padding: 0 2px;
+}
+
+.fact-corrected .fact-old {
+  color: rgb(var(--ink-muted));
+  text-decoration: line-through;
+}
+
+.fact-corrected .fact-new {
+  color: rgb(var(--ok));
+  font-weight: 650;
 }

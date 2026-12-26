@@ -19,6 +19,7 @@ vi.mock('@/lib/agui-client', () => ({
   authHeaders: () => ({}),
   BudgetDeniedError: class BudgetDeniedError extends Error {},
   TurnRunningError: agui.TurnRunningError,
+  VisibilityFixedError: class VisibilityFixedError extends Error {},
   connectWebSocket: vi.fn((_s: string, onEvent: (e: unknown) => void, _e: unknown, opts?: object) => {
     capturedOnEvent = onEvent;
     capturedOpts = opts;

@@ -65,7 +65,11 @@ from personal_agent.tools.types import ToolDefinition, ToolParameter, ToolResult
 # 62,617 on. The limit is the new size plus 3.
 # FRE-2005: the web_search rule is 40 characters longer (about 10 tokens on every call). Measured gain:
 # a search before the answer in 58 of 60 fact questions, 24 before, and none in 20 that need none.
-LIMIT_CHARS = 62_660
+# FRE-2006: pictures in the chat. The fixture sets ``pictures_enabled``: the skill adds one catalog line and one
+# name in the ``read_skill`` list, 150 characters in all (about 38 tokens on every call). Measured 62,657
+# before and 62,807 after. The tool is skill-provided, so its definition is not in the first call. The limit
+# is the new size plus 3.
+LIMIT_CHARS = 62_810
 
 # Measured on 2026-12-22 (FRE-1944): the production configuration (this start without
 # ``expand_tool_result``, 61,318 characters) over the 15,652 input tokens of the owner's first call
@@ -147,6 +151,8 @@ def owner_registry(monkeypatch: pytest.MonkeyPatch) -> Iterator[ToolRegistry]:
     # FRE-2004: the owner's start with the living outline on. The name list of `read_skill` is built when
     # the module loads, so the switch needs the rebuilt tool.
     monkeypatch.setattr(settings, "outline_enabled", True)
+    # FRE-2006: the same for the pictures skill.
+    monkeypatch.setattr(settings, "pictures_enabled", True)
     monkeypatch.setattr(
         read_skill_module, "read_skill_tool", read_skill_module.build_read_skill_tool()
     )

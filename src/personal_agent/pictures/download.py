@@ -68,11 +68,14 @@ def is_fetchable_url(url: str) -> bool:
     )
 
 
-def make_picture_client(*, timeout_seconds: float) -> httpx.AsyncClient:
+def make_picture_client(
+    *, timeout_seconds: float, transport: httpx.AsyncBaseTransport | None = None
+) -> httpx.AsyncClient:
     """Build the guarded client for the downloads of one tool call.
 
     Args:
         timeout_seconds: The time limit of each phase of a request.
+        transport: A transport for tests (a fake server). Production passes none.
 
     Returns:
         A client that follows at most 3 redirects, with the domain guard and the private-target
@@ -87,6 +90,7 @@ def make_picture_client(*, timeout_seconds: float) -> httpx.AsyncClient:
             "Accept": "image/webp,image/jpeg,image/png,image/*;q=0.8",
         },
         event_hooks={"request": [_reject_private_targets]},
+        transport=transport,
     )
 
 

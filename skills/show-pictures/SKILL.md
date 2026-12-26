@@ -1,8 +1,8 @@
 ---
 name: show-pictures
 description: >-
-  Shows pictures in the chat, a row under the answer with the source of each. Use when the person
-  asks to see something ("show me", "pictures of", "what does it look like"). Not for decoration.
+  Shows pictures in the chat, with the source of each. Use when the person asks to see something.
+  Not for decoration.
 metadata:
   provides-tools: show_pictures
   requires-setting: pictures_enabled

@@ -702,6 +702,7 @@ CREATE TABLE IF NOT EXISTS fact_items (
     correction    TEXT CHECK (correction IS NULL OR length(correction) <= 1000),
     decided_at    TIMESTAMPTZ,
     memory_facts_corrected INTEGER NOT NULL DEFAULT 0,
+    judges        JSONB,
     created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     UNIQUE (check_id, n)
 );

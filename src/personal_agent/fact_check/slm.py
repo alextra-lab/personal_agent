@@ -46,6 +46,9 @@ CRITERIA: dict[str, str] = {
 }
 
 _CALL_TIMEOUT_S = 120.0
+#: The second judge of the trial: seconds for its first call (it may sleep after 60 s idle) and for each call after.
+SECOND_FIRST_CALL_S = 10.0
+SECOND_NEXT_CALL_S = 5.0
 _SLOT_WAIT_S = 300.0
 #: How long a call waits for a live turn to end, and how often it looks.
 _IDLE_POLL_S = 1.0
@@ -165,9 +168,18 @@ class SlmClient:
         return self._judge_fixed or _resolve(settings.fact_check_judge_model_key)
 
     async def _post(
-        self, target: _Deployment, path: str, body: dict[str, Any], *, wait: bool = True
+        self,
+        target: _Deployment,
+        path: str,
+        body: dict[str, Any],
+        *,
+        wait: bool = True,
+        deadline_s: float | None = None,
     ) -> Any:
-        """Send one request in a BACKGROUND slot, after the live turns (unless ``wait`` is false)."""
+        """Send one request in a BACKGROUND slot, after the live turns (unless ``wait`` is false).
+
+        ``deadline_s`` bounds the request itself (not the wait for a live turn or for a slot).
+        """
         if wait:
             await wait_for_idle()
         controller = get_inference_concurrency_controller()
@@ -175,8 +187,11 @@ class SlmClient:
             async with controller.request_slot(
                 target.key, priority=InferencePriority.BACKGROUND, timeout=_SLOT_WAIT_S
             ):
-                async with create_guarded_http_client(timeout=_CALL_TIMEOUT_S) as client:
-                    response = await client.post(f"{target.origin}{path}", json=body)
+                async with asyncio.timeout(deadline_s):
+                    async with create_guarded_http_client(
+                        timeout=deadline_s or _CALL_TIMEOUT_S
+                    ) as client:
+                        response = await client.post(f"{target.origin}{path}", json=body)
         except ModelUnavailableError:
             raise
         except Exception as exc:  # noqa: BLE001 - one reason code is enough, never the text
@@ -255,7 +270,9 @@ class SlmClient:
         except (KeyError, TypeError, ValueError) as exc:
             raise ModelUnavailableError("bad_private_answer") from exc
 
-    async def decide(self, passage: str, statement: str) -> Reading:
+    async def decide(
+        self, passage: str, statement: str, *, deadline_s: float | None = None
+    ) -> Reading:
         """Judge one passage against one statement with the decision endpoint.
 
         The page text goes only into ``state.passage``. The state holds nothing else but the statement.
@@ -263,6 +280,7 @@ class SlmClient:
         Args:
             passage: One passage (untrusted page text).
             statement: The statement.
+            deadline_s: The longest time of the request, or ``None`` for the default of the client.
 
         Returns:
             The probabilities of the three choices.
@@ -279,8 +297,45 @@ class SlmClient:
                 "v": {"type": "choice", "instructions": INSTRUCTIONS, "criteria": CRITERIA}
             },
         }
-        data = await self._post(judge, "/v1/systemone", body)
+        data = await self._post(judge, "/v1/systemone", body, deadline_s=deadline_s)
         try:
             return _probabilities(data)
         except (KeyError, TypeError, ValueError) as exc:
             raise ModelUnavailableError("bad_decision_answer") from exc
+
+
+class SecondJudgeClient:
+    """The second judge of the trial: the decision endpoint of one deployment, with short deadlines.
+
+    The first call has :data:`SECOND_FIRST_CALL_S` seconds (the model may sleep), each call after it
+    :data:`SECOND_NEXT_CALL_S`. A call that is late or fails raises :class:`ModelUnavailableError`.
+    Make one client for each run.
+
+    Args:
+        key: The key of the deployment in ``config/models.yaml``.
+
+    Raises:
+        ModelUnavailableError: The deployment is unknown, not local, or has no endpoint.
+    """
+
+    def __init__(self, key: str) -> None:
+        """Resolve the deployment now, so that a wrong key shows before the first call."""
+        self._client = SlmClient(judge_key=key)
+        self._calls = 0
+
+    async def decide(self, passage: str, statement: str) -> Reading:
+        """Judge one passage against one statement within the deadline of this call.
+
+        Args:
+            passage: One passage (untrusted page text).
+            statement: The statement.
+
+        Returns:
+            The probabilities of the three choices.
+
+        Raises:
+            ModelUnavailableError: The call failed, was late, or the answer has no probabilities.
+        """
+        deadline = SECOND_FIRST_CALL_S if self._calls == 0 else SECOND_NEXT_CALL_S
+        self._calls += 1
+        return await self._client.decide(passage, statement, deadline_s=deadline)

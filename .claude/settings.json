@@ -1,7 +1,6 @@
 {
   "promptSuggestionEnabled": false,
   "env": {
-    "CLAUDE_CODE_ENABLE_TELEMETRY": "0",
     "CLAUDE_CODE_ATTRIBUTION_HEADER": "0"
   },
   "attribution": {
@@ -138,6 +137,18 @@
           {
             "type": "command",
             "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/_dispatch.sh nudge-discussion-mode.sh open"
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "startup|clear|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/_dispatch.sh session-state.sh open",
+            "timeout": 60
           }
         ]
       }

@@ -7,7 +7,6 @@ Active project plans, tracking, and session history.
 ```
 ./
 ├── OWNER_CONSOLE.md         # Owner's standing directives + trust ladder (start here)
-├── LAST_SESSION.md          # Last session's conversational overlay
 ├── DEV_TRACKER.md           # Linear workspace links
 ├── PHASE_*.md               # Active phase sub-plans
 ├── VELOCITY_TRACKING.md     # Development velocity metrics
@@ -31,7 +30,7 @@ Plans track *what* and *when*; specs and ADRs track *how* and *why*.
 ## Session Logs
 
 > **Dormant.** The last log is dated 2026-04-16. Do not write new ones: the reasoning goes on the
-> Linear ticket, and the session overlay goes in `LAST_SESSION.md`. Kept for history.
+> Linear ticket. Kept for history.
 
 ### When to Create
 

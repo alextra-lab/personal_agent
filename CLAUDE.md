@@ -121,7 +121,7 @@ weeks, costs context on every session, and disagrees with the real source. Inste
 | What are we doing next, in order? | The owner, with master. `Approved` tickets in Linear, overlaid by `docs/plans/OWNER_CONSOLE.md` (the owner's standing directives) |
 | How does work get built and shipped? | `.claude/skills/master/SKILL.md`: master starts one `builder` worker per ticket (FRE-1798) |
 | What may a session do without asking? | The trust ladder in `docs/plans/OWNER_CONSOLE.md` — a grant exists only if it is recorded there (ADR-0131 D3) |
-| What did the last session decide? | `docs/plans/LAST_SESSION.md` |
+| What did the last session decide? | The ticket's comments, and master's handoff file (`.claude/skills/lifecycle-rules.md` § Handoff) |
 | What shipped, and when? | `git log` |
 | Why was this decided? | The Linear ticket's comments |
 | What is ADR-XXXX's status? | That ADR's own `Status:` header (`docs/architecture_decisions/`) |

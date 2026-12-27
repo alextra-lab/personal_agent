@@ -15,6 +15,17 @@ Directive — `- [YYYY-MM-DD · owner | relayed <session-date>] <text> · Retire
 "When no longer needed" is not a retirement condition and the directive is refused.
 Ladder row — class · level · dated grant · promotes-when · demotes-when.
 
+## Objectives
+
+Approved by the owner on 2026-12-27: "All approved". Number 2 is in the owner's own words. Retires: an
+owner directive replaces the list.
+
+1. The owner writes the autobiography outline with Seshat. Start, 2026-12-27: "i will start once I feel yesterdays work is stable." Met when: the outline exists.
+2. "New Ideas or Problems Encountered and often one comes from the other". Met when: each new ticket names the owner's idea or the problem.
+3. At most 5 tickets wait for a check by the owner. Met when: the Linear count is 5 or fewer.
+4. The owner never repeats an instruction to master. Met when: the weekly count of repeats is zero.
+5. The rules do not grow. Met when: the memory index is below 12 KB, and this console is within its limit.
+
 ## Trust ladder — the single source of standing authority (D3)
 
 A grant exists **iff** this table records it. Skills and lifecycle-rules describe *mechanics*; they no
@@ -33,12 +44,10 @@ longer *grant* authority. Levels: `ask-first` → `do-and-report` → `standing-
 
 ## Standing directives
 
-- [2026-07-31 · relayed 2026-07-31 (FRE-1085 migration)] Then, in order: telemetry residuals (FRE-983, ES lifecycle, parked mid-phase) · Configuration Management · Linear async feedback · Seshat Inference. · Retires: all four reach Done in Linear
-- [2026-08-06 · owner | relayed 2026-08-06] "Observability project is what we are going to address after the VPS project is reduced to its natural smallest size." · Retires: the Observability Foundation project reaches Done in Linear
 - [2026-07-31 · relayed 2026-07-31 (FRE-1085 migration)] Personal data is already committed to the public repo; the owner sets the redaction scope — redaction alone leaves it in git history. · Retires: a Linear ticket recording the redaction scope reaches Approved
-- [2026-07-31 · relayed 2026-07-31 (FRE-1085 migration)] Master-authored changes to `src/` or a security boundary have no independent gate — route them through a build seat. · Retires: a merged PR adds an independent gate for master-authored `src` changes
 - [2026-08-31 · owner | relayed 2026-08-31] "Waive unless seriously necessary" — on an `escalated` diff class, master merges without asking, and brings one to the owner only where master judges an owner `/code-review ultra` seriously necessary. · Retires: an escalated diff merged under this directive causes an incident
 - [2026-11-04 · owner | relayed 2026-11-05] "i can't run it. you will need to use a Claude Code review" — an `escalated` diff no longer goes to the owner for ultra, which replaces the owner step in the 2026-08-31 line above. The working seat runs `/code-review high <PR>` and posts the result on the ticket, and master holds the merge until that comment arrives. · Retires: an owner directive replaces it
 - [2026-10-21 · owner | relayed 2026-10-21] "1 and 2 yes": a paid run that waits for the owner's go starts only after that go is recorded on the ticket, and every paid preflight checks vendor credit against the projected calls (after FRE-1641 run r1 used up the shared Exa and Brave credit). The mechanics are in `.claude/skills/lifecycle-rules.md` § Paid runs. · Retires: an owner directive replaces it
 - [2026-12-03 · owner | relayed 2026-12-03] "you master directly manage ephemeral sessions/worktrees that complete the streams you manage directly. Almost what we do now, but remove the cc-*build sessions. You create as many worktrees sessions as you deem necessary and you manage them directly." (FRE-1798) · Retires: an owner directive replaces it
 - [2026-12-15 · owner | relayed 2026-12-15] "your recommendations are approved until hermes has been fully deployed per the install/strategy document.  It still needs access to the other models - just like seshat." (the document "Seshat and Hermes: strategy"; the models are FRE-1845) · Retires: the last roadmap phase of that document reaches Done in Linear
+- [2026-12-27 · owner | relayed 2026-12-27] "I would like local qwen4 and additional local models if necessary to do the majority of all Seshats work." · Retires: an owner directive replaces it

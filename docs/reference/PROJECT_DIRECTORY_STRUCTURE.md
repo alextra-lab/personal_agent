@@ -25,7 +25,7 @@ personal_agent/
 │   ├── external-skills/       # SKILL.md files for external agents (seshat-knowledge, -observations, -sessions)
 │   ├── guides/                # How-tos (CONFIGURATION, MCP, …)
 │   ├── internal/              # Internal development notes
-│   ├── plans/                 # OWNER_CONSOLE, LAST_SESSION, completed/, templates/, sessions/ (dormant)
+│   ├── plans/                 # OWNER_CONSOLE, completed/, sessions/ (dormant)
 │   ├── postmortems/           # Incident post-mortems
 │   ├── reference/             # Standards and references (this file, CODING_STANDARDS, PATH_PRIVACY, …)
 │   ├── research/              # Dated research and eval write-ups
@@ -113,7 +113,7 @@ tools
 
 ### Session Logs
 
-- **Status**: Dormant. Do not write new session logs (see `.claude/CLAUDE.md`). Session decisions go in `docs/plans/LAST_SESSION.md` and on the Linear ticket.
+- **Status**: Dormant. Do not write new session logs (see `.claude/CLAUDE.md`). Session decisions go on the Linear ticket.
 - **Old pattern**: `SESSION-YYYY-MM-DD-description.md` in `docs/plans/sessions/`
 
 ---
@@ -212,7 +212,7 @@ When a new AI assistant or developer joins:
 2. **Check `docs/VISION_DOC.md`** for high-level goals
 3. **Review `docs/plans/OWNER_CONSOLE.md`** for the owner's standing directives
 4. **Scan `docs/architecture_decisions/`** for key decisions
-5. **Read `docs/plans/LAST_SESSION.md`** to see what the last session decided
+5. **Read the comments on the Linear ticket** to see what was decided
 
 ---
 

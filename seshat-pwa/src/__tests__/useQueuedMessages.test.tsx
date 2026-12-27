@@ -27,6 +27,7 @@ const item = (id: string, state: 'waiting' | 'draft' = 'waiting'): QueuedItem =>
   text: `text ${id}`,
   attachments: [],
   state,
+  mode: 'after_turn',
   createdAt: '',
 });
 

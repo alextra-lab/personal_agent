@@ -18,10 +18,13 @@ import {
   editQueued,
   enqueueMessage,
   fetchQueue,
+  midTurnFields,
   parseQueueListEvent,
+  parseQueueRead,
   parseQueueTurnStarted,
   parseQueuedItem,
   sendQueuedDrafts,
+  setQueuedMode,
 } from '@/lib/queued-messages';
 
 const ITEM = {
@@ -41,12 +44,36 @@ describe('parsers', () => {
       text: 'a thought',
       attachments: [{ artifact_id: 'a1', content_type: 'text/plain', title: 'notes.txt' }],
       state: 'waiting',
+      mode: 'after_turn',
       createdAt: '2026-12-25T10:00:00+00:00',
     });
   });
 
-  it('refuses a message that has already started, and a shape that is not a message', () => {
-    expect(parseQueuedItem({ ...ITEM, state: 'delivered' })).toBeNull();
+  it('reads the mode, and a message that a turn took and no call has returned for', () => {
+    expect(parseQueuedItem({ ...ITEM, mode: 'running_turn' })?.mode).toBe('running_turn');
+    expect(parseQueuedItem({ ...ITEM, mode: 'bogus' })?.mode).toBe('after_turn');
+    expect(parseQueuedItem({ ...ITEM, state: 'delivered', mode: 'running_turn' })?.state).toBe('delivered');
+  });
+
+  it('reads the read event, and refuses one with no ids or no text', () => {
+    expect(parseQueueRead({ trace_id: 't', message_ids: ['m1', 'm2'], text: 'a\n\nb' })).toEqual({
+      traceId: 't',
+      ids: ['m1', 'm2'],
+      text: 'a\n\nb',
+    });
+    expect(parseQueueRead({ trace_id: 't', message_ids: [], text: 'a' })).toBeNull();
+    expect(parseQueueRead({ trace_id: 't', message_ids: ['m1'], text: '' })).toBeNull();
+    expect(parseQueueRead('x')).toBeNull();
+  });
+
+  it('marks a stored message that the running turn read, with the ids that the event carries', () => {
+    const stored = { role: 'user', content: 'a', mid_turn: true, metadata: { queued_message_ids: ['m1', 7] } };
+    expect(midTurnFields(stored)).toEqual({ readByModel: true, queuedIds: ['m1'] });
+    expect(midTurnFields({ role: 'user', content: 'a' })).toEqual({});
+    expect(midTurnFields({ ...stored, role: 'assistant' })).toEqual({});
+  });
+
+  it('refuses a shape that is not a message', () => {
     expect(parseQueuedItem({ id: 'x' })).toBeNull();
     expect(parseQueuedItem(null)).toBeNull();
   });
@@ -123,9 +150,20 @@ describe('REST calls', () => {
 
   it('reads the list and the switch', async () => {
     fetchMock.mockResolvedValue(ok({ enabled: true, turn_open: true, items: [ITEM] }));
-    expect(await fetchQueue('s')).toMatchObject({ enabled: true, items: [{ id: 'm1' }] });
+    expect(await fetchQueue('s')).toMatchObject({ enabled: true, midturnEnabled: false, items: [{ id: 'm1' }] });
+    fetchMock.mockResolvedValue(ok({ enabled: true, midturn_enabled: true, turn_open: true, items: [] }));
+    expect((await fetchQueue('s')).midturnEnabled).toBe(true);
     fetchMock.mockResolvedValue(ok({ enabled: false, turn_open: false, items: [] }));
-    expect(await fetchQueue('s')).toEqual({ enabled: false, items: [] });
+    expect(await fetchQueue('s')).toEqual({ enabled: false, midturnEnabled: false, items: [] });
+  });
+
+  it('uses PATCH with the mode to switch a message', async () => {
+    fetchMock.mockResolvedValue(ok({ items: [], started: false }));
+    await setQueuedMode('s', 'm1', 'after_turn');
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(String(url)).toMatch(/queued-messages\/m1$/);
+    expect(init.method).toBe('PATCH');
+    expect(JSON.parse(init.body as string)).toEqual({ mode: 'after_turn' });
   });
 
   it('uses PATCH to edit, DELETE to delete and POST /send to send the drafts', async () => {

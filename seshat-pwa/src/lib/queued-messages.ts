@@ -1,25 +1,47 @@
 /**
- * Messages that the owner sends while a turn runs (FRE-1997, stage 1).
+ * Messages that the owner sends while a turn runs (FRE-1997, stages 1 and 2).
  *
- * The server keeps them. They wait there, and the server starts the next turn with all of them
- * when the running turn ends well. After Stop, after an error and after an open card they stay
+ * The server keeps them. A message in the mode "running turn" is read by the running turn at its
+ * next safe point (after a tool round). A message in the mode "after this answer" waits, and the
+ * server starts the next turn with all waiting messages when the running turn ends well. After Stop, after an error and after an open card they stay
  * as drafts, and the owner sends them with a button. This file holds the types, the parsers for
  * what the server sends, and the calls of the REST routes under
  * `/api/sessions/{id}/queued-messages`. The server is the source of truth: the lists here only
  * show what the server last said.
  */
 
-import { authHeaders, collectSendPlace, SESHAT_API, type UploadedAttachment } from './agui-client';
+import {
+  authHeaders,
+  collectSendPlace,
+  SESHAT_API,
+  type ServerMessage,
+  type UploadedAttachment,
+} from './agui-client';
 import { generateUUID } from './uuid';
 
-/** A message of the queue. `waiting` starts by itself. `draft` waits for the owner's Send. */
+/** When a waiting message is read: by the running turn, or by the next turn. */
+export type QueueMode = 'running_turn' | 'after_turn';
+
+/**
+ * A message of the queue. `waiting` starts by itself. `draft` waits for the owner's Send.
+ * `delivered` is a message that the running turn took and that the model call has not returned
+ * for yet: it cannot change any more, and it leaves the list when the call returns.
+ */
 export interface QueuedItem {
   id: string;
   clientMsgId: string;
   text: string;
   attachments: UploadedAttachment[];
-  state: 'waiting' | 'draft';
+  state: 'waiting' | 'draft' | 'delivered';
+  mode: QueueMode;
   createdAt: string;
+}
+
+/** The `queued_message_read` event: the model call that held these messages has returned. */
+export interface QueuedRead {
+  traceId: string;
+  ids: string[];
+  text: string;
 }
 
 /** The user message of a turn that the server started with waiting messages. */
@@ -64,13 +86,14 @@ export function parseQueuedItem(value: unknown): QueuedItem | null {
   if (value === null || typeof value !== 'object') return null;
   const v = value as Record<string, unknown>;
   if (typeof v.id !== 'string' || typeof v.text !== 'string') return null;
-  if (v.state !== 'waiting' && v.state !== 'draft') return null;
+  if (v.state !== 'waiting' && v.state !== 'draft' && v.state !== 'delivered') return null;
   return {
     id: v.id,
     clientMsgId: typeof v.client_msg_id === 'string' ? v.client_msg_id : '',
     text: v.text,
     attachments: parseAttachments(v.attachments),
     state: v.state,
+    mode: v.mode === 'running_turn' ? 'running_turn' : 'after_turn',
     createdAt: typeof v.created_at === 'string' ? v.created_at : '',
   };
 }
@@ -90,6 +113,27 @@ export function parseQueuedItems(value: unknown): QueuedItem[] | null {
 export function parseQueueListEvent(value: unknown): QueuedItem[] | null {
   if (value === null || typeof value !== 'object') return null;
   return parseQueuedItems((value as { items?: unknown }).items);
+}
+
+/** Read the `queued_message_read` event. Null when the ids or the text are missing. */
+export function parseQueueRead(value: unknown): QueuedRead | null {
+  if (value === null || typeof value !== 'object') return null;
+  const v = value as Record<string, unknown>;
+  if (typeof v.text !== 'string' || v.text === '' || !Array.isArray(v.message_ids)) return null;
+  const ids = v.message_ids.filter((i): i is string => typeof i === 'string' && i !== '');
+  if (ids.length === 0) return null;
+  return { traceId: typeof v.trace_id === 'string' ? v.trace_id : '', ids, text: v.text };
+}
+
+/**
+ * The fields of a stored message that the running turn read (FRE-1997, stage 2). A reload shows
+ * the same bubble, with the same ids, that the live event showed. Other messages give nothing.
+ */
+export function midTurnFields(m: ServerMessage): { readByModel?: true; queuedIds?: string[] } {
+  if (m.role !== 'user' || m.mid_turn !== true) return {};
+  const raw = m.metadata?.queued_message_ids;
+  const ids = Array.isArray(raw) ? raw.filter((i): i is string => typeof i === 'string') : [];
+  return { readByModel: true, queuedIds: ids };
 }
 
 /** Read the `queue_turn_started` event. Null when the text is missing. */
@@ -143,14 +187,18 @@ async function call(
   };
 }
 
-/** The open list of the session, and whether the feature is on. */
+/** The open list of the session, whether the feature is on, and whether a running turn can read a message. */
 export async function fetchQueue(
   sessionId: string,
-): Promise<{ enabled: boolean; items: QueuedItem[] }> {
+): Promise<{ enabled: boolean; midturnEnabled: boolean; items: QueuedItem[] }> {
   const resp = await fetch(base(sessionId), { headers: authHeaders() });
   if (!resp.ok) throw await refusal(resp);
-  const data = (await resp.json()) as { enabled?: unknown; items?: unknown };
-  return { enabled: data.enabled === true, items: parseQueuedItems(data.items) ?? [] };
+  const data = (await resp.json()) as { enabled?: unknown; midturn_enabled?: unknown; items?: unknown };
+  return {
+    enabled: data.enabled === true,
+    midturnEnabled: data.midturn_enabled === true,
+    items: parseQueuedItems(data.items) ?? [],
+  };
 }
 
 /**
@@ -183,6 +231,11 @@ export async function enqueueMessage(
 /** Change the text of a message that has not started yet. */
 export function editQueued(sessionId: string, id: string, text: string) {
   return call(`${base(sessionId)}/${encodeURIComponent(id)}`, 'PATCH', { text });
+}
+
+/** Change when a message that has not started yet is read: by the running turn, or after this answer. */
+export function setQueuedMode(sessionId: string, id: string, mode: QueueMode) {
+  return call(`${base(sessionId)}/${encodeURIComponent(id)}`, 'PATCH', { mode });
 }
 
 /** Delete a message that has not started yet. */

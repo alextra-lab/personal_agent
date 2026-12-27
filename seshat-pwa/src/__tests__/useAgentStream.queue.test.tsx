@@ -175,4 +175,57 @@ describe('a send that the server refuses because a turn runs', () => {
     expect(hook.result.current.isStreaming).toBe(false);
     expect(hook.result.current.messages.at(-1)?.content).toMatch(/Error contacting Seshat/);
   });
+
+  describe('stage 2: the running turn read a message', () => {
+    const read = (ids: string[], text: string, seq: number) =>
+      delta('queued_message_read', { trace_id: 't1', message_ids: ids, text }, seq);
+
+    it('adds the message to the conversation, after the request and before the answer, marked as read', async () => {
+      const queue = sink();
+      const hook = renderHook(() => useAgentStream('s1', queue));
+      await act(async () => {
+        await hook.result.current.sendMessage('first', 's1');
+      });
+      push({ type: 'TEXT_DELTA', data: { text: 'Working on it.' }, seq: 1 });
+      push(read(['q1'], 'also this', 2));
+      push({ type: 'TEXT_DELTA', data: { text: ' More.' }, seq: 3 });
+      const m = hook.result.current.messages;
+      expect(m.map((x) => [x.role, x.content, x.readByModel ?? false])).toEqual([
+        ['user', 'first', false],
+        ['user', 'also this', true],
+        ['assistant', 'Working on it. More.', false],
+      ]);
+      expect(queue.onQueueEvent).toHaveBeenCalled();
+    });
+
+    it('adds it once when the event replays after a reconnect', async () => {
+      const hook = await openStream(sink());
+      push(read(['q1'], 'once', 2));
+      push(read(['q1'], 'once', 2));
+      expect(hook.result.current.messages.filter((x) => x.content === 'once')).toHaveLength(1);
+    });
+
+    it('adds nothing when a history read during the turn already holds the message', async () => {
+      const hook = renderHook(() => useAgentStream('s1', sink()));
+      act(() => {
+        hook.result.current.seedMessages([
+          { id: 'u1', role: 'user', content: 'first', timestamp: new Date(), complete: true },
+          { id: 'u2', role: 'user', content: 'once', timestamp: new Date(), complete: true, readByModel: true, queuedIds: ['q1'] },
+        ]);
+      });
+      await act(async () => {
+        hook.result.current.attach('s1');
+      });
+      push(read(['q1'], 'once', 5));
+      expect(hook.result.current.messages).toHaveLength(2);
+    });
+
+    it('ignores a read event with a bad shape', async () => {
+      const queue = sink();
+      const hook = await openStream(queue);
+      const before = hook.result.current.messages;
+      push(delta('queued_message_read', { message_ids: [], text: 'x' }, 2));
+      expect(hook.result.current.messages).toBe(before);
+    });
+  });
 });

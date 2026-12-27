@@ -2,27 +2,52 @@
 
 import { useState } from 'react';
 
-import type { QueuedItem } from '@/lib/queued-messages';
+import type { QueueMode, QueuedItem } from '@/lib/queued-messages';
 
 interface QueuedMessagesProps {
   items: QueuedItem[];
   /** A refusal of the server in words for the owner; empty when there is none. */
   notice?: string;
   onEdit: (id: string, text: string) => Promise<boolean>;
+  /** True when a running turn can read a waiting message. Without it no mode choice shows. */
+  midturnEnabled?: boolean;
+  /** Change when a waiting message is read. */
+  onSetMode?: (id: string, mode: QueueMode) => Promise<boolean>;
   onDelete: (id: string) => Promise<void>;
   /** Send the drafts. The server starts one turn with all of them. */
   onSendDrafts: () => Promise<boolean>;
 }
 
+/** The line above a message: when Seshat reads it. */
+function stateLabel(item: QueuedItem, midturnEnabled: boolean): string {
+  if (item.state === 'delivered') return 'Sent to Seshat';
+  if (item.state === 'draft') return 'Not sent';
+  if (midturnEnabled && item.mode === 'running_turn' && item.attachments.length === 0) {
+    return 'Seshat reads it at its next step';
+  }
+  return 'Waits for the answer to end';
+}
+
 /**
- * The messages that the owner sent while a turn ran (FRE-1997, stage 1), below the running answer.
+ * The messages that the owner sent while a turn ran (FRE-1997, stages 1 and 2), below the running answer.
  *
  * A waiting message starts by itself when the turn ends well. A draft does not: it stays after
  * Stop, an error, or an open card, and the button sends all drafts in one turn. Each message can
- * be edited or deleted until its turn starts. The list is the server's list; this component keeps
+ * be edited or deleted until its turn starts. A waiting message without a file is read by the running
+ * turn at its next step, or waits for the end of the answer; the owner can switch it. A message that
+ * the running turn took shows as sent until the model call returns, then it moves into the
+ * conversation. The list is the server's list; this component keeps
  * only the text that the owner types while an edit is open.
  */
-export function QueuedMessages({ items, notice = '', onEdit, onDelete, onSendDrafts }: QueuedMessagesProps) {
+export function QueuedMessages({
+  items,
+  notice = '',
+  onEdit,
+  midturnEnabled = false,
+  onSetMode,
+  onDelete,
+  onSendDrafts,
+}: QueuedMessagesProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftText, setDraftText] = useState('');
   const [busy, setBusy] = useState(false);
@@ -61,9 +86,11 @@ export function QueuedMessages({ items, notice = '', onEdit, onDelete, onSendDra
           className="w-full max-w-[85%] rounded-2xl border border-dashed border-line bg-surface px-3 py-2 text-sm text-ink"
         >
           <div className="mb-1 text-xs text-ink-muted">
-            {item.state === 'waiting' ? 'Waits for the answer to end' : 'Not sent'}
+            {stateLabel(item, midturnEnabled)}
           </div>
-          {editingId === item.id ? (
+          {item.state === 'delivered' ? (
+            <p className="whitespace-pre-wrap break-words">{item.text}</p>
+          ) : editingId === item.id ? (
             <>
               <textarea
                 aria-label="Edit the waiting message"
@@ -106,6 +133,23 @@ export function QueuedMessages({ items, notice = '', onEdit, onDelete, onSendDra
                 >
                   Edit
                 </button>
+                {midturnEnabled &&
+                  onSetMode &&
+                  item.state === 'waiting' &&
+                  item.attachments.length === 0 && (
+                    <button
+                      type="button"
+                      aria-label={
+                        item.mode === 'running_turn' ? 'Send after this answer' : 'Send during this answer'
+                      }
+                      onClick={() =>
+                        void onSetMode(item.id, item.mode === 'running_turn' ? 'after_turn' : 'running_turn')
+                      }
+                      className="py-1 text-ink-muted hover:text-ink"
+                    >
+                      {item.mode === 'running_turn' ? 'Send after this answer' : 'Send during this answer'}
+                    </button>
+                  )}
                 <button
                   type="button"
                   aria-label="Delete message"

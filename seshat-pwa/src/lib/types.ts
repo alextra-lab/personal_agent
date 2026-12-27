@@ -582,6 +582,13 @@ export interface ChatMessage {
    * so a rated turn renders solid (vs the faint default) across reloads.
    */
   rating?: number;
+  /**
+   * True for a message that the owner sent while a turn ran and that the running turn read at a
+   * safe point (FRE-1997, stage 2). The bubble then says "Seshat read this".
+   */
+  readByModel?: boolean;
+  /** The ids of the queued messages that this bubble holds, so a replayed event adds it once. */
+  queuedIds?: string[];
 }
 
 // --------------------------------------------------------------------------

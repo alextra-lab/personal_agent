@@ -130,6 +130,7 @@ export function ChatMessage({ message, sessionId, liveTools }: ChatMessageProps)
       <span className="text-xs text-ink-muted">
         {message.timestamp.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
       </span>
+      {message.readByModel === true && <span className="text-xs text-ink-muted">Seshat read this</span>}
       {/* TurnRating is persistently visible by design (FRE-757) — never hover-gated. */}
       {showRating && (
         <TurnRating

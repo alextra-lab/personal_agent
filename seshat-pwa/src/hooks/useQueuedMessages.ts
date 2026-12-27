@@ -1,7 +1,7 @@
 'use client';
 
 /**
- * The messages that wait for the running turn, as the server last said (FRE-1997, stage 1).
+ * The messages that wait for the running turn, as the server last said (FRE-1997, stages 1 and 2).
  *
  * The server is the source of truth. This hook keeps a copy to show. It replaces the copy with the
  * answer of a queue route, and with the list that it fetches when the session opens, when the
@@ -24,13 +24,17 @@ import {
   fetchQueue,
   newClientMsgId,
   sendQueuedDrafts,
+  setQueuedMode,
+  type QueueMode,
   type QueuedItem,
 } from '@/lib/queued-messages';
 
 export interface UseQueuedMessagesReturn {
   /** False until the server says the feature is on. The composer shows no queue Send before. */
   enabled: boolean;
-  /** The waiting and draft messages, oldest first. */
+  /** True when a running turn can read a waiting message (stage 2). Else the mode choice is hidden. */
+  midturnEnabled: boolean;
+  /** The waiting and draft messages, and the ones that a turn took and no call has returned for. */
   items: QueuedItem[];
   /** The last refusal, in words for the owner. Empty when there is none. */
   notice: string;
@@ -45,6 +49,8 @@ export interface UseQueuedMessagesReturn {
    */
   enqueue: (text: string, attachments: UploadedAttachment[]) => Promise<'queued' | 'no_turn_running' | 'failed'>;
   edit: (id: string, text: string) => Promise<boolean>;
+  /** Change when a waiting message is read. Resolves true when the server took the change. */
+  setMode: (id: string, mode: QueueMode) => Promise<boolean>;
   remove: (id: string) => Promise<void>;
   /** Send the drafts. Resolves true when the server started a turn with them. */
   sendDrafts: () => Promise<boolean>;
@@ -56,6 +62,8 @@ const RETRY_PAUSE_MS = 1000;
 const REFUSAL_TEXT: Record<string, string> = {
   queue_full: 'Too many messages are waiting. Delete one, then try again.',
   delivered: 'That message already started. It cannot change now.',
+  attachments: 'A message with a file waits for the end of the answer.',
+  mode_unavailable: 'Seshat cannot read a message during an answer now.',
 };
 
 function noticeFor(err: unknown): string {
@@ -67,6 +75,7 @@ function noticeFor(err: unknown): string {
 
 export function useQueuedMessages(sessionId: string | undefined): UseQueuedMessagesReturn {
   const [enabled, setEnabled] = useState(false);
+  const [midturnEnabled, setMidturnEnabled] = useState(false);
   const [items, setItems] = useState<QueuedItem[]>([]);
   const [notice, setNotice] = useState('');
   // Counts the answers of routes. A fetch that started before one is stale.
@@ -90,6 +99,7 @@ export function useQueuedMessages(sessionId: string | undefined): UseQueuedMessa
       .then((answer) => {
         if (sessionRef.current !== sid) return;
         setEnabled(answer.enabled);
+        setMidturnEnabled(answer.midturnEnabled);
         // An answer of a route, or a newer fetch, is newer than this request.
         if (versionRef.current !== startedAt || fetchIdRef.current !== fetchId) return;
         setItems(answer.items);
@@ -105,6 +115,7 @@ export function useQueuedMessages(sessionId: string | undefined): UseQueuedMessa
     setItems([]);
     setNotice('');
     setEnabled(false);
+    setMidturnEnabled(false);
     refresh();
   }, [sessionId, refresh]);
 
@@ -164,6 +175,11 @@ export function useQueuedMessages(sessionId: string | undefined): UseQueuedMessa
     [change],
   );
 
+  const setMode = useCallback(
+    async (id: string, mode: QueueMode) => (await change((sid) => setQueuedMode(sid, id, mode))) !== null,
+    [change],
+  );
+
   const remove = useCallback(
     async (id: string) => {
       await change((sid) => deleteQueued(sid, id));
@@ -176,5 +192,17 @@ export function useQueuedMessages(sessionId: string | undefined): UseQueuedMessa
     [change],
   );
 
-  return { enabled, items, notice, onQueueEvent, refresh, enqueue, edit, remove, sendDrafts };
+  return {
+    enabled,
+    midturnEnabled,
+    items,
+    notice,
+    onQueueEvent,
+    refresh,
+    enqueue,
+    edit,
+    setMode,
+    remove,
+    sendDrafts,
+  };
 }

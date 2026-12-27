@@ -1,8 +1,8 @@
 # Queued messages (FRE-1997)
 
 The owner can send a message while a turn runs. The server keeps it. This page holds the rules of
-stage 1 (the message waits for the end of the turn) and the places where stage 2 (a message for the
-running turn) will fit with no second migration.
+stage 1 (the message waits for the end of the turn) and of stage 2 (the running turn reads the
+message at its next safe point). Stage 2 needed no migration.
 
 Switch: `AGENT_QUEUED_MESSAGES_ENABLED` (`queued_messages_enabled`, default off, class
 `next_restart`). With the switch off, no statement names the table, `/chat/stream` has no turn
@@ -72,9 +72,9 @@ from the allow-list in `service/auth.py`.
 
 | Route | Purpose |
 |-------|---------|
-| `GET` | `{enabled, turn_open, items}`; turns waiting rows with no open turn into drafts |
-| `POST` | Queue one message (`client_msg_id`, `text`, `attachments`). 409 `no_turn_running`, `queue_full` (20 open rows) |
-| `PATCH /{id}` | Change the text. 409 `delivered` after the take |
+| `GET` | `{enabled, turn_open, midturn_enabled, items}`; turns waiting rows with no open turn into drafts. `items` also holds a message that a turn took and no model call has returned for yet (`state: "delivered"`, `read: false`) |
+| `POST` | Queue one message (`client_msg_id`, `text`, `attachments`, optional `mode`). 409 `no_turn_running`, `queue_full` (20 open rows) |
+| `PATCH /{id}` | Change the text, the `mode`, or both. 409 `delivered` after the take, 409 `attachments` for `running_turn` on a message with a file, 409 `mode_unavailable` when stage 2 is off |
 | `DELETE /{id}` | Delete. 409 `delivered` after the take |
 | `POST /send` | Drafts become waiting. With no turn open, one turn takes them |
 
@@ -92,8 +92,47 @@ whole open list.
   ignores a `DONE` that names another trace id while this turn runs (a stale `DONE` of the earlier
   turn can wait in the session queue of the socket).
 
-## For stage 2
+## Stage 2: a message for the running turn (FRE-1997)
 
-`deliver_mode` (`after_turn` now, `running_turn` later) and `meta` (JSONB) are in the table. Stage 2
-adds a safe point in the running turn that reads `waiting` rows with `deliver_mode = 'running_turn'`.
-It needs no migration. `meta` already holds the place of the send; stage 2 may add its own keys.
+The design is on the ticket (comment "Design of stage 2"). The code is in `orchestrator/executor.py`
+(safe point), `service/queued_messages.py` (take) and `service/app.py` (`_midturn_feed`).
+
+**Mode.** `POST` writes `deliver_mode`: `running_turn` (the default) or `after_turn`. The server forces
+`after_turn` for a message with a file, and for every message when `conversation_keep_tool_results`
+is off (the in-turn cache of the local model would break). The owner can switch a waiting message
+with `PATCH`. `GET` says `midturn_enabled`. The probe identity reaches no queue route, so the live
+check of stage 2 needs the owner.
+
+**Safe point.** One place: in `step_llm_call`, after the in-turn compaction and the forced-answer and
+budget notes, before the request is built. `step_tool_execution` opens it only at its normal exit.
+No take happens when the answer is forced or a retry, when compaction gave up, after Stop, when the
+turn stopped early, when no time is left, when a card of the turn ended unanswered, or in the helper
+loop. The turn must have inlined its `<turn_context>` block already (it is added once per turn).
+
+**Take.** `take_running_turn` is one transaction: it marks the `waiting` `running_turn` rows with no
+file as `delivered` (with the trace id of the turn and `meta.mid_turn`), and it appends ONE user row
+to `sessions.messages` (oldest first, joined by a blank line, `mid_turn: true`,
+`metadata.queued_message_ids`). The recovery query of stage 1 therefore never sees a delivered row
+whose text is not stored. A crash before the commit leaves the row `waiting` (a draft after the
+restart). A retry with the same `client_msg_id` returns the old row. The batch is bounded by the room
+under the compaction trigger; a message that does not fit waits for the next turn. The take is
+under the ownership filter (`user_id`) in every statement. No log line holds a message text.
+
+**Read.** The message stays in the list as "Sent to Seshat" until the model call that held it
+returns. Then `mark_read` sets `meta.read_at` and the `queued_message_read` event moves it into the
+conversation as "Seshat read this". The end of the turn marks what a failed call left (`settle_unread`);
+the recovery after a restart does the same.
+
+**History.** The request of the turn is the user row, the stored rounds follow, then the mid-turn
+row, then the answer. `session_history.py` keeps the exchange before the mid-turn row (the rounds
+that the model saw stay a prefix of the next turn), shows each text once, and takes the question of
+a trace from the first user row. Compaction in the turn keeps a mid-turn message word for word. Capture,
+memory extraction and reflection read the request and the mid-turn texts as the owner's words.
+
+**Cost.** The message becomes the last user message of the request, so the history-end cache
+breakpoint of a paid model moves with it; the local cache prefix stays whole.
+
+## Events (stage 2)
+
+- `queued_message_read`: `{trace_id, message_ids, text}`. Sent after the model call that held the
+  messages returned. The PWA adds the bubble after the request message, once (it keeps the ids).

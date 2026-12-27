@@ -4,6 +4,7 @@
 * ``GET  /api/facts/open``                     every conversation of the caller with open items, and a count each
 * ``POST /api/facts/items/{id}/decision``      ``{"decision", "correction"}``: open | corrected | kept | unimportant
 * ``POST /api/facts/check``                    ``{"session_id", "message_id", "text"}``: check a selected text
+* ``POST /api/facts/conversation``             ``{"session_id"}``: check the old answers of one conversation (FRE-2017)
 * ``GET|POST /api/facts/settings``             the user's lookup setting: ``on`` | ``on_demand`` | ``off``
 
 The facts check is an aid, not a verdict. Own rows only, for every route: a row of another user answers 404,
@@ -32,7 +33,9 @@ from personal_agent.fact_check.quote import spans
 from personal_agent.fact_check.slm import SlmClient
 from personal_agent.fact_check.views import check_json, open_count
 from personal_agent.service.auth import RequestUser, get_request_user
+from personal_agent.fact_check.pipeline import MAX_STATEMENTS
 from personal_agent.telemetry import get_logger
+from personal_agent.tools.web import fact_check_search_price_usd
 
 log = get_logger(__name__)
 
@@ -62,6 +65,14 @@ class CheckBody(BaseModel):
     confirm_private: bool = False
 
 
+class ConversationBody(BaseModel):
+    """Body of ``POST /api/facts/conversation``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    session_id: UUID
+
+
 class SettingsBody(BaseModel):
     """Body of ``POST /api/facts/settings``."""
 
@@ -80,6 +91,11 @@ def _uuid(raw: str) -> UUID:
         return UUID(raw)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail="the id must be a valid UUID") from exc
+
+
+def _run_json(session_id: UUID) -> dict[str, Any] | None:
+    run = runner.current_run(session_id)
+    return run.as_json() if run is not None else None
 
 
 def _refuse(status: int, code: str, message: str) -> HTTPException:
@@ -107,6 +123,20 @@ async def _limits(user_id: UUID) -> dict[str, Any]:
     }
 
 
+async def _unchecked(user_id: UUID, session_id: UUID) -> dict[str, Any]:
+    """The answers of a conversation without a finished check, and the most that checking them can cost.
+
+    The highest cost is the count, times the searches of one answer (at most ``MAX_STATEMENTS`` statements are
+    picked, so no more searches are made), times the price of one search at both providers.
+    """
+    ids = await store.unchecked_message_ids(session_id, user_id) or []
+    searches = min(settings.fact_check_searches_per_answer, MAX_STATEMENTS)
+    return {
+        "count": len(ids),
+        "max_usd": round(len(ids) * searches * fact_check_search_price_usd(), 6),
+    }
+
+
 @router.get("")
 async def list_checks(
     request_user: Annotated[RequestUser, Depends(get_request_user)],  # noqa: B008
@@ -121,6 +151,8 @@ async def list_checks(
     Returns:
         ``enabled``, ``lookup`` (the setting), ``limits`` (with ``paused``) and ``checks``: one for each
         checked answer, each with its ``items`` (the main claim first), ``icon`` and ``open_count``.
+        ``unchecked`` (``count``, ``max_usd``): the answers without a finished check and the most that checking
+        them can cost. ``run``: the progress of "Check this conversation" in this process, or ``None``.
     """
     if not settings.fact_check_enabled:
         return {"enabled": False, "lookup": "off", "limits": None, "checks": []}
@@ -130,6 +162,8 @@ async def list_checks(
         "lookup": await store.get_lookup(request_user.user_id),
         "limits": await _limits(request_user.user_id),
         "checks": [check_json(c, i) for c, i in rows],
+        "unchecked": await _unchecked(request_user.user_id, _uuid(session_id)),
+        "run": _run_json(_uuid(session_id)),
     }
 
 
@@ -383,3 +417,47 @@ async def check_selection(
     rows = await store.checks_with_items(user_id, session_id=body.session_id)
     pair = next(((c, i) for c, i in rows if c.id == row.id), (row, []))
     return {"check": check_json(*pair)}
+
+
+@router.post("/conversation", status_code=202)
+async def check_conversation(
+    body: ConversationBody,
+    request_user: Annotated[RequestUser, Depends(get_request_user)],  # noqa: B008
+) -> dict[str, Any]:
+    """Check the old answers of one of the caller's conversations, newest first, in the background.
+
+    The jobs wait behind every new answer and every "Check this". A waiting answer has no row. A second call
+    during the run queues nothing and answers with the progress. The daily limit stops the run, and the next
+    call on a later day continues with the answers that stayed unchecked.
+
+    Args:
+        body: The conversation.
+        request_user: The caller.
+
+    Returns:
+        ``run`` (``total``, ``done``, ``stopped``, ``active``) and ``unchecked`` (``count``, ``max_usd``).
+
+    Raises:
+        HTTPException: 404 when the switch is off, or the conversation is not the caller's (or is an
+            evaluation conversation). 403 for a probe identity and 403 ``lookup_off``. 409 ``daily_limit``.
+    """
+    _require_enabled()
+    user_id = request_user.user_id
+    if request_user.is_probe:
+        raise HTTPException(status_code=403, detail="not for this identity")
+    ids = await store.unchecked_message_ids(body.session_id, user_id)
+    if ids is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    if not runner.lookup_allows(await store.get_lookup(user_id), "ask"):
+        raise _refuse(403, "lookup_off", "The lookup is off in your settings.")
+    current = runner.current_run(body.session_id)
+    if current is None or not current.active:
+        if (await _limits(user_id))["paused"]:
+            raise _refuse(409, "daily_limit", "The daily limit of the facts check is spent.")
+        if ids:
+            current = runner.start_run(body.session_id, user_id, ids)
+            log.info("fact_check_run_started", session_id=str(body.session_id), answers=len(ids))
+    return {
+        "run": current.as_json() if current is not None else None,
+        "unchecked": await _unchecked(user_id, body.session_id),
+    }

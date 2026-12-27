@@ -29,6 +29,12 @@ DEFAULT_LOOKUP: Lookup = "on_demand"
 Decision = Literal["open", "corrected", "kept", "unimportant"]
 Origin = Literal["auto", "ask"]
 
+#: A check that ended ``failed`` for one of these reasons did not end because of its answer: the day was spent, the
+#: gateway restarted, the person turned the lookup off, or a service was down. The answer counts as unchecked.
+OUTSIDE_REASONS: tuple[str, ...] = ("daily_limit", "restart", "not_allowed", "search_unavailable")
+#: A reason that starts like this (``model_unavailable``, ...) says that the local model did not answer.
+MODEL_REASON_PREFIX = "model_"
+
 _ITEM_COLUMNS = (
     "i.id, i.check_id, i.n, i.main, i.origin, i.statement, i.quote, i.quote_start, i.quote_end, "
     "i.verdict, i.found, i.sources, i.decision, i.correction, i.decided_at, i.memory_facts_corrected, "
@@ -38,6 +44,11 @@ _CHECK_COLUMNS = (
     "c.id, c.session_id, c.message_id, c.state, c.reason, c.searches, c.cost_usd, c.seconds, "
     "c.judge, c.against_limit, c.for_limit, c.created_at, c.finished_at"
 )
+
+
+def is_outside_reason(reason: str) -> bool:
+    """Tell whether a failure reason comes from outside the answer (see :data:`OUTSIDE_REASONS`)."""
+    return reason in OUTSIDE_REASONS or reason.startswith(MODEL_REASON_PREFIX)
 
 
 @dataclass(frozen=True)
@@ -288,6 +299,66 @@ async def read_answer(session_id: UUID, user_id: UUID, message_id: str) -> Answe
     return None
 
 
+async def unchecked_message_ids(session_id: UUID, user_id: UUID) -> list[str] | None:
+    """List the answers of a conversation that have no finished check, newest first.
+
+    An answer is unchecked when it has no check row, or a row that is ``failed`` for a reason outside the answer
+    (:func:`is_outside_reason`) and holds no item. A row with an item is a result of the person: it stays.
+    A ``running`` row is not unchecked: its check is on the way.
+
+    Args:
+        session_id: The conversation.
+        user_id: The caller, who must own it.
+
+    Returns:
+        The trace ids of the answers, or ``None`` when the conversation is not the caller's, was cleared, or
+        belongs to an evaluation run.
+    """
+    async with AsyncSessionLocal() as db:
+        found = (
+            await db.execute(
+                text(
+                    "SELECT messages, channel FROM sessions "
+                    "WHERE session_id = :s AND user_id = :u AND purged_at IS NULL"
+                ),
+                {"s": session_id, "u": user_id},
+            )
+        ).first()
+        if found is None or (found.channel or "").upper() == "EVAL":
+            return None
+        rows = (
+            await db.execute(
+                text(
+                    "SELECT c.message_id, c.state, c.reason, "
+                    "EXISTS (SELECT 1 FROM fact_items i WHERE i.check_id = c.id) AS has_items "
+                    "FROM fact_checks c WHERE c.session_id = :s AND c.user_id = :u"
+                ),
+                {"s": session_id, "u": user_id},
+            )
+        ).all()
+    finished = {
+        r.message_id
+        for r in rows
+        if not (r.state == "failed" and is_outside_reason(r.reason) and not r.has_items)
+    }
+    messages = found.messages if isinstance(found.messages, list) else []
+    out: list[str] = []
+    for message in reversed(messages):
+        if not (isinstance(message, dict) and message.get("role") == "assistant"):
+            continue
+        trace, content = message.get("trace_id"), message.get("content")
+        if (
+            isinstance(trace, str)
+            and trace
+            and isinstance(content, str)
+            and content.strip()
+            and trace not in finished
+            and trace not in out
+        ):
+            out.append(trace)
+    return out
+
+
 # -- the check -------------------------------------------------------------------------------------------------------
 
 
@@ -358,6 +429,63 @@ async def begin_check(
                     },
                 )
             ).first()
+        await db.commit()
+    return _check(row) if row is not None else None
+
+
+async def begin_run_check(
+    session_id: UUID,
+    message_id: str,
+    user_id: UUID,
+    *,
+    judge: str,
+    against: float,
+    support: float,
+) -> CheckRow | None:
+    """Claim an old answer for the check of a whole conversation (FRE-2017).
+
+    Makes the check row in state ``running``, or takes back a row that is ``failed`` for a reason outside the
+    answer (:func:`is_outside_reason`) and holds no item. One statement, so two claims of the same answer do
+    not both win.
+
+    Args:
+        session_id: The conversation.
+        message_id: The trace id of the assistant row.
+        user_id: The owner.
+        judge: The deployment key of the judge, stored with the check.
+        against: The threshold against.
+        support: The threshold for.
+
+    Returns:
+        The row in state ``running``, or ``None`` when the answer has a check already or a check runs.
+    """
+    reasons = ", ".join(f"'{r}'" for r in OUTSIDE_REASONS)
+    async with AsyncSessionLocal() as db:
+        row = (
+            await db.execute(
+                text(
+                    "INSERT INTO fact_checks (session_id, message_id, user_id, judge, against_limit, for_limit) "
+                    "VALUES (:s, :m, :u, :j, :a, :f) "
+                    "ON CONFLICT (session_id, message_id) DO UPDATE SET state = 'running', reason = '', "
+                    "searches = 0, updated_at = NOW(), finished_at = NULL, judge = EXCLUDED.judge, "
+                    "against_limit = EXCLUDED.against_limit, for_limit = EXCLUDED.for_limit "
+                    "WHERE fact_checks.user_id = EXCLUDED.user_id AND fact_checks.state = 'failed' "
+                    f"AND (fact_checks.reason IN ({reasons}) OR left(fact_checks.reason, :n) = :p) "
+                    "AND NOT EXISTS (SELECT 1 FROM fact_items i WHERE i.check_id = fact_checks.id) "
+                    f"RETURNING {_CHECK_COLUMNS.replace('c.', '')}"
+                ),
+                {
+                    "s": session_id,
+                    "m": message_id,
+                    "u": user_id,
+                    "j": judge,
+                    "a": against,
+                    "f": support,
+                    "n": len(MODEL_REASON_PREFIX),
+                    "p": MODEL_REASON_PREFIX,
+                },
+            )
+        ).first()
         await db.commit()
     return _check(row) if row is not None else None
 

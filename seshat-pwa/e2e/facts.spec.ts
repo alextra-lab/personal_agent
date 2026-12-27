@@ -80,6 +80,10 @@ interface Fake {
   runningPolls: number;
   /** POST /check answers 409 private_text until the body has confirm_private. */
   privateText: boolean;
+  /** FRE-2017: the answers without a finished check, the progress of the run, and the pause of the day. */
+  unchecked: { count: number; max_usd: number };
+  run: { total: number; done: number; stopped: string | null; active: boolean } | null;
+  paused: string | null;
 }
 
 async function setup(page: Page, fake: Fake, opts: { title?: string } = {}): Promise<void> {
@@ -114,7 +118,7 @@ async function setup(page: Page, fake: Fake, opts: { title?: string } = {}): Pro
     const req = route.request();
     const url = new URL(req.url());
     const path = url.pathname.slice('/api/facts'.length);
-    const limits = { searches_per_answer: 3, daily_usd: 1, spent_usd: 0, paused: null };
+    const limits = { searches_per_answer: 3, daily_usd: 1, spent_usd: 0, paused: fake.paused };
     if (fake.switch === '404') return route.fulfill({ status: 404, json: { detail: 'not found' } });
     if (fake.switch === 'off') {
       if (req.method() === 'GET' && path === '/settings') return route.fulfill({ json: { enabled: false, lookup: 'off', options: [] } });
@@ -130,7 +134,20 @@ async function setup(page: Page, fake: Fake, opts: { title?: string } = {}): Pro
         polls -= 1;
         state = 'running';
       }
-      return route.fulfill({ json: { enabled: true, lookup: fake.lookup, limits, checks: fake.items.length || state === 'running' ? [wire(state, state === 'done' ? fake.items : [])] : [] } });
+      if (fake.run?.active) {
+        fake.run = { ...fake.run, done: fake.run.done + 1, active: fake.run.done + 1 < fake.run.total };
+        fake.unchecked = { ...fake.unchecked, count: fake.unchecked.count - 1 };
+      }
+      return route.fulfill({
+        json: {
+          enabled: true,
+          lookup: fake.lookup,
+          limits,
+          checks: fake.items.length || state === 'running' ? [wire(state, state === 'done' ? fake.items : [])] : [],
+          unchecked: fake.unchecked,
+          run: fake.run,
+        },
+      });
     }
     if (req.method() === 'GET' && path === '/open') {
       const open = fake.items.filter((i) => i.decision === 'open' && i.verdict !== 'confirmed');
@@ -143,6 +160,10 @@ async function setup(page: Page, fake: Fake, opts: { title?: string } = {}): Pro
     if (req.method() === 'POST' && path === '/settings') {
       fake.lookup = body!.lookup;
       return route.fulfill({ json: { enabled: true, lookup: fake.lookup, options: ['on', 'on_demand', 'off'] } });
+    }
+    if (req.method() === 'POST' && path === '/conversation') {
+      fake.run = { total: fake.unchecked.count, done: 0, stopped: null, active: true };
+      return route.fulfill({ status: 202, json: { run: fake.run, unchecked: fake.unchecked } });
     }
     if (req.method() === 'POST' && path === '/check') {
       if (fake.privateText && (body as Record<string, unknown>).confirm_private !== true) {
@@ -175,6 +196,9 @@ function makeFake(items: Item[]): Fake {
     checkAnswer: item('chk', '10 years', { statement: 'The permit', found: '20 years', origin: 'ask' }),
     runningPolls: 0,
     privateText: false,
+    unchecked: { count: 0, max_usd: 0 },
+    run: null,
+    paused: null,
   };
 }
 
@@ -551,4 +575,52 @@ test('"Check this" on a text that looks private: the sentence, Do not search fir
     text: '10 years',
     confirm_private: true,
   });
+});
+
+test('FRE-2017: the menu row opens the page, and the button shows the count, the progress and the limit at 390 px', async ({ page }) => {
+  const fake = makeFake([]);
+  fake.unchecked = { count: 4, max_usd: 0.144 };
+  await setup(page, fake);
+  await page.goto(CHAT_URL);
+  await page.getByLabel('Open session list').click();
+  const row = page.getByRole('link', { name: /Check this conversation/ });
+  await expect(row).toBeVisible();
+  const rowBox = (await row.boundingBox())!;
+  expect(rowBox.height).toBeGreaterThanOrEqual(44);
+  expect(rowBox.x + rowBox.width).toBeLessThanOrEqual(390);
+  // it covers no other row of the menu, and no sign stands in the chat
+  const factsBox = (await page.getByRole('link', { name: 'Facts', exact: true }).boundingBox())!;
+  expect(rowBox.y).toBeGreaterThanOrEqual(factsBox.y + factsBox.height - 1);
+  await shot(page, 'light-20-menu-row');
+  await row.click();
+  await expect(page).toHaveURL(new RegExp(`/facts\\?session=${TEST_SESSION}`));
+
+  // before the start
+  const box = page.getByTestId('facts-run');
+  await expect(box).toContainText('4 answers have no check');
+  await expect(box).toContainText('$0.14');
+  const button = box.getByRole('button', { name: 'Check this conversation' });
+  expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await shot(page, 'light-21-run-before');
+
+  // during the run
+  await button.click();
+  await expect(box).toContainText(/\d of 4 answers checked/);
+  await expect(box.getByRole('button')).toHaveCount(0);
+  await shot(page, 'light-22-run-during');
+  expect(fake.posts.filter((p) => p.path === '/conversation')).toHaveLength(1);
+  await expect(page.getByTestId('facts-run')).toHaveCount(0, { timeout: 15_000 });
+
+  // the limit of the day stopped a run
+  fake.paused = 'daily_limit';
+  fake.unchecked = { count: 3, max_usd: 0.108 };
+  fake.run = { total: 5, done: 2, stopped: 'daily_limit', active: false };
+  await page.goto(`/facts?session=${TEST_SESSION}`);
+  await expect(page.getByTestId('facts-run')).toContainText('3 answers are still unchecked');
+  await expect(page.getByTestId('facts-run')).toContainText('Tap again tomorrow');
+  await expect(page.getByTestId('facts-paused')).toBeVisible();
+  await expect(page.getByTestId('facts-run').getByRole('button')).toBeDisabled();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await shot(page, 'light-23-run-limit');
 });

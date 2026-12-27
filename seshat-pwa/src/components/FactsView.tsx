@@ -255,8 +255,9 @@ function ConversationCheck({
   if (!going && unchecked.count === 0 && error === null) return null;
   const n = unchecked.count;
   const answers = (k: number) => `${k} ${k === 1 ? 'answer' : 'answers'}`;
-  const stop = going ? null : runStopText(run?.stopped ?? null);
   const limit = paused !== null && !going;
+  // The banner above says it when the limit of the day is the reason.
+  const stop = going || limit ? null : runStopText(run?.stopped ?? null);
 
   const start = () => {
     setBusy(true);
@@ -276,9 +277,10 @@ function ConversationCheck({
         <p role="status" className="text-[15px] leading-[21px] text-ink">
           {run.done} of {answers(run.total)} checked. You can leave this page.
         </p>
-      ) : stop !== null && n > 0 ? (
+      ) : (stop !== null || limit) && n > 0 ? (
         <p className="text-[15px] leading-[21px] text-ink">
-          {stop} {answers(n)} {n === 1 ? 'is' : 'are'} still unchecked.
+          {stop !== null && `${stop} `}
+          {answers(n)} {n === 1 ? 'is' : 'are'} still unchecked.
           {limit ? ' Tap again tomorrow.' : ' Tap again to go on.'}
         </p>
       ) : (

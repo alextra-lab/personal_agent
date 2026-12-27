@@ -89,8 +89,8 @@ describe('the button of the Facts page', () => {
     render(<FactsView />);
     const box = await screen.findByTestId('facts-run');
     expect(box).toHaveTextContent('5 answers are still unchecked');
-    expect(box).toHaveTextContent('limit of the day');
-    expect(screen.getByTestId('facts-paused')).toBeInTheDocument();
+    expect(box).toHaveTextContent('Tap again tomorrow');
+    expect(screen.getByTestId('facts-paused')).toHaveTextContent('limit of the day');
     expect(screen.getByRole('button', { name: 'Check this conversation' })).toBeDisabled();
   });
 

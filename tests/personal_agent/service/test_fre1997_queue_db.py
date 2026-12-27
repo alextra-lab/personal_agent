@@ -517,7 +517,9 @@ async def test_the_list_says_enabled_false_and_the_other_routes_answer_404_when_
             f"/api/sessions/{sid}/queued-messages",
             json={"client_msg_id": "client-off-1", "text": "x"},
         )
-    assert listed.json() == {"enabled": False, "turn_open": False, "items": []}
+    body = listed.json()
+    assert (body["enabled"], body["turn_open"], body["items"]) == (False, False, [])
+    assert body["midturn_enabled"] is False
     assert posted.status_code == 404
 
 
@@ -604,7 +606,8 @@ async def test_another_user_cannot_queue_into_or_read_a_session(
             f"/api/sessions/{sid}/queued-messages",
             json={"client_msg_id": "client-intruder", "text": "hi"},
         )
-    assert listed.json() == {"enabled": True, "turn_open": False, "items": []}
+    body = listed.json()
+    assert (body["enabled"], body["turn_open"], body["items"]) == (True, False, [])
     assert posted.status_code == 404
 
 

@@ -10,7 +10,7 @@ import functools
 import json
 import re
 import time
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from contextvars import Token
 from copy import deepcopy
 from dataclasses import dataclass, replace
@@ -519,6 +519,132 @@ def _mark_turn_request(ctx: "ExecutionContext") -> None:
         if ctx.messages[i].get("role") == "user":
             ctx.turn_request_index = i
             return
+
+
+# ── Messages that the owner sends while the turn runs (FRE-1997, stage 2) ────
+
+
+def _owner_words(ctx: "ExecutionContext") -> str:
+    """Return what the owner said in this turn: the request, then each message taken mid-turn.
+
+    The capture, the memory extraction and the reflection read this as the owner's words.
+    ``ctx.user_message`` stays the request alone, because the code at the start of the turn reads
+    it (the confirmation check, the page range, the recall).
+
+    Args:
+        ctx: Execution context.
+
+    Returns:
+        The request when no message was taken; else the texts joined by a blank line.
+    """
+    return "\n\n".join([ctx.user_message, *ctx.midturn_texts])
+
+
+def _midturn_block_reason(ctx: "ExecutionContext") -> str | None:
+    """Name the reason why the turn takes no message now, or ``None`` when it may.
+
+    The states of the ticket: a forced or retried answer is decided by the caller, which never asks.
+    Here: no taker, the kept results are off, Stop is asked or the turn ended early, the compaction
+    gave up, no time is left, or the block of the turn is not inlined yet (the inline step would
+    then target the new message).
+
+    Args:
+        ctx: Execution context.
+
+    Returns:
+        A short code for the log, or ``None``.
+    """
+    if ctx.midturn_take is None:
+        return "no_taker"
+    if not settings.conversation_keep_tool_results:
+        return "kept_results_off"
+    if ctx.turn_stopped_early or (ctx.session_id and _is_turn_cancelled(ctx.session_id)):
+        return "stop"
+    if ctx.compaction_gave_up or ctx.force_synthesis_from_context:
+        return "compaction_gave_up"
+    if min(_turn_deadline_remaining(ctx), _turn_lifetime_remaining(ctx)) <= 0:
+        return "no_time"
+    if not ctx.turn_context_inlined:
+        return "context_not_inlined"
+    return None
+
+
+def _midturn_headroom_tokens(ctx: "ExecutionContext") -> int:
+    """Return how many tokens the prompt can still take before the hard trigger of the compaction.
+
+    A take adds text after the gate of the compaction has measured the prompt. Up to 20 messages of
+    20,000 characters can wait, so the take is bounded here. A message that does not fit stays
+    waiting and starts the next turn, as in stage 1.
+
+    Args:
+        ctx: Execution context.
+
+    Returns:
+        The headroom in estimated tokens. 0 or less when nothing fits or the window is unknown.
+    """
+    from personal_agent.orchestrator.within_session_compression import (  # noqa: PLC0415
+        hard_compression_trigger,
+    )
+
+    active = _resolve_answering_deployment(ctx)
+    window = active.context_length if active is not None else _resolve_context_max()
+    reserve = (active.max_tokens or 0) if active is not None and active.is_local else 0
+    trigger = hard_compression_trigger(window, reserve)
+    if trigger <= 0:
+        return 0
+    return trigger - (ctx.prompt_overhead_tokens + estimate_messages_tokens(ctx.messages))
+
+
+async def _take_midturn_messages(ctx: "ExecutionContext") -> None:
+    """Take the messages that the owner sent while the turn ran, at the safe point.
+
+    The injected taker stores the messages in the conversation and marks them taken in one
+    transaction. Only then does the text join ``ctx.messages`` as the newest ``user`` message, so
+    every earlier byte of the request stays as it was sent and the prefix cache holds. A fault
+    never fails the turn: the messages stay waiting and start the next turn.
+
+    Args:
+        ctx: Execution context. ``messages``, ``midturn_texts`` and ``midturn_unread`` change.
+    """
+    reason = _midturn_block_reason(ctx)
+    if reason is not None:
+        if reason != "no_taker":
+            log.info("midturn_take_skipped", trace_id=ctx.trace_id, reason=reason)
+        return
+    take = ctx.midturn_take
+    assert take is not None  # _midturn_block_reason returned None
+    headroom = _midturn_headroom_tokens(ctx)
+    if headroom <= 0:
+        log.info("midturn_take_skipped", trace_id=ctx.trace_id, reason="no_headroom")
+        return
+    try:
+        batch = await take(headroom)
+    except Exception:
+        log.warning("midturn_take_failed", trace_id=ctx.trace_id, exc_info=True)
+        return
+    if batch is None:
+        return
+    ctx.messages.append({"role": "user", "content": batch.text})
+    ctx.midturn_texts.append(batch.text)
+    ctx.midturn_unread = batch
+    if ctx.source_registry is not None:
+        ctx.source_registry.register_user_message(batch.text)
+    log.info("midturn_taken", trace_id=ctx.trace_id, count=len(batch.ids))
+
+
+async def _confirm_midturn_read(ctx: "ExecutionContext") -> None:
+    """Tell the client that the model call which held the taken messages has returned.
+
+    Args:
+        ctx: Execution context. ``midturn_unread`` is cleared.
+    """
+    batch, ctx.midturn_unread = ctx.midturn_unread, None
+    if batch is None or ctx.midturn_confirm is None:
+        return
+    try:
+        await ctx.midturn_confirm(batch)
+    except Exception:
+        log.warning("midturn_confirm_failed", trace_id=ctx.trace_id, exc_info=True)
 
 
 async def _report_turn_progress(ctx: "ExecutionContext") -> None:
@@ -2157,33 +2283,65 @@ def _no_think_applies() -> bool:
     return True
 
 
-def _append_no_think_to_last_user_message(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _append_no_think_to_last_user_message(
+    messages: list[dict[str, Any]],
+    *,
+    request_index: int | None = None,
+    mid_turn_texts: Collection[str] = (),
+) -> list[dict[str, Any]]:
     """Append the configured no-think suffix to the last user message.
 
     This is used for tool-request prompts where the last message is typically the user request.
     The original message list is not mutated.
+
+    FRE-1997: when the turn took messages that the owner sent while it ran, the last user message
+    is the newest of them. An earlier request put the suffix on the request, and it must stay
+    there, or the prefix of every later request changes. So the suffix also goes on the request
+    and on each of those messages (``mid_turn_texts``). With none, the rule is as it was.
+
+    Args:
+        messages: The messages of the request.
+        request_index: Where the user's request sits, or ``None``.
+        mid_turn_texts: The texts of the messages that the turn took mid-turn.
+
+    Returns:
+        The messages, with the suffix where the rule puts it.
     """
     suffix = _normalize_no_think_suffix(settings.llm_no_think_suffix)
     if not settings.llm_append_no_think_to_tool_prompts or not suffix or not _no_think_applies():
         return messages
 
     out = deepcopy(messages)
+    targets: set[int] = set()
     for i in range(len(out) - 1, -1, -1):
-        if out[i].get("role") != "user":
-            continue
+        if out[i].get("role") == "user":
+            targets.add(i)
+            break
+    if mid_turn_texts:
+        if (
+            request_index is not None
+            and 0 <= request_index < len(out)
+            and out[request_index].get("role") == "user"
+        ):
+            targets.add(request_index)
+        targets.update(
+            i
+            for i, m in enumerate(out)
+            if m.get("role") == "user" and m.get("content") in mid_turn_texts
+        )
+    for i in sorted(targets):
         content = out[i].get("content")
         if not isinstance(content, str):
             # Block-list content (e.g. an image attachment, ADR-0101 §2) — do not
             # stringify it, and do not fall through to an OLDER user message
             # either (that would misapply the suffix to an unrelated turn).
-            return out
+            continue
         trimmed = content.rstrip()
         if trimmed.endswith(suffix):
-            return out
+            continue
         # Append /no_think on a new line to clearly separate it from user query
         # This prevents models from misinterpreting it as a directory path
         out[i]["content"] = f"{trimmed}\n{suffix}"
-        return out
     return out
 
 
@@ -3988,7 +4146,7 @@ def _write_task_capture(ctx: ExecutionContext, *, outcome: str) -> None:
             trace_id=ctx.trace_id,
             session_id=ctx.session_id,
             timestamp=datetime.now(timezone.utc),
-            user_message=ctx.user_message,
+            user_message=_owner_words(ctx),
             assistant_response=ctx.final_reply,
             steps=cast(list[dict[str, Any]], ctx.steps),
             tools_used=list(set(tools_used)),  # Deduplicate
@@ -4020,7 +4178,7 @@ def _write_task_capture(ctx: ExecutionContext, *, outcome: str) -> None:
             # FRE-1884: the place of THIS turn, from its own request. Consolidation reads it.
             turn_place=_turn_place_record(ctx),
             evidence_presence=derive_evidence_presence(
-                user_message=ctx.user_message,
+                user_message=_owner_words(ctx),
                 assistant_response=ctx.final_reply,
                 tool_results=ctx.tool_results,
                 llm_call_count=cap_llm_calls,
@@ -5713,7 +5871,7 @@ async def _trigger_captains_log_reflection(ctx: ExecutionContext) -> None:
 
         # Generate LLM-based reflection (with metrics summary from ADR-0012)
         entry = await generate_reflection_entry(
-            user_message=ctx.user_message,
+            user_message=_owner_words(ctx),
             trace_id=ctx.trace_id,
             steps_count=len(ctx.steps),
             final_state="COMPLETED",  # Task completed successfully if we're here
@@ -8415,6 +8573,7 @@ async def _compact_within_turn_if_needed(ctx: "ExecutionContext") -> None:
             request_index=ctx.turn_request_index,
             target_tokens=_target,
             overhead_tokens=ctx.prompt_overhead_tokens,
+            keep_user_texts=frozenset(ctx.midturn_texts),
         )
         if _turn is not None:
             ctx.messages = _turn.messages
@@ -8533,6 +8692,9 @@ async def step_llm_call(
     # within-turn compaction on 2026-12-16 (its default, "Stop here", ended an unattended
     # long turn at the point where compaction was the way to finish it).
     _mark_turn_request(ctx)
+    # FRE-1997: the safe point holds for this pass only. A retry or a forced answer starts clean.
+    _safe_point = ctx.midturn_safe_point
+    ctx.midturn_safe_point = False
     await _compact_within_turn_if_needed(ctx)
 
     # Determine which model to call
@@ -8779,6 +8941,12 @@ async def step_llm_call(
                 trace_id=ctx.trace_id,
                 remaining=_budget_remaining,
             )
+
+        # FRE-1997 (stage 2): the safe point. The tool results of the last round are in, the notes
+        # are delivered, and the request is not built yet. A forced answer and a cite-only retry
+        # take nothing.
+        if _safe_point and not (is_synthesizing or cite_only_retry):
+            await _take_midturn_messages(ctx)
 
         if not is_synthesizing and tool_strategy != ToolCallingStrategy.DISABLED:
             # Load tool definitions from registry
@@ -9069,7 +9237,11 @@ async def step_llm_call(
         request_messages = ctx.messages
 
         if tools:
-            request_messages = _append_no_think_to_last_user_message(request_messages)
+            request_messages = _append_no_think_to_last_user_message(
+                request_messages,
+                request_index=ctx.turn_request_index,
+                mid_turn_texts=ctx.midturn_texts,
+            )
 
         # Validate and fix conversation role alternation for strict models (e.g., Mistral).
         request_messages = _validate_and_fix_conversation_roles(request_messages)
@@ -9280,6 +9452,8 @@ async def step_llm_call(
         if isinstance(call_result, TaskState):
             return call_result  # SYNTHESIS via user cancel
 
+        await _confirm_midturn_read(ctx)
+
         return await _finalize_llm_call_success(
             ctx,
             call_result,
@@ -9312,7 +9486,11 @@ async def step_llm_call(
                 ctx.turn_rewritten = True  # FRE-1990: the turn is not what was sent
                 retry_messages = ctx.messages
                 if tools:
-                    retry_messages = _append_no_think_to_last_user_message(retry_messages)
+                    retry_messages = _append_no_think_to_last_user_message(
+                        retry_messages,
+                        request_index=ctx.turn_request_index,
+                        mid_turn_texts=ctx.midturn_texts,
+                    )
                 retry_messages = _validate_and_fix_conversation_roles(retry_messages)
                 # The trim changed what is actually sent — recompute rather than reuse
                 # the pre-trim _prompt_identity, so cache telemetry describes this call.
@@ -9403,6 +9581,7 @@ async def step_llm_call(
                     # retry call (same reasoning as the __context__ severing).
                     if isinstance(retry_call_result, TaskState):
                         return retry_call_result  # SYNTHESIS via user cancel
+                    await _confirm_midturn_read(ctx)
                     return await _finalize_llm_call_success(
                         ctx,
                         retry_call_result,
@@ -10254,6 +10433,9 @@ async def step_tool_execution(
                 last_llm_role = ModelRole.from_str(role_str)
             break
     ctx.selected_model_role = last_llm_role or ModelRole.PRIMARY
+    # FRE-1997: the normal exit. Every early exit above (a limit, a stop, a failure) leaves the mark
+    # clear, so no message reaches a turn that is about to answer or to end.
+    ctx.midturn_safe_point = True
     return TaskState.LLM_CALL
 
 

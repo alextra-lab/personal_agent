@@ -1,4 +1,4 @@
-"""Messages that the owner sends while a turn runs (FRE-1997, stage 1).
+"""Messages that the owner sends while a turn runs (FRE-1997, stages 1 and 2).
 
 The owner can write while Seshat works. The message goes to the server and waits there. The server
 is the source of truth, so a reload, a change of conversation and a second device show the same
@@ -30,6 +30,14 @@ The service runs one worker, so a process-local lock and mark are sound (as for 
 Every statement filters by ``user_id``, as for the other session tables. The tables have no
 row-level security.
 
+**Stage 2: a message for the running turn.** A message has a mode. ``after_turn`` waits for the end
+of the turn, as in stage 1. ``running_turn`` (the default, when the kept results are on and the
+message has no attachment) goes to the running turn at its next safe point: :func:`take_running_turn`
+stores it in the conversation and marks it taken in ONE transaction, so that a crash leaves it in the
+conversation once, or in the list once. The row then stays visible, as "sent to Seshat", until the
+model call that held it returned (:func:`mark_read`). The turn that ends takes what still waits, in
+both modes (rule 4 of the design).
+
 Log lines carry event names and counts. They never carry the text of a message.
 """
 
@@ -39,7 +47,7 @@ import asyncio
 import json
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Literal
 from uuid import UUID, uuid4
 
@@ -47,6 +55,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Row
 
 from personal_agent.config import settings
+from personal_agent.orchestrator.types import MidTurnBatch
 from personal_agent.service.database import AsyncSessionLocal
 from personal_agent.service.request_tasks import get_request_task_registry
 from personal_agent.telemetry import get_logger
@@ -54,6 +63,7 @@ from personal_agent.telemetry import get_logger
 log = get_logger(__name__)
 
 QueueState = Literal["waiting", "draft", "delivered"]
+DeliverMode = Literal["after_turn", "running_turn"]
 
 #: Blank line between two messages of one turn.
 JOIN_SEPARATOR = "\n\n"
@@ -72,8 +82,16 @@ RECOVERY_WINDOW_DAYS = 1
 _BLOCKING_EVENT_TYPES = frozenset({"CANCELLED", "RUN_ERROR", "INTERRUPT"})
 
 _COLUMNS = (
-    "id, seq, client_msg_id, content, attachments, state, created_at, delivered_trace_id, meta"
+    "id, seq, client_msg_id, content, attachments, state, deliver_mode, created_at, "
+    "delivered_trace_id, meta"
 )
+
+#: The row that a mid-turn message leaves in ``sessions.messages``: the user message, with the trace id
+#: of the turn (the recovery query of stage 1 matches it) and the mark that the history readers know.
+_MID_TURN_SOURCE = "service.queued_mid_turn"
+
+#: A taken message that no model call has returned for yet: it is still shown in the list.
+_UNREAD = "state = 'delivered' AND meta->>'mid_turn' = 'true' AND meta->>'read_at' IS NULL"
 
 
 class QueueFull(Exception):
@@ -91,6 +109,10 @@ class QueuedMessage:
         content: The text of the message.
         attachments: The completed uploads of the message, as the client sent them.
         state: ``waiting``, ``draft`` or ``delivered``.
+        deliver_mode: ``running_turn`` (the running turn reads it at its next safe point) or
+            ``after_turn`` (it waits for the end of the turn).
+        read: A taken message whose model call has returned (the client then shows it in the
+            conversation as read).
         created_at: When the row was made.
         meta: The place of the send, as the client sent it: ``client_timezone`` and
             ``client_position`` (JSON text). Either key may be missing. The server never adds one.
@@ -104,6 +126,8 @@ class QueuedMessage:
     state: QueueState
     created_at: datetime
     meta: Mapping[str, str] = field(default_factory=dict)
+    deliver_mode: DeliverMode = "after_turn"
+    read: bool = False
 
     def as_json(self) -> dict[str, object]:
         """Return the form that the API and the state event show.
@@ -117,6 +141,8 @@ class QueuedMessage:
             "text": self.content,
             "attachments": list(self.attachments),
             "state": self.state,
+            "mode": self.deliver_mode,
+            "read": self.read,
             "created_at": self.created_at.isoformat(),
         }
 
@@ -131,6 +157,12 @@ def _place_meta(raw: object) -> dict[str, str]:
         for k, v in value.items()
         if k in ("client_timezone", "client_position") and isinstance(v, str)
     }
+
+
+def _has_read_mark(raw: object) -> bool:
+    """Tell whether a row's ``meta`` carries the mark that the model call returned."""
+    value = json.loads(raw) if isinstance(raw, str) else raw
+    return isinstance(value, dict) and value.get("read_at") is not None
 
 
 def newest_place(messages: Sequence[QueuedMessage]) -> tuple[str | None, str | None]:
@@ -166,6 +198,8 @@ def _message(row: Row[tuple[object, ...]]) -> QueuedMessage:
         state=data["state"],
         created_at=data["created_at"],
         meta=_place_meta(data["meta"]),
+        deliver_mode=data["deliver_mode"],
+        read=_has_read_mark(data["meta"]),
     )
 
 
@@ -212,6 +246,7 @@ async def enqueue(
     content: str,
     attachments: Sequence[dict[str, object]],
     place: Mapping[str, str] | None = None,
+    deliver_mode: DeliverMode = "after_turn",
 ) -> QueuedMessage:
     """Store a message as ``waiting``, or return the row of an earlier send with the same key.
 
@@ -227,6 +262,8 @@ async def enqueue(
         place: ``client_timezone`` and ``client_position`` of the send, kept in ``meta`` for the
             turn that takes the message. The position goes through the same consent check as the
             position of an ordinary send, when that turn starts.
+        deliver_mode: ``running_turn`` for a message that the running turn may read at a safe point.
+            The caller passes it only for a message with no attachment.
 
     Returns:
         The new row, or the existing row of this key in whatever state it is now.
@@ -261,8 +298,9 @@ async def enqueue(
             await db.execute(
                 text(
                     "INSERT INTO session_queued_messages "
-                    "(session_id, user_id, client_msg_id, content, attachments, meta) "
-                    "VALUES (:sid, :uid, :cid, :content, CAST(:att AS jsonb), CAST(:meta AS jsonb)) "
+                    "(session_id, user_id, client_msg_id, content, attachments, meta, deliver_mode) "
+                    "VALUES (:sid, :uid, :cid, :content, CAST(:att AS jsonb), CAST(:meta AS jsonb), "
+                    ":mode) "
                     "ON CONFLICT (session_id, client_msg_id) DO NOTHING "
                     f"RETURNING {_COLUMNS}"  # noqa: S608
                 ),
@@ -273,6 +311,7 @@ async def enqueue(
                     "content": content,
                     "att": json.dumps(list(attachments)),
                     "meta": json.dumps(dict(place or {})),
+                    "mode": deliver_mode,
                 },
             )
         ).first()
@@ -292,21 +331,25 @@ async def enqueue(
 
 
 async def list_open(session_id: UUID, user_id: UUID) -> list[QueuedMessage]:
-    """List the waiting and draft messages of a session, oldest first.
+    """List the messages that the client shows for a session, oldest first.
+
+    These are the waiting and draft messages, and the messages that the running turn took and
+    that no model call has returned for yet (FRE-1997, stage 2).
 
     Args:
         session_id: The session.
         user_id: The owner. Another user's rows are never returned.
 
     Returns:
-        The open messages.
+        The messages.
     """
     async with AsyncSessionLocal() as db:
         rows = (
             await db.execute(
                 text(
                     f"SELECT {_COLUMNS} FROM session_queued_messages "  # noqa: S608
-                    "WHERE session_id = :sid AND user_id = :uid AND state IN ('waiting', 'draft') "
+                    "WHERE session_id = :sid AND user_id = :uid "
+                    f"AND (state IN ('waiting', 'draft') OR ({_UNREAD})) "
                     "ORDER BY seq"
                 ),
                 {"sid": session_id, "uid": user_id},
@@ -518,6 +561,203 @@ async def claim_waiting(session_id: UUID, user_id: UUID, trace_id: str) -> list[
     return sorted((_message(r) for r in rows), key=lambda m: m.seq)
 
 
+async def set_mode(
+    session_id: UUID, user_id: UUID, message_id: UUID, mode: DeliverMode
+) -> QueuedMessage | Literal["missing", "delivered", "attachments"]:
+    """Change when a waiting or draft message is read (FRE-1997, stage 2).
+
+    ``running_turn``: the running turn reads it at its next safe point. ``after_turn``: it waits for
+    the end of the turn. A message with attachments only waits for the end of the turn, because
+    the model call of a turn routes by the attachments of its request.
+
+    Args:
+        session_id: The session.
+        user_id: The owner.
+        message_id: The row id.
+        mode: The new mode.
+
+    Returns:
+        The changed row. ``"delivered"`` when a turn took the message already (nothing changes),
+        ``"attachments"`` for ``running_turn`` on a message with attachments, ``"missing"`` when no
+        such row exists for this owner.
+    """
+    async with AsyncSessionLocal() as db:
+        row = (
+            await db.execute(
+                text(
+                    "UPDATE session_queued_messages SET deliver_mode = :mode, updated_at = NOW() "
+                    "WHERE id = :id AND session_id = :sid AND user_id = :uid "
+                    "AND state IN ('waiting', 'draft') "
+                    "AND (:mode = 'after_turn' OR attachments = '[]'::jsonb) "
+                    f"RETURNING {_COLUMNS}"  # noqa: S608
+                ),
+                {"mode": mode, "id": message_id, "sid": session_id, "uid": user_id},
+            )
+        ).first()
+        if row is not None:
+            await db.commit()
+            return _message(row)
+        found = (
+            await db.execute(
+                text(
+                    "SELECT state FROM session_queued_messages "
+                    "WHERE id = :id AND session_id = :sid AND user_id = :uid"
+                ),
+                {"id": message_id, "sid": session_id, "uid": user_id},
+            )
+        ).scalar_one_or_none()
+    if found is None:
+        return "missing"
+    return "delivered" if found == "delivered" else "attachments"
+
+
+async def take_running_turn(
+    session_id: UUID, user_id: UUID, trace_id: str, headroom_tokens: int
+) -> MidTurnBatch | None:
+    """Take the waiting messages for the running turn, and store them in the conversation.
+
+    ONE transaction does both: it marks the rows ``delivered`` with the trace id of the turn, and
+    it appends the user message to ``sessions.messages``. The recovery query of stage 1 counts a
+    delivered row as stored when any user row carries its trace id, and the request of the turn
+    always has one. Two transactions would let a crash between them lose the message. With one, a
+    crash leaves the message in the conversation once, or in the list once.
+
+    Only ``running_turn`` rows with no attachment are taken, oldest first, and only as many as fit
+    in ``headroom_tokens``: the compaction gate measured the prompt before the take, and one take
+    can hold 20 messages of 20,000 characters. A row that does not fit, and the rows behind it,
+    stay waiting and start the next turn.
+
+    Args:
+        session_id: The session.
+        user_id: The owner. The row of ``sessions`` is matched by it too.
+        trace_id: The trace id of the running turn.
+        headroom_tokens: The most estimated tokens that the batch may add to the prompt.
+
+    Returns:
+        The batch, or ``None`` when nothing was taken (nothing waits, nothing fits, or the
+        session is gone).
+    """
+    from personal_agent.llm_client.token_counter import estimate_tokens  # noqa: PLC0415
+    from personal_agent.orchestrator.session_history import MID_TURN_KEY  # noqa: PLC0415
+
+    async with AsyncSessionLocal() as db:
+        rows = (
+            await db.execute(
+                text(
+                    f"SELECT {_COLUMNS} FROM session_queued_messages "  # noqa: S608
+                    "WHERE session_id = :sid AND user_id = :uid AND state = 'waiting' "
+                    "AND deliver_mode = 'running_turn' AND attachments = '[]'::jsonb "
+                    "ORDER BY seq FOR UPDATE"
+                ),
+                {"sid": session_id, "uid": user_id},
+            )
+        ).all()
+        chosen: list[QueuedMessage] = []
+        used = 0
+        for candidate in (_message(r) for r in rows):
+            cost = estimate_tokens(candidate.content) + estimate_tokens(JOIN_SEPARATOR)
+            if used + cost > headroom_tokens:
+                break
+            chosen.append(candidate)
+            used += cost
+        if not chosen:
+            return None
+        body = joined_text(chosen)
+        ids = [UUID(m.id) for m in chosen]
+        marked = await db.execute(
+            text(
+                "UPDATE session_queued_messages SET state = 'delivered', "
+                "delivered_trace_id = :trace, delivered_at = NOW(), updated_at = NOW(), "
+                "meta = meta || '{\"mid_turn\": true}'::jsonb "
+                "WHERE id = ANY(CAST(:ids AS uuid[])) AND session_id = :sid AND user_id = :uid "
+                "AND state = 'waiting'"
+            ),
+            {"ids": ids, "trace": trace_id, "sid": session_id, "uid": user_id},
+        )
+        now = datetime.now(timezone.utc)
+        row = {
+            "role": "user",
+            "content": body,
+            "trace_id": trace_id,
+            "timestamp": now.isoformat(),
+            MID_TURN_KEY: True,
+            "metadata": {
+                "source": _MID_TURN_SOURCE,
+                "queued_message_ids": [str(i) for i in ids],
+            },
+        }
+        stored = await db.execute(
+            text(
+                "UPDATE sessions "
+                "SET messages = CASE jsonb_typeof(messages) WHEN 'array' THEN messages "
+                "ELSE '[]'::jsonb END || CAST(:message AS jsonb), "
+                "last_active_at = :now, purged_at = NULL "
+                "WHERE session_id = :sid AND user_id = :uid"
+            ),
+            {"message": json.dumps([row]), "now": now, "sid": session_id, "uid": user_id},
+        )
+        if int(marked.rowcount) != len(ids) or int(stored.rowcount) != 1:  # type: ignore[attr-defined]
+            await db.rollback()
+            return None
+        await db.commit()
+    return MidTurnBatch(ids=tuple(str(i) for i in ids), text=body)
+
+
+async def mark_read(session_id: UUID, user_id: UUID, message_ids: Sequence[str]) -> int:
+    """Record that the model call which held the messages has returned (FRE-1997, stage 2).
+
+    Args:
+        session_id: The session.
+        user_id: The owner.
+        message_ids: The ids of the taken messages.
+
+    Returns:
+        The number of rows marked.
+    """
+    async with AsyncSessionLocal() as db:
+        result = await db.execute(
+            text(
+                "UPDATE session_queued_messages SET meta = meta || "
+                "jsonb_build_object('read_at', NOW()), updated_at = NOW() "
+                "WHERE id = ANY(CAST(:ids AS uuid[])) AND session_id = :sid AND user_id = :uid "
+                f"AND {_UNREAD}"
+            ),
+            {"ids": [UUID(i) for i in message_ids], "sid": session_id, "uid": user_id},
+        )
+        await db.commit()
+    return int(result.rowcount)  # type: ignore[attr-defined]
+
+
+async def settle_unread(session_id: UUID, user_id: UUID, trace_id: str | None = None) -> int:
+    """Mark the messages that a turn took as read when the turn ends (the call may have failed).
+
+    The messages are in the conversation either way. Without this, a failed call would leave them
+    in the list as "sent" for ever.
+
+    Args:
+        session_id: The session.
+        user_id: The owner.
+        trace_id: The trace id of the turn that ended. ``None``: every turn of the session (no turn
+            runs, so none can still wait for a call).
+
+    Returns:
+        The number of rows marked.
+    """
+    async with AsyncSessionLocal() as db:
+        result = await db.execute(
+            text(
+                "UPDATE session_queued_messages SET meta = meta || "
+                "jsonb_build_object('read_at', NOW()), updated_at = NOW() "
+                "WHERE session_id = :sid AND user_id = :uid "
+                "AND (CAST(:trace AS text) IS NULL OR delivered_trace_id = :trace) "
+                f"AND {_UNREAD}"
+            ),
+            {"sid": session_id, "uid": user_id, "trace": trace_id},
+        )
+        await db.commit()
+    return int(result.rowcount)  # type: ignore[attr-defined]
+
+
 async def revert_claim(session_id: UUID, user_id: UUID, trace_id: str) -> int:
     """Give the rows of a turn back as drafts, because the turn never stored its user message.
 
@@ -551,11 +791,14 @@ class Recovery:
         held: Waiting rows turned into drafts. No turn runs after a restart.
         reverted: Delivered rows whose turn never stored its user message, turned into drafts.
         pruned: Delivered rows older than ``DELIVERED_KEEP_DAYS``, deleted.
+        settled: Messages that a running turn took (stage 2) and that no call had returned for, marked
+            as read. Their text is in the conversation, because the take is one transaction.
     """
 
     held: int
     reverted: int
     pruned: int
+    settled: int = 0
 
 
 async def recover_after_restart() -> Recovery:
@@ -598,11 +841,19 @@ async def recover_after_restart() -> Recovery:
             ),
             {"keep": DELIVERED_KEEP_DAYS},
         )
+        settled = await db.execute(
+            text(
+                "UPDATE session_queued_messages SET meta = meta || "
+                "jsonb_build_object('read_at', NOW()), updated_at = NOW() "
+                f"WHERE {_UNREAD}"  # noqa: S608
+            )
+        )
         await db.commit()
     return Recovery(
         held=int(held.rowcount),  # type: ignore[attr-defined]
         reverted=int(reverted.rowcount),  # type: ignore[attr-defined]
         pruned=int(pruned.rowcount),  # type: ignore[attr-defined]
+        settled=int(settled.rowcount),  # type: ignore[attr-defined]
     )
 
 

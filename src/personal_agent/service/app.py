@@ -49,7 +49,12 @@ from personal_agent.observability.route_trace import get_route_trace_ledger
 from personal_agent.observability.route_trace.types import RouteTraceRow
 from personal_agent.observability.topology.es_projection import project_route_trace_to_es
 from personal_agent.observability.topology.seam import topology_label
-from personal_agent.orchestrator.types import AttachmentRef
+from personal_agent.orchestrator.types import (
+    AttachmentRef,
+    MidTurnBatch,
+    MidTurnConfirm,
+    MidTurnTake,
+)
 from personal_agent.owner_context import bind_owner_turn, is_owner_email, reset_owner_turn
 from personal_agent.probe_context import bind_probe_turn, reset_probe_turn
 from personal_agent.request_gateway import run_gateway_pipeline
@@ -84,11 +89,14 @@ from personal_agent.service.queued_messages import (
     end_of_turn,
     joined_text,
     list_open,
+    mark_read,
     merged_attachments,
     newest_place,
     register_turn_starter,
     revert_claim,
+    settle_unread,
     snapshot_to_client,
+    take_running_turn,
     try_open,
 )
 from personal_agent.service.repositories.session_repository import SessionRepository
@@ -812,6 +820,15 @@ async def _process_chat_stream_background(
                         messages_dropped_by_window=history_dropped,
                     )
 
+                # FRE-1997 (stage 2): how this turn takes a message that the owner sends while it runs.
+                midturn_take, midturn_confirm = _midturn_feed(
+                    session_id=session_id,
+                    user_id=user_id,
+                    trace_id=trace_id,
+                    started_at=request_record.started_at,
+                    probe_turn=probe_turn,
+                )
+
                 if scheduler:
                     scheduler.notify_request_start()
                     request_started = True
@@ -832,6 +849,8 @@ async def _process_chat_stream_background(
                     turn_place=turn_place,
                     probe_turn=probe_turn,
                     retrieved_pieces=retrieved_pieces,
+                    midturn_take=midturn_take,
+                    midturn_confirm=midturn_confirm,
                     # FRE-674: the row wins over the value of this request (the first message
                     # of a conversation fixes it; a second device cannot change it).
                     session_visibility=getattr(session, "visibility", None) or "private",
@@ -1117,6 +1136,54 @@ async def _return_unstored_queue(session_id: str, user_id: UUID, trace_id: str) 
         log.exception("queue_claim_revert_failed", trace_id=trace_id)
 
 
+def _midturn_feed(
+    *, session_id: str, user_id: UUID, trace_id: str, started_at: float, probe_turn: bool
+) -> tuple[MidTurnTake | None, MidTurnConfirm | None]:
+    """Build how a running turn takes the messages that the owner sends meanwhile (FRE-1997).
+
+    The orchestrator gets two callables and never imports this layer. Stage 2 is off when the
+    switch is off, when the kept results are off (the cache of the local model would break), and
+    for the probe identity (it reaches no queue route).
+
+    Args:
+        session_id: The session.
+        user_id: The owner.
+        trace_id: The turn's trace id. The stored message carries it.
+        started_at: The loop-clock start of the turn, for the Stop and card facts.
+        probe_turn: Whether the identity is the probe identity.
+
+    Returns:
+        ``(take, confirm)``, or ``(None, None)`` when stage 2 is off for this turn.
+    """
+    if probe_turn or not (
+        settings.queued_messages_enabled and settings.conversation_keep_tool_results
+    ):
+        return None, None
+    from personal_agent.transport.agui.transport import emit_queued_message_read  # noqa: PLC0415
+    from personal_agent.transport.agui.turn_hold import (  # noqa: PLC0415
+        card_unanswered_since,
+        stopped_since,
+    )
+
+    async def take(headroom_tokens: int) -> MidTurnBatch | None:
+        # After Stop, or after a card that nobody answered, nothing more goes to this turn: the
+        # messages stay waiting and become drafts at the end of the turn, as in stage 1.
+        if stopped_since(session_id, started_at) or card_unanswered_since(session_id, started_at):
+            return None
+        batch = await take_running_turn(UUID(session_id), user_id, trace_id, headroom_tokens)
+        if batch is not None:
+            log.info("queue_midturn_taken", trace_id=trace_id, queue_taken=len(batch.ids))
+        return batch
+
+    async def confirm(batch: MidTurnBatch) -> None:
+        await mark_read(UUID(session_id), user_id, batch.ids)
+        await emit_queued_message_read(
+            session_id=session_id, trace_id=trace_id, message_ids=batch.ids, text=batch.text
+        )
+
+    return take, confirm
+
+
 async def _settle_queue_at_turn_end(
     *,
     launch: TurnLaunch,
@@ -1145,6 +1212,15 @@ async def _settle_queue_at_turn_end(
         stopped_since,
     )
 
+    try:
+        # FRE-1997 (stage 2): a call that failed leaves the messages that it held as "sent". They are
+        # in the conversation, so they count as read now.
+        if await settle_unread(UUID(launch.session_id), launch.user_id, trace_id):
+            await snapshot_to_client(
+                launch.session_id, await list_open(UUID(launch.session_id), launch.user_id)
+            )
+    except Exception:
+        log.exception("queue_settle_unread_failed", trace_id=trace_id)
     try:
         await end_of_turn(
             launch=launch,

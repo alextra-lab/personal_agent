@@ -12,6 +12,7 @@ This module defines the data structures used throughout the orchestrator:
 from __future__ import annotations
 
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum
@@ -46,6 +47,28 @@ if TYPE_CHECKING:
     from personal_agent.orchestrator.session_history import RetainedCall, SentTurn
     from personal_agent.orchestrator.sub_agent_types import SubAgentResult
     from personal_agent.transport.turn_summary import TurnNote
+
+
+@dataclass(frozen=True)
+class MidTurnBatch:
+    """The messages that the owner sent during a turn and that the turn took at a safe point.
+
+    FRE-1997, stage 2. The service stores the messages in the conversation and marks them taken in
+    one transaction, then hands the batch to the executor. The executor never imports the service.
+
+    Attributes:
+        ids: The ids of the queued messages in the batch, oldest first.
+        text: The one user message of the batch: the texts joined by a blank line.
+    """
+
+    ids: tuple[str, ...]
+    text: str
+
+
+#: Takes the waiting messages that fit in ``headroom_tokens`` and stores them. ``None``: none taken.
+MidTurnTake = Callable[[int], Awaitable[MidTurnBatch | None]]
+#: Tells the client that the model call that held the batch has returned.
+MidTurnConfirm = Callable[[MidTurnBatch], Awaitable[None]]
 
 
 class TaskState(str, Enum):
@@ -507,6 +530,19 @@ class ExecutionContext:
     # FRE-1990: pieces of earlier results that the service found for this turn's question, as the
     # text of the earlier_results tool result. None when the search is off or found nothing.
     retrieved_pieces: str | None = None
+    # FRE-1997 (stage 2): how this turn takes a message that the owner sends while it runs. The
+    # service sets both; a turn without them (the warm-up, the CLI, a probe) takes nothing, and a
+    # helper loop has no context of this kind.
+    midturn_take: MidTurnTake | None = None
+    midturn_confirm: MidTurnConfirm | None = None
+    # Set by ``step_tool_execution`` at its normal exit only, read and cleared at the start of
+    # ``step_llm_call``. A retry or a forced answer never sees a stale mark.
+    midturn_safe_point: bool = False
+    # The texts that the turn took, oldest first. The capture, the memory extraction and the source
+    # check read them as words of the owner; the compaction keeps them word for word.
+    midturn_texts: list[str] = field(default_factory=list)
+    # The batch that the last call held, until that call returns.
+    midturn_unread: MidTurnBatch | None = None
     # FRE-1863: set when a within-turn compaction left the prompt at or over the trigger and the
     # turn was sent to its answer. The gate then does not compact again on the answering call.
     compaction_gave_up: bool = False

@@ -1,8 +1,8 @@
-"""Routes for the messages that the owner sends while a turn runs (FRE-1997, stage 1).
+"""Routes for the messages that the owner sends while a turn runs (FRE-1997, stages 1 and 2).
 
 * ``GET    /api/sessions/{id}/queued-messages``        the open list, and whether a turn is open
 * ``POST   /api/sessions/{id}/queued-messages``        queue a message (idempotent on ``client_msg_id``)
-* ``PATCH  /api/sessions/{id}/queued-messages/{mid}``  change the text of a waiting or draft message
+* ``PATCH  /api/sessions/{id}/queued-messages/{mid}``  change the text or the mode of a waiting or draft message
 * ``DELETE /api/sessions/{id}/queued-messages/{mid}``  delete a waiting or draft message
 * ``POST   /api/sessions/{id}/queued-messages/send``   send the drafts
 
@@ -17,7 +17,7 @@ not have to merge.
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -55,6 +55,9 @@ class EnqueueBody(BaseModel):
     client_msg_id: str = Field(min_length=8, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
     text: str = Field(min_length=1, max_length=queue.MAX_TEXT_CHARS)
     attachments: list[AttachmentIn] = Field(default_factory=list, max_length=queue.MAX_ATTACHMENTS)
+    # FRE-1997, stage 2: when the message is read. ``None``: the server decides (the running turn, when
+    # the kept results are on and the message has no attachment; else the end of the turn).
+    mode: Literal["running_turn", "after_turn"] | None = None
     # FRE-1997: the place of this send, as an ordinary send carries it. The position is checked
     # again against the owner's consent when the turn that takes the message starts.
     client_timezone: str | None = Field(default=None, max_length=64)
@@ -62,11 +65,12 @@ class EnqueueBody(BaseModel):
 
 
 class EditBody(BaseModel):
-    """Body of ``PATCH``: the new text."""
+    """Body of ``PATCH``: the new text, the new mode, or both."""
 
     model_config = ConfigDict(extra="forbid")
 
-    text: str = Field(min_length=1, max_length=queue.MAX_TEXT_CHARS)
+    text: str | None = Field(default=None, min_length=1, max_length=queue.MAX_TEXT_CHARS)
+    mode: Literal["running_turn", "after_turn"] | None = None
 
 
 class QueueList(BaseModel):
@@ -75,12 +79,16 @@ class QueueList(BaseModel):
     Attributes:
         enabled: ``False`` when the switch is off. The client then shows no queue.
         turn_open: ``True`` when a turn holds the session.
-        items: The waiting and draft messages, oldest first.
+        midturn_enabled: ``True`` when a running turn can read a waiting message at a safe point
+            (stage 2). The client then offers the choice of the mode.
+        items: The waiting and draft messages, and the messages that a turn took and no call has
+            returned for yet, oldest first.
     """
 
     enabled: bool
     turn_open: bool
     items: list[dict[str, object]]
+    midturn_enabled: bool = False
 
 
 class QueueChange(BaseModel):
@@ -107,6 +115,11 @@ def _session_uuid(session_id: str) -> UUID:
 def _require_enabled() -> None:
     if not settings.queued_messages_enabled:
         raise HTTPException(status_code=404, detail="queued messages are off")
+
+
+def _midturn_enabled() -> bool:
+    """Whether the running turn may read a waiting message (the kept results are on)."""
+    return settings.queued_messages_enabled and settings.conversation_keep_tool_results
 
 
 async def _owns_session(session_id: UUID, user_id: UUID) -> bool:
@@ -159,8 +172,11 @@ async def list_queued(
         turn_open = owned and queue.is_open(session_id)
         if owned and not turn_open:
             await queue.hold_waiting(sid, request_user.user_id)
+            await queue.settle_unread(sid, request_user.user_id)
         items = await _open_items(sid, request_user.user_id) if owned else []
-    return QueueList(enabled=True, turn_open=turn_open, items=items)
+    return QueueList(
+        enabled=True, turn_open=turn_open, items=items, midturn_enabled=_midturn_enabled()
+    )
 
 
 @router.post("", response_model=QueueChange)
@@ -217,6 +233,11 @@ async def enqueue_message(
                     )
                     if v
                 },
+                # A message with attachments only waits for the end of the turn: the model call
+                # routes by the attachments of its request on each pass.
+                "running_turn"
+                if _midturn_enabled() and body.mode != "after_turn" and not body.attachments
+                else "after_turn",
             )
         except queue.QueueFull as exc:
             raise HTTPException(status_code=409, detail="queue_full") from exc
@@ -294,12 +315,12 @@ async def edit_message(
     body: EditBody,
     request_user: Annotated[RequestUser, Depends(get_request_user)],  # noqa: B008
 ) -> QueueChange:
-    """Change the text of a waiting or draft message.
+    """Change the text or the mode of a waiting or draft message.
 
     Args:
         session_id: The session.
         message_id: The row id.
-        body: The new text.
+        body: The new text, the new mode, or both.
         request_user: The caller.
 
     Returns:
@@ -307,18 +328,30 @@ async def edit_message(
 
     Raises:
         HTTPException: 404 when the switch is off or no such message exists, 409 ``delivered``
-            when a turn took the message already, 422 for an empty text.
+            when a turn took the message already, 409 ``attachments`` or ``mode_unavailable`` for
+            a mode that the message or the server cannot have, 422 for an empty body or text.
     """
     _require_enabled()
     sid = _session_uuid(session_id)
     mid = _session_uuid(message_id)
-    content = body.text.strip()
-    if not content:
+    content = body.text.strip() if body.text is not None else None
+    if content is None and body.mode is None:
+        raise HTTPException(status_code=422, detail="text or mode is required")
+    if content is not None and not content:
         raise HTTPException(status_code=422, detail="text must not be empty")
-    result = await queue.edit(sid, request_user.user_id, mid, content)
+    if body.mode == "running_turn" and not _midturn_enabled():
+        raise HTTPException(status_code=409, detail="mode_unavailable")
+    result: queue.QueuedMessage | str = "missing"
+    if body.mode is not None:
+        result = await queue.set_mode(sid, request_user.user_id, mid, body.mode)
+        if not isinstance(result, queue.QueuedMessage):
+            _refuse(result)
+    if content is not None:
+        result = await queue.edit(sid, request_user.user_id, mid, content)
+        if not isinstance(result, queue.QueuedMessage):
+            _refuse(result)
     if not isinstance(result, queue.QueuedMessage):
-        _refuse(result)
-        raise AssertionError("unreachable")  # _refuse raises for both string results
+        raise AssertionError("unreachable")  # _refuse raises for every string result
     return QueueChange(item=result.as_json(), items=await _open_items(sid, request_user.user_id))
 
 
@@ -356,3 +389,5 @@ def _refuse(result: queue.QueuedMessage | str) -> None:
         raise HTTPException(status_code=404, detail="no such message")
     if result == "delivered":
         raise HTTPException(status_code=409, detail="delivered")
+    if result == "attachments":
+        raise HTTPException(status_code=409, detail="attachments")

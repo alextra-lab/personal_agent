@@ -42,6 +42,7 @@ import { ObserveLink } from './ObserveLink';
 import { OutlineTab } from './OutlineTab';
 import { PhaseIndicator } from './PhaseIndicator';
 import { QueuedMessages } from './QueuedMessages';
+import { itemsNotInConversation, midTurnFields } from '@/lib/queued-messages';
 import { ThinkingLine } from './ThinkingLine';
 import { SessionList } from './SessionList';
 import { ToolIndicator } from './ToolIndicator';
@@ -236,6 +237,8 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
             phaseSummary: parseTurnSummary(m.turn_summary),
             // FRE-1953: the notes of the turn, in their place among the tool steps.
             notes: parseTurnNotes(m.notes),
+            // FRE-1997 (stage 2): a message that the running turn read keeps its mark after a reload.
+            ...midTurnFields(m),
           })),
         );
         // FRE-1543: a reloaded page holds nothing in memory. Open the session's
@@ -912,7 +915,15 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
           </div>
         )}
 
-        <QueuedMessages items={queue.items} notice={queue.notice} onEdit={queue.edit} onDelete={queue.remove} onSendDrafts={queue.sendDrafts} />
+        <QueuedMessages
+          items={itemsNotInConversation(queue.items, messages)}
+          notice={queue.notice}
+          onEdit={queue.edit}
+          midturnEnabled={queue.midturnEnabled}
+          onSetMode={queue.setMode}
+          onDelete={queue.remove}
+          onSendDrafts={queue.sendDrafts}
+        />
         <div ref={bottomRef} />
         {/* FRE-1995: space below the content, so that a sent message can reach the top. */}
         <div ref={spacerRef} aria-hidden="true" />

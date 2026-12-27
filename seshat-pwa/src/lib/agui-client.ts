@@ -853,6 +853,10 @@ export interface ServerMessage {
    * (FRE-1953). Raw network shape — parse with `parseTurnNotes`.
    */
   notes?: unknown;
+  /** True for a message that the running turn took at a safe point (FRE-1997, stage 2). */
+  mid_turn?: boolean;
+  /** For a `mid_turn` message: whether the model call that held it returned. Absent means yes. */
+  read?: boolean;
 }
 
 /**

@@ -571,6 +571,7 @@ async def compact_turn_in_place(
     request_index: int | None = None,
     target_tokens: int | None = None,
     overhead_tokens: int = 0,
+    keep_user_texts: frozenset[str] = frozenset(),
 ) -> TurnCompaction | None:
     """Compact a long turn: summarise the earlier work, keep the request and the newest rounds.
 
@@ -608,6 +609,9 @@ async def compact_turn_in_place(
             rounds. ``None``: the tail budget alone.
         overhead_tokens: What the prompt carries beyond ``messages`` (the system prompt and
             the tool definitions); used with ``target_tokens``.
+        keep_user_texts: The texts of the messages that the owner sent during the turn
+            (FRE-1997). A user message after the request with one of these texts stays word for
+            word, also when its round is older than the verbatim tail: the summary never holds it.
 
     Returns:
         The compaction, or ``None`` when there is no tool round after the request
@@ -643,12 +647,25 @@ async def compact_turn_in_place(
             )
             + WITHIN_TURN_SUMMARY_MAX_TOKENS
             + max(0, overhead_tokens)
+            # The messages that the owner sent during the turn stay word for word, wherever their
+            # round falls (FRE-1997). Counted all, so the tail never takes their room.
+            + estimate_messages_tokens(
+                [
+                    m
+                    for m in after[preamble_len:]
+                    if m.get("role") == "user" and m.get("content") in keep_user_texts
+                ]
+            )
         )
         budget = min(budget, max(0, target_tokens - fixed))
     first_kept = _first_kept_unit(units, budget)
     older_units = [m for unit in units[:first_kept] for m in unit]
     tail = [m for unit in units[first_kept:] for m in unit]
-    middle = messages[system_len:request_idx] + older_units
+    held_users = [
+        m for m in older_units if m.get("role") == "user" and m.get("content") in keep_user_texts
+    ]
+    held_ids = {id(m) for m in held_users}
+    middle = messages[system_len:request_idx] + [m for m in older_units if id(m) not in held_ids]
     if not middle:
         # One exchange (or the kept ones) and no history: there is nothing to summarise. The
         # list comes back as it was, so the caller does not fall back to the head-middle-tail
@@ -705,7 +722,7 @@ async def compact_turn_in_place(
             new_tail = lead
         else:
             new_tail = [{"role": SUMMARY_ROLE, "content": text}, *tail]
-        compacted = [*system, request, *preamble, *kept, *new_tail]
+        compacted = [*system, request, *preamble, *held_users, *kept, *new_tail]
         new_request_idx = system_len
         middle_tokens_out = estimate_message_tokens(
             {"role": SUMMARY_ROLE, "content": text}

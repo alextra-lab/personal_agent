@@ -116,6 +116,10 @@ TURN_CONTEXT_OPEN = "<turn_context>"
 #: The key that holds the stored text of a user row whose content is the sent message. A reader
 #: that may not see the fence (a helper, the paid compressor) gets this text back.
 PLAIN_CONTENT_KEY = "plain_content"
+#: The mark on a stored user row that the owner sent during the turn and that the running turn read
+#: after a tool result (FRE-1997). The row has the trace id of the turn, as the request has. It is
+#: part of that turn: it starts no turn of its own and it never asks the question of the turn.
+MID_TURN_KEY = "mid_turn"
 
 #: The mark on a stored tool message that is one line of the harness, not a result. It carries no
 #: replay header, it is never evicted and it is never the protected newest result.
@@ -192,9 +196,18 @@ class StoredExchange:
         return self.sent_user is not None and self.messages[0].get("complete") is True
 
     @property
-    def body(self) -> tuple[dict[str, Any], ...]:
-        """The pairs: ``messages`` without the leading sent user message."""
+    def ordered(self) -> tuple[dict[str, Any], ...]:
+        """The messages after the sent user message: the pairs and the places of mid-turn messages.
+
+        A message that the owner sent during the turn (FRE-1997) sits here as a ``user`` message
+        with ``mid_turn`` true, between the rounds that came before and after it.
+        """
         return self.messages[1:] if self.sent_user is not None else self.messages
+
+    @property
+    def body(self) -> tuple[dict[str, Any], ...]:
+        """The pairs: ``ordered`` without the places of mid-turn messages."""
+        return tuple(m for m in self.ordered if not _is_mid_mark(m))
 
 
 @dataclass(frozen=True)
@@ -393,6 +406,7 @@ def capture_sent_turn(
     messages: Sequence[Mapping[str, Any]],
     request_index: int | None,
     noted: Collection[str] = (),
+    mid_texts: Collection[str] = (),
 ) -> SentTurn | None:
     """Read what the last request of the turn sent after the history.
 
@@ -406,6 +420,10 @@ def capture_sent_turn(
         messages: The messages of the turn, after the last request.
         request_index: Where the user message of the turn sits. ``None`` captures nothing.
         noted: The ids of the tool results that carry a note of the harness.
+        mid_texts: The texts of the messages that the owner sent during the turn (FRE-1997). A
+            ``user`` message with one of these texts is part of the turn, at its place among the
+            rounds. A mid-turn message after the last tool result is not captured: the row of the
+            conversation holds it.
 
     Returns:
         The sent turn, or ``None`` when the user message has another form.
@@ -433,6 +451,8 @@ def capture_sent_turn(
             taken.append(dict(message))
         elif role == "assistant" and message.get("tool_calls"):
             taken.append(dict(message))
+        elif role == "user" and taken and message.get("content") in mid_texts:
+            taken.append({"role": "user", "content": message["content"], MID_TURN_KEY: True})
         else:
             break
     while taken and taken[-1].get("role") != "tool":
@@ -551,6 +571,12 @@ def _store_sent_groups(
     number = 0
     while index < len(messages):
         head = messages[index]
+        if _is_mid_mark(head) and isinstance(head.get("content"), str):
+            # FRE-1997: a message that the owner sent during the turn keeps its place among the
+            # rounds, so that the next request reads the turn in the order that it ran.
+            stored.append({"role": "user", "content": head["content"], MID_TURN_KEY: True})
+            index += 1
+            continue
         calls = head.get("tool_calls")
         if head.get("role") != "assistant" or not isinstance(calls, list) or not calls:
             break
@@ -806,11 +832,35 @@ def _without_spent_reasoning(message: dict[str, Any], evicted: frozenset[str]) -
     return {k: v for k, v in message.items() if k != "reasoning_content"}
 
 
-def _render_exchange(exchange: StoredExchange, evicted: frozenset[str]) -> list[dict[str, Any]]:
-    """Return the history messages of one exchange. ``trace_id`` marks them, as on stored rows."""
+def _render_exchange(
+    exchange: StoredExchange,
+    evicted: frozenset[str],
+    mid_rows: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """Return the history messages of one exchange. ``trace_id`` marks them, as on stored rows.
+
+    A message that the owner sent during the turn (FRE-1997) has its place in the exchange. The
+    row of the conversation with the same text goes there (and leaves ``mid_rows``), so the text
+    shows once, and a reader that sees no exchange still has the row. Without such a row, the
+    text of the place stands in.
+
+    Args:
+        exchange: The stored exchange.
+        evicted: The stored ids of the results that are stubs.
+        mid_rows: The mid-turn rows of the turn. The rows that take a place leave this list.
+    """
     arguments = _call_arguments(exchange)
     out: list[dict[str, Any]] = []
-    for message in exchange.body:
+    for message in exchange.ordered:
+        if _is_mid_mark(message):
+            text = message.get("content")
+            row = next((r for r in mid_rows or [] if r.get("content") == text), None)
+            if row is not None and mid_rows is not None:
+                mid_rows.remove(row)
+                out.append(row)
+            else:
+                out.append({"role": "user", "content": text})
+            continue
         if message["role"] == "assistant":
             kept_head = _without_spent_reasoning(message, evicted)
             out.append({**kept_head, _REPLAY_MARKER_KEY: exchange.trace_id})
@@ -928,6 +978,29 @@ def _floor_size(unit: _Unit) -> int:
     return _unit_size(_all_stubs(unit), versioned=unit.evicted)
 
 
+def _is_mid_mark(message: Mapping[str, Any]) -> bool:
+    """True for the place of a mid-turn message inside a stored exchange (FRE-1997)."""
+    return message.get("role") == "user" and message.get(MID_TURN_KEY) is True
+
+
+def _is_mid_turn(row: Mapping[str, Any]) -> bool:
+    """True for a user row that the running turn read after a tool result (FRE-1997)."""
+    return row.get("role") == "user" and row.get(MID_TURN_KEY) is True
+
+
+def _questions(rows: Sequence[Mapping[str, Any]]) -> dict[str, str]:
+    """Return the question of each turn: the text of its request, by trace id.
+
+    A message that the owner sent during the turn has the same trace id. It adds to the request
+    and does not replace it, so it is left out.
+    """
+    return {
+        str(row.get("trace_id")): str(row.get("content") or "")
+        for row in rows
+        if row.get("role") == "user" and row.get("trace_id") is not None and not _is_mid_turn(row)
+    }
+
+
 def _units(
     rows: Sequence[dict[str, Any]], exchanges: Sequence[StoredExchange], trace_id: str | None
 ) -> list[_Unit]:
@@ -961,7 +1034,11 @@ def _units(
         current, current_exchange = [], None
 
     for row in rows:
-        if row.get("role") == "user":
+        if _is_mid_turn(row) and current and current[0].get("trace_id") == row.get("trace_id"):
+            # FRE-1997: part of the turn that its request opened. No new turn starts here, and the
+            # exchange stays with the request row.
+            pass
+        elif row.get("role") == "user":
             close()
         elif (
             row.get("role") == "assistant"
@@ -970,7 +1047,8 @@ def _units(
             and row.get("trace_id") in by_trace
             and row.get("trace_id") not in used
             and current[0].get("trace_id") in (None, row.get("trace_id"))
-            and len(current) == 1
+            and len(current) == 1 + sum(1 for held in current if _is_mid_turn(held))
+            and not _is_mid_turn(current[0])
         ):
             candidate = by_trace[str(row.get("trace_id"))]
             used.add(candidate.trace_id)
@@ -1013,20 +1091,25 @@ def _units(
 
 
 def _flatten(units: Sequence[_Unit]) -> list[dict[str, Any]]:
-    """Return the messages of the units: the user row, the exchange, then the answer row."""
+    """Return the messages of the units, in the order of the request.
+
+    That is the user row, the exchange, then the answer row. A message that the owner sent during
+    the turn (FRE-1997) stands at its place among the rounds when the exchange holds that place
+    (the turn was stored as sent). Any other such message follows the exchange: the rounds that
+    were sent keep their place after the request, and the prefix of the next request stays whole
+    as far as it can.
+    """
     out: list[dict[str, Any]] = []
     for unit in units:
-        placed = unit.exchange is None
-        for row in unit.messages:
-            if (
-                not placed
-                and unit.exchange is not None
-                and row.get("role") == "assistant"
-                and row.get("trace_id") == unit.exchange.trace_id
-            ):
-                out.extend(_render_exchange(unit.exchange, unit.evicted))
-                placed = True
-            out.append(row)
+        if unit.exchange is None:
+            out.extend(unit.messages)
+            continue
+        mids = [row for row in unit.messages if _is_mid_turn(row)]
+        rest = [row for row in unit.messages if not _is_mid_turn(row)]
+        out.extend(rest[:1])
+        out.extend(_render_exchange(unit.exchange, unit.evicted, mids))
+        out.extend(mids)
+        out.extend(rest[1:])
     return out
 
 
@@ -1122,11 +1205,7 @@ def _search_results(
         for message in unit.exchange.body
         if message["role"] == "tool" and str(message["tool_call_id"]) not in unit.evicted
     }
-    asked = {
-        str(row.get("trace_id")): str(row.get("content") or "")
-        for row in rows
-        if row.get("role") == "user" and row.get("trace_id") is not None
-    }
+    asked = _questions(rows)
     results: list[evicted_search.EvictedResult] = []
     for exchange in exchanges:
         arguments = _call_arguments(exchange)
@@ -1207,11 +1286,7 @@ def pending_results(
     Returns:
         The results in the order of the exchanges.
     """
-    asked = {
-        str(row.get("trace_id")): str(row.get("content") or "")
-        for row in rows
-        if row.get("role") == "user" and row.get("trace_id") is not None
-    }
+    asked = _questions(rows)
     skipped = set(skip_traces)
     pending: list[PendingResult] = []
     for exchange in exchanges:

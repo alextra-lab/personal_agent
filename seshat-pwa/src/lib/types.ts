@@ -582,6 +582,15 @@ export interface ChatMessage {
    * so a rated turn renders solid (vs the faint default) across reloads.
    */
   rating?: number;
+  /**
+   * Set for a message that the owner sent while a turn ran and that the running turn took
+   * (FRE-1997, stage 2). `read`: the model call that held it has returned, and the bubble says
+   * "Seshat read this". `sent`: it is in the conversation, but no call has returned for it yet,
+   * or the turn ended first. The bubble then says "Sent during the answer".
+   */
+  midTurn?: 'read' | 'sent';
+  /** The ids of the queued messages that this bubble holds, so a replayed event adds it once. */
+  queuedIds?: string[];
 }
 
 // --------------------------------------------------------------------------

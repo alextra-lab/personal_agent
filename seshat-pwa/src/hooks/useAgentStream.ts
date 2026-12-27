@@ -52,7 +52,9 @@ import { EFFORT_LEVELS } from '@/lib/effort';
 import type { ConversationVisibility } from '@/lib/visibility';
 import { parseModelChoice } from '@/lib/model-choice';
 import {
+  midTurnFields,
   parseQueueListEvent,
+  parseQueueRead,
   parseQueueTurnStarted,
 } from '@/lib/queued-messages';
 import { parseOutlineEvent, type ServerOutline } from '@/hooks/useSessionOutline';
@@ -498,6 +500,7 @@ export function useAgentStream(
         phaseSummary: parseTurnSummary(m.turn_summary),
         // FRE-1953: the notes of the turn, in their place among the tool steps.
         notes: parseTurnNotes(m.notes),
+        ...midTurnFields(m),
       }));
       setMessages(hydrated);
     }).catch(() => {
@@ -798,6 +801,38 @@ export function useAgentStream(
         if (key === 'queued_messages') {
           const list = parseQueueListEvent(value);
           if (list !== null) queueSinkRef.current?.onQueueEvent();
+        }
+        // FRE-1997 (stage 2): the running turn read messages that the owner sent. The model call that
+        // held them has returned, so they move from the list into the conversation, in the place
+        // where the stored history has them: after the message that started the turn. A replay
+        // after a reconnect, and a history that already holds them, add nothing.
+        if (key === 'queued_message_read') {
+          const read = parseQueueRead(value);
+          if (read !== null) {
+            setMessages((prev) => {
+              const held = (m: ChatMessage) => m.queuedIds?.some((id) => read.ids.includes(id));
+              if (prev.some(held)) {
+                // A history read during the call holds the message already, as "sent". The
+                // event that says the call returned only changes its label. A replay changes
+                // nothing.
+                if (!read.read || !prev.some((m) => held(m) && m.midTurn === 'sent')) return prev;
+                return prev.map((m) => (held(m) ? { ...m, midTurn: 'read' as const } : m));
+              }
+              const at = prev.map((m) => m.role).lastIndexOf('user');
+              const bubble: ChatMessage = {
+                id: generateUUID(),
+                role: 'user',
+                content: read.text,
+                timestamp: new Date(),
+                traceId: read.traceId || undefined,
+                complete: true,
+                midTurn: read.read ? ('read' as const) : ('sent' as const),
+                queuedIds: read.ids,
+              };
+              return [...prev.slice(0, at + 1), bubble, ...prev.slice(at + 1)];
+            });
+            queueSinkRef.current?.onQueueEvent();
+          }
         }
         // FRE-2011: a facts check started or finished. The value is the whole check of one answer.
         if (key === 'fact_check') queueSinkRef.current?.onFactCheck?.(value);

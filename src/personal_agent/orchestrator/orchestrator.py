@@ -13,7 +13,13 @@ from personal_agent.governance.models import Mode
 from personal_agent.orchestrator.channels import Channel
 from personal_agent.orchestrator.executor import execute_task_safe
 from personal_agent.orchestrator.session import SessionManager
-from personal_agent.orchestrator.types import AttachmentRef, ExecutionContext, OrchestratorResult
+from personal_agent.orchestrator.types import (
+    AttachmentRef,
+    ExecutionContext,
+    MidTurnConfirm,
+    MidTurnTake,
+    OrchestratorResult,
+)
 from personal_agent.probe_context import bind_probe_turn, is_probe_turn, reset_probe_turn
 from personal_agent.request_gateway.types import GatewayOutput
 from personal_agent.telemetry import get_logger
@@ -57,6 +63,8 @@ class Orchestrator:
         probe_turn: bool,
         retrieved_pieces: str | None = None,
         session_visibility: str = "private",
+        midturn_take: MidTurnTake | None = None,
+        midturn_confirm: MidTurnConfirm | None = None,
     ) -> OrchestratorResult:
         """Top-level entrypoint for a single user turn.
 
@@ -102,6 +110,9 @@ class Orchestrator:
             retrieved_pieces: The pieces of removed tool results that the service found for this
                 turn's question (FRE-1990), as the text of the ``earlier_results`` tool result.
                 ``None`` when the search is off or found nothing.
+            midturn_take: How this turn takes the messages that the owner sends while it runs
+                (FRE-1997, stage 2). ``None``: the turn takes none.
+            midturn_confirm: Tells the client that the call that held a taken batch returned.
 
         Returns:
             OrchestratorResult with reply, steps, and trace_id.
@@ -159,6 +170,8 @@ class Orchestrator:
             turn_place=turn_place if turn_place is not None else TurnPlace(),
             retrieved_pieces=retrieved_pieces,
             session_visibility="group" if session_visibility == "group" else "private",
+            midturn_take=midturn_take,
+            midturn_confirm=midturn_confirm,
         )
 
         # FRE-1883: tools that have no ExecutionContext (get_location) read the turn's place

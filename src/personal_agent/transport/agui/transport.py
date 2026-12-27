@@ -1309,6 +1309,43 @@ async def emit_queue_turn_started(
     )
 
 
+async def emit_queued_message_read(
+    *, session_id: str, trace_id: str, message_ids: Sequence[str], text: str, read: bool = True
+) -> bool:
+    """Persist + enqueue a ``queued_message_read`` STATE_DELTA event (FRE-1997, stage 2).
+
+    The running turn took messages that the owner sent. The client moves them from the list into
+    the conversation. With ``read`` true the model call that held them has returned, and the
+    bubble says that Seshat read it. With ``read`` false the turn ended (Stop, an error, a
+    time-out) before any call returned, and the bubble only says that the message was sent. The
+    event is persisted and replayed after a reconnect, so the client keeps the ids and shows each
+    message once.
+
+    Args:
+        session_id: Target session identifier.
+        trace_id: The trace id of the running turn.
+        message_ids: The ids of the queued messages that the call held.
+        text: The user message that the turn stored (the taken messages, joined).
+        read: Whether the model call that held the messages returned.
+
+    Returns:
+        ``True`` when the event was persisted.
+    """
+    return await _push_event(
+        StateUpdateEvent(
+            key="queued_message_read",
+            value={
+                "trace_id": trace_id,
+                "message_ids": list(message_ids),
+                "text": text,
+                "read": read,
+            },
+            session_id=session_id,
+        ),
+        session_id,
+    )
+
+
 class AGUITransport:
     """AG-UI streaming transport via WebSocket.
 

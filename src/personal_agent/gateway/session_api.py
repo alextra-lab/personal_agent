@@ -326,7 +326,66 @@ async def get_session_messages(
     # rated-vs-default visual state) across reloads.
     es_client = getattr(request.app.state, "es_client", None)
     await _attach_turn_ratings(messages, es_client, ctx_trace_id=ctx.trace_id)
+    await _attach_mid_turn_read(messages, db, user_id, uuid, ctx_trace_id=ctx.trace_id)
     return messages
+
+
+async def _attach_mid_turn_read(
+    messages: list[dict[str, Any]],
+    db: AsyncSession,
+    user_id: UUID,
+    session_id: UUID,
+    *,
+    ctx_trace_id: str,
+) -> None:
+    """Say for each message that the owner sent during a turn whether a model call read it.
+
+    FRE-1997, stage 2. The row of the conversation is stored when the turn takes the message,
+    before the model call that holds it has returned. The queue row knows the state: ``read_at``
+    is set when the call returned. A turn that ended first (Stop, an error, a time-out) leaves it
+    unset. The client shows "Seshat read this" only for ``read`` true. A row that the queue no
+    longer holds (it is pruned after seven days) counts as read. Best effort: on a failure the
+    messages stay unannotated and the client shows them as read.
+
+    Args:
+        messages: Message dicts to annotate in place.
+        db: The database session.
+        user_id: The owner. The queue rows are matched by it too.
+        session_id: The session.
+        ctx_trace_id: Request trace ID for log correlation.
+    """
+    from sqlalchemy import text as _sql_text  # noqa: PLC0415
+
+    mid = [m for m in messages if m.get("role") == "user" and m.get("mid_turn") is True]
+    wanted: list[UUID] = []
+    for m in mid:
+        raw = (m.get("metadata") or {}).get("queued_message_ids")
+        for value in raw if isinstance(raw, list) else []:
+            try:
+                wanted.append(UUID(str(value)))
+            except ValueError:
+                continue
+    if not wanted:
+        return
+    try:
+        rows = (
+            await db.execute(
+                _sql_text(
+                    "SELECT id::text AS id, meta->>'read_at' AS read_at "
+                    "FROM session_queued_messages "
+                    "WHERE session_id = :sid AND user_id = :uid AND id = ANY(CAST(:ids AS uuid[]))"
+                ),
+                {"sid": session_id, "uid": user_id, "ids": wanted},
+            )
+        ).all()
+    except Exception:
+        log.warning("session_messages_read_join_failed", trace_id=ctx_trace_id)
+        return
+    read = {str(r.id): r.read_at is not None for r in rows}
+    for m in mid:
+        raw = (m.get("metadata") or {}).get("queued_message_ids")
+        ids = [str(i) for i in raw] if isinstance(raw, list) else []
+        m["read"] = all(read.get(i, True) for i in ids)
 
 
 async def _attach_turn_ratings(
@@ -1140,7 +1199,8 @@ def _session_to_dict(session: Any, digest_view: SessionDigestView | None = None)
         "mode": session.mode,
         "channel": session.channel,
         "message_count": len(msgs),
-        "turn_count": sum(1 for m in msgs if m.get("role") == "user"),
+        # A message that the owner sent during a turn (FRE-1997, key ``mid_turn``) is not a turn.
+        "turn_count": sum(1 for m in msgs if m.get("role") == "user" and not m.get("mid_turn")),
         "title": _extract_title(msgs),
         "session_label": digest_view.label if digest_view else None,
         "session_digest": digest_view.digest_text if digest_view else None,

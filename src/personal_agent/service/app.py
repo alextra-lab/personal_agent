@@ -1173,6 +1173,12 @@ def _midturn_feed(
         batch = await take_running_turn(UUID(session_id), user_id, trace_id, headroom_tokens)
         if batch is not None:
             log.info("queue_midturn_taken", trace_id=trace_id, queue_taken=len(batch.ids))
+            # The list changed: the taken messages cannot be edited or deleted any more. A best
+            # effort. A failure here never fails the take, which is stored already.
+            try:
+                await snapshot_to_client(session_id, await list_open(UUID(session_id), user_id))
+            except Exception:
+                log.warning("queue_midturn_snapshot_failed", trace_id=trace_id, exc_info=True)
         return batch
 
     async def confirm(batch: MidTurnBatch) -> None:
@@ -1213,9 +1219,23 @@ async def _settle_queue_at_turn_end(
     )
 
     try:
-        # FRE-1997 (stage 2): a call that failed leaves the messages that it held as "sent". They are
-        # in the conversation, so they count as read now.
-        if await settle_unread(UUID(launch.session_id), launch.user_id, trace_id):
+        # FRE-1997 (stage 2): a turn that ended before the call that held a message returned (Stop,
+        # an error, a time-out). The message is in the conversation, so the client gets it as a
+        # bubble that says only that it was sent, and the list drops it.
+        closed = await settle_unread(UUID(launch.session_id), launch.user_id, trace_id)
+        if closed:
+            from personal_agent.transport.agui.transport import (  # noqa: PLC0415
+                emit_queued_message_read,
+            )
+
+            for batch in closed:
+                await emit_queued_message_read(
+                    session_id=launch.session_id,
+                    trace_id=trace_id,
+                    message_ids=batch.ids,
+                    text=batch.text,
+                    read=False,
+                )
             await snapshot_to_client(
                 launch.session_id, await list_open(UUID(launch.session_id), launch.user_id)
             )

@@ -42,6 +42,20 @@ export interface QueuedRead {
   traceId: string;
   ids: string[];
   text: string;
+  /** False when the turn ended before any call returned for the messages. */
+  read: boolean;
+}
+
+/**
+ * The items of the list that the conversation does not show already. A message that the running
+ * turn took is in the stored history, and a reload during the call reads it from there and from
+ * the list. It shows once: in the conversation.
+ */
+export function itemsNotInConversation<T extends { queuedIds?: string[] }>(
+  items: QueuedItem[],
+  messages: readonly T[],
+): QueuedItem[] {
+  return items.filter((i) => !messages.some((m) => m.queuedIds?.includes(i.id)));
 }
 
 /** The user message of a turn that the server started with waiting messages. */
@@ -122,18 +136,26 @@ export function parseQueueRead(value: unknown): QueuedRead | null {
   if (typeof v.text !== 'string' || v.text === '' || !Array.isArray(v.message_ids)) return null;
   const ids = v.message_ids.filter((i): i is string => typeof i === 'string' && i !== '');
   if (ids.length === 0) return null;
-  return { traceId: typeof v.trace_id === 'string' ? v.trace_id : '', ids, text: v.text };
+  return {
+    traceId: typeof v.trace_id === 'string' ? v.trace_id : '',
+    ids,
+    text: v.text,
+    read: v.read !== false,
+  };
 }
 
 /**
  * The fields of a stored message that the running turn read (FRE-1997, stage 2). A reload shows
  * the same bubble, with the same ids, that the live event showed. Other messages give nothing.
  */
-export function midTurnFields(m: ServerMessage): { readByModel?: true; queuedIds?: string[] } {
+export function midTurnFields(m: ServerMessage): {
+  midTurn?: 'read' | 'sent';
+  queuedIds?: string[];
+} {
   if (m.role !== 'user' || m.mid_turn !== true) return {};
   const raw = m.metadata?.queued_message_ids;
   const ids = Array.isArray(raw) ? raw.filter((i): i is string => typeof i === 'string') : [];
-  return { readByModel: true, queuedIds: ids };
+  return { midTurn: m.read === false ? 'sent' : 'read', queuedIds: ids };
 }
 
 /** Read the `queue_turn_started` event. Null when the text is missing. */
@@ -228,9 +250,15 @@ export async function enqueueMessage(
   });
 }
 
-/** Change the text of a message that has not started yet. */
-export function editQueued(sessionId: string, id: string, text: string) {
-  return call(`${base(sessionId)}/${encodeURIComponent(id)}`, 'PATCH', { text });
+/**
+ * Change the text of a message that has not started yet. With `mode`, the server also sets the
+ * mode in the same step (the way back to the running turn after an edit).
+ */
+export function editQueued(sessionId: string, id: string, text: string, mode?: QueueMode) {
+  return call(`${base(sessionId)}/${encodeURIComponent(id)}`, 'PATCH', {
+    text,
+    ...(mode ? { mode } : {}),
+  });
 }
 
 /** Change when a message that has not started yet is read: by the running turn, or after this answer. */

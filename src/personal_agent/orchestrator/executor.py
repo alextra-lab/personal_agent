@@ -10,7 +10,7 @@ import functools
 import json
 import re
 import time
-from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextvars import Token
 from copy import deepcopy
 from dataclasses import dataclass, replace
@@ -540,16 +540,60 @@ def _owner_words(ctx: "ExecutionContext") -> str:
     return "\n\n".join([ctx.user_message, *ctx.midturn_texts])
 
 
-def _midturn_block_reason(ctx: "ExecutionContext") -> str | None:
+def _template_drops_reasoning(llm_client: Any) -> bool:
+    """Tell whether a local model's chat template would drop the reasoning of earlier rounds.
+
+    A user message after a tool result becomes the last user turn. A Qwen-family template that
+    does not keep the reasoning (``preserve_thinking`` not sent as true) then drops the reasoning
+    of every earlier assistant message, the rendered prefix changes, and the server prefills the
+    whole turn again. With thinking off there is no reasoning to drop. A paid model is not a
+    local template: it returns ``False``.
+
+    Args:
+        llm_client: The client built for this call.
+
+    Returns:
+        ``True`` when the take must wait for the end of the turn.
+    """
+    from personal_agent.llm_client.litellm_client import (  # noqa: PLC0415
+        declared_chat_template_kwargs,
+    )
+    from personal_agent.llm_client.models import Dialect, ModelDefinition  # noqa: PLC0415
+
+    if getattr(llm_client, "placement", None) is not Placement.LOCAL:
+        return False
+    model_def = getattr(llm_client, "model_def", None)
+    if not isinstance(model_def, ModelDefinition):
+        return True  # a local client of unknown mode: the cautious answer
+    try:
+        dialect = llm_client.dialect_for_role(ModelRole.PRIMARY)
+        mode = model_def.resolve_mode()
+        if dialect is Dialect.LLAMACPP_QWEN:
+            thinking = mode.enable_thinking is not False
+        elif dialect is Dialect.LLAMACPP_QWEN4:
+            thinking = mode.enable_thinking is True
+        elif dialect is Dialect.LLAMACPP_NEMOCHONK:
+            thinking = True  # the model cannot turn reasoning off
+        else:
+            return False
+        kept = (declared_chat_template_kwargs(dialect, mode) or {}).get("preserve_thinking")
+    except Exception:  # noqa: BLE001 - a mode the wire builder refuses: do not take
+        return True
+    return thinking and kept is not True
+
+
+def _midturn_block_reason(ctx: "ExecutionContext", llm_client: Any = None) -> str | None:
     """Name the reason why the turn takes no message now, or ``None`` when it may.
 
     The states of the ticket: a forced or retried answer is decided by the caller, which never asks.
-    Here: no taker, the kept results are off, Stop is asked or the turn ended early, the compaction
-    gave up, no time is left, or the block of the turn is not inlined yet (the inline step would
-    then target the new message).
+    Here: no taker, the kept results are off, the no-think suffix is on, a local template that
+    drops the reasoning, Stop is asked or the turn ended early, the compaction gave up, no time is
+    left, or the block of the turn is not inlined yet (the inline step would then target the new
+    message).
 
     Args:
         ctx: Execution context.
+        llm_client: The client of the call that follows, or ``None`` when the caller has none.
 
     Returns:
         A short code for the log, or ``None``.
@@ -558,6 +602,12 @@ def _midturn_block_reason(ctx: "ExecutionContext") -> str | None:
         return "no_taker"
     if not settings.conversation_keep_tool_results:
         return "kept_results_off"
+    if llm_client is not None and _template_drops_reasoning(llm_client):
+        return "template_drops_reasoning"
+    if settings.llm_append_no_think_to_tool_prompts:
+        # The suffix goes on the last user message of each request. A message that joins later
+        # would take it from the request, and every byte after the history would change.
+        return "no_think_suffix"
     if ctx.turn_stopped_early or (ctx.session_id and _is_turn_cancelled(ctx.session_id)):
         return "stop"
     if ctx.compaction_gave_up or ctx.force_synthesis_from_context:
@@ -595,7 +645,7 @@ def _midturn_headroom_tokens(ctx: "ExecutionContext") -> int:
     return trigger - (ctx.prompt_overhead_tokens + estimate_messages_tokens(ctx.messages))
 
 
-async def _take_midturn_messages(ctx: "ExecutionContext") -> None:
+async def _take_midturn_messages(ctx: "ExecutionContext", llm_client: Any = None) -> None:
     """Take the messages that the owner sent while the turn ran, at the safe point.
 
     The injected taker stores the messages in the conversation and marks them taken in one
@@ -605,8 +655,10 @@ async def _take_midturn_messages(ctx: "ExecutionContext") -> None:
 
     Args:
         ctx: Execution context. ``messages``, ``midturn_texts`` and ``midturn_unread`` change.
+        llm_client: The client of the call that follows. Its template decides whether a message
+            after a tool result keeps the cache prefix whole.
     """
-    reason = _midturn_block_reason(ctx)
+    reason = _midturn_block_reason(ctx, llm_client)
     if reason is not None:
         if reason != "no_taker":
             log.info("midturn_take_skipped", trace_id=ctx.trace_id, reason=reason)
@@ -2221,7 +2273,7 @@ def _validate_and_fix_conversation_roles(messages: list[dict[str, Any]]) -> list
                 log.warning(
                     "conversation_role_duplicate_merged",
                     role=role,
-                    message_preview=str(new_content)[:50],
+                    message_chars=len(str(new_content)),
                     preserved_tool_calls=len(incoming_tool_calls),
                 )
             else:
@@ -2283,65 +2335,33 @@ def _no_think_applies() -> bool:
     return True
 
 
-def _append_no_think_to_last_user_message(
-    messages: list[dict[str, Any]],
-    *,
-    request_index: int | None = None,
-    mid_turn_texts: Collection[str] = (),
-) -> list[dict[str, Any]]:
+def _append_no_think_to_last_user_message(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Append the configured no-think suffix to the last user message.
 
     This is used for tool-request prompts where the last message is typically the user request.
     The original message list is not mutated.
-
-    FRE-1997: when the turn took messages that the owner sent while it ran, the last user message
-    is the newest of them. An earlier request put the suffix on the request, and it must stay
-    there, or the prefix of every later request changes. So the suffix also goes on the request
-    and on each of those messages (``mid_turn_texts``). With none, the rule is as it was.
-
-    Args:
-        messages: The messages of the request.
-        request_index: Where the user's request sits, or ``None``.
-        mid_turn_texts: The texts of the messages that the turn took mid-turn.
-
-    Returns:
-        The messages, with the suffix where the rule puts it.
     """
     suffix = _normalize_no_think_suffix(settings.llm_no_think_suffix)
     if not settings.llm_append_no_think_to_tool_prompts or not suffix or not _no_think_applies():
         return messages
 
     out = deepcopy(messages)
-    targets: set[int] = set()
     for i in range(len(out) - 1, -1, -1):
-        if out[i].get("role") == "user":
-            targets.add(i)
-            break
-    if mid_turn_texts:
-        if (
-            request_index is not None
-            and 0 <= request_index < len(out)
-            and out[request_index].get("role") == "user"
-        ):
-            targets.add(request_index)
-        targets.update(
-            i
-            for i, m in enumerate(out)
-            if m.get("role") == "user" and m.get("content") in mid_turn_texts
-        )
-    for i in sorted(targets):
+        if out[i].get("role") != "user":
+            continue
         content = out[i].get("content")
         if not isinstance(content, str):
             # Block-list content (e.g. an image attachment, ADR-0101 §2) — do not
             # stringify it, and do not fall through to an OLDER user message
             # either (that would misapply the suffix to an unrelated turn).
-            continue
+            return out
         trimmed = content.rstrip()
         if trimmed.endswith(suffix):
-            continue
+            return out
         # Append /no_think on a new line to clearly separate it from user query
         # This prevents models from misinterpreting it as a directory path
         out[i]["content"] = f"{trimmed}\n{suffix}"
+        return out
     return out
 
 
@@ -2847,7 +2867,7 @@ async def _verify_grounding(ctx: ExecutionContext, trace_ctx: TraceContext) -> T
     try:
         extractor = ModelSpanExtractor(get_llm_client(role_name=ModelRole.SPAN_EXTRACTION.value))
         extraction = await extractor.extract(
-            ctx.final_reply, user_message=ctx.user_message, trace_ctx=trace_ctx
+            ctx.final_reply, user_message=_owner_words(ctx), trace_ctx=trace_ctx
         )
     except Exception as exc:
         log.warning(
@@ -8946,7 +8966,7 @@ async def step_llm_call(
         # are delivered, and the request is not built yet. A forced answer and a cite-only retry
         # take nothing.
         if _safe_point and not (is_synthesizing or cite_only_retry):
-            await _take_midturn_messages(ctx)
+            await _take_midturn_messages(ctx, llm_client)
 
         if not is_synthesizing and tool_strategy != ToolCallingStrategy.DISABLED:
             # Load tool definitions from registry
@@ -9237,11 +9257,7 @@ async def step_llm_call(
         request_messages = ctx.messages
 
         if tools:
-            request_messages = _append_no_think_to_last_user_message(
-                request_messages,
-                request_index=ctx.turn_request_index,
-                mid_turn_texts=ctx.midturn_texts,
-            )
+            request_messages = _append_no_think_to_last_user_message(request_messages)
 
         # Validate and fix conversation role alternation for strict models (e.g., Mistral).
         request_messages = _validate_and_fix_conversation_roles(request_messages)
@@ -9486,11 +9502,7 @@ async def step_llm_call(
                 ctx.turn_rewritten = True  # FRE-1990: the turn is not what was sent
                 retry_messages = ctx.messages
                 if tools:
-                    retry_messages = _append_no_think_to_last_user_message(
-                        retry_messages,
-                        request_index=ctx.turn_request_index,
-                        mid_turn_texts=ctx.midturn_texts,
-                    )
+                    retry_messages = _append_no_think_to_last_user_message(retry_messages)
                 retry_messages = _validate_and_fix_conversation_roles(retry_messages)
                 # The trim changed what is actually sent — recompute rather than reuse
                 # the pre-trim _prompt_identity, so cache telemetry describes this call.
@@ -10520,7 +10532,9 @@ async def step_synthesis(
             capture_sent_turn,
         )
 
-        ctx.sent_turn = capture_sent_turn(ctx.messages, ctx.turn_request_index, ctx.noted_call_ids)
+        ctx.sent_turn = capture_sent_turn(
+            ctx.messages, ctx.turn_request_index, ctx.noted_call_ids, ctx.midturn_texts
+        )
         ctx.sent_turn_taken = True
     # Markers are protocol and verification has now consumed them — in every mode,
     # since the leak predates the checks that read them.
@@ -10617,7 +10631,9 @@ async def execute_task_safe(
             elif ctx.sent_turn_taken:
                 _sent = ctx.sent_turn  # read before the markers were removed
             else:
-                _sent = capture_sent_turn(ctx.messages, ctx.turn_request_index, ctx.noted_call_ids)
+                _sent = capture_sent_turn(
+                    ctx.messages, ctx.turn_request_index, ctx.noted_call_ids, ctx.midturn_texts
+                )
             if _sent is not None:
                 result["sent_turn"] = _sent
         if ctx.evicted_results:

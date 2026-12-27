@@ -190,10 +190,10 @@ describe('a send that the server refuses because a turn runs', () => {
       push(read(['q1'], 'also this', 2));
       push({ type: 'TEXT_DELTA', data: { text: ' More.' }, seq: 3 });
       const m = hook.result.current.messages;
-      expect(m.map((x) => [x.role, x.content, x.readByModel ?? false])).toEqual([
-        ['user', 'first', false],
-        ['user', 'also this', true],
-        ['assistant', 'Working on it. More.', false],
+      expect(m.map((x) => [x.role, x.content, x.midTurn ?? null])).toEqual([
+        ['user', 'first', null],
+        ['user', 'also this', 'read'],
+        ['assistant', 'Working on it. More.', null],
       ]);
       expect(queue.onQueueEvent).toHaveBeenCalled();
     });
@@ -210,7 +210,7 @@ describe('a send that the server refuses because a turn runs', () => {
       act(() => {
         hook.result.current.seedMessages([
           { id: 'u1', role: 'user', content: 'first', timestamp: new Date(), complete: true },
-          { id: 'u2', role: 'user', content: 'once', timestamp: new Date(), complete: true, readByModel: true, queuedIds: ['q1'] },
+          { id: 'u2', role: 'user', content: 'once', timestamp: new Date(), complete: true, midTurn: 'read', queuedIds: ['q1'] },
         ]);
       });
       await act(async () => {
@@ -218,6 +218,30 @@ describe('a send that the server refuses because a turn runs', () => {
       });
       push(read(['q1'], 'once', 5));
       expect(hook.result.current.messages).toHaveLength(2);
+    });
+
+    it('moves a bubble that a reload showed as sent to read when the call returns', async () => {
+      const hook = renderHook(() => useAgentStream('s1', sink()));
+      act(() => {
+        hook.result.current.seedMessages([
+          { id: 'u1', role: 'user', content: 'first', timestamp: new Date(), complete: true },
+          { id: 'u2', role: 'user', content: 'once', timestamp: new Date(), complete: true, midTurn: 'sent', queuedIds: ['q1'] },
+        ]);
+      });
+      await act(async () => {
+        hook.result.current.attach('s1');
+      });
+      push(read(['q1'], 'once', 5));
+      const m = hook.result.current.messages;
+      expect(m).toHaveLength(2);
+      expect(m[1]!.midTurn).toBe('read');
+    });
+
+    it('shows a message of a turn that ended before the call returned as sent, not as read', async () => {
+      const hook = await openStream(sink());
+      push(delta('queued_message_read', { trace_id: 't1', message_ids: ['q9'], text: 'late', read: false }, 2));
+      const bubble = hook.result.current.messages.find((x) => x.content === 'late');
+      expect(bubble?.midTurn).toBe('sent');
     });
 
     it('ignores a read event with a bad shape', async () => {

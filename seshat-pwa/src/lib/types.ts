@@ -583,10 +583,12 @@ export interface ChatMessage {
    */
   rating?: number;
   /**
-   * True for a message that the owner sent while a turn ran and that the running turn read at a
-   * safe point (FRE-1997, stage 2). The bubble then says "Seshat read this".
+   * Set for a message that the owner sent while a turn ran and that the running turn took
+   * (FRE-1997, stage 2). `read`: the model call that held it has returned, and the bubble says
+   * "Seshat read this". `sent`: it is in the conversation, but no call has returned for it yet,
+   * or the turn ended first. The bubble then says "Sent during the answer".
    */
-  readByModel?: boolean;
+  midTurn?: 'read' | 'sent';
   /** The ids of the queued messages that this bubble holds, so a replayed event adds it once. */
   queuedIds?: string[];
 }

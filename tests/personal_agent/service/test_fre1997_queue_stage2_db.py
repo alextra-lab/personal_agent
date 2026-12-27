@@ -309,9 +309,107 @@ async def test_the_end_of_a_turn_settles_what_a_failed_call_left_in_flight(
     await _wait_running(sid, uid, "in flight")
     await queue.take_running_turn(sid, uid, _TRACE, _BIG)
 
-    assert await queue.settle_unread(sid, uid, "another-trace") == 0
-    assert await queue.settle_unread(sid, uid, _TRACE) == 1
+    assert await queue.settle_unread(sid, uid, "another-trace") == []
+    closed = await queue.settle_unread(sid, uid, _TRACE)
+    assert [(b.ids, b.text) for b in closed] == [((closed[0].ids[0],), "in flight")]
     assert await queue.list_open(sid, uid) == []
+    assert await queue.settle_unread(sid, uid, _TRACE) == []  # once
+    # The call did not return, so the row is closed, never read.
+    async with maker() as db:
+        meta = (
+            await db.execute(
+                text("SELECT meta FROM session_queued_messages WHERE session_id = :s"), {"s": sid}
+            )
+        ).scalar_one()
+    meta = json.loads(meta) if isinstance(meta, str) else meta
+    assert "closed_at" in meta and "read_at" not in meta
+
+
+async def test_a_turn_that_took_twice_gets_one_batch_for_each_take(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    """Each take is one bubble: the settle groups the closed rows by the take that held them."""
+    sid, uid = await _new_session(maker)
+    await _wait_running(sid, uid, "one")
+    await _wait_running(sid, uid, "two")
+    await queue.take_running_turn(sid, uid, _TRACE, _BIG)
+    await _wait_running(sid, uid, "three", cid="cid-three-aaaa")
+    await queue.take_running_turn(sid, uid, _TRACE, _BIG)
+
+    closed = await queue.settle_unread(sid, uid, _TRACE)
+
+    assert [b.text for b in closed] == ["one\n\ntwo", "three"]
+    assert [len(b.ids) for b in closed] == [2, 1]
+
+
+async def test_the_history_route_says_which_taken_message_a_call_returned_for(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    """A reload shows "read" only for a message whose call returned. A pruned row counts as read."""
+    from personal_agent.gateway.session_api import _attach_mid_turn_read
+
+    sid, uid = await _new_session(maker)
+    read_row = await _wait_running(sid, uid, "read one")
+    await queue.take_running_turn(sid, uid, _TRACE, _BIG)
+    await queue.mark_read(sid, uid, [read_row.id])
+    open_row = await _wait_running(sid, uid, "open one", cid="cid-open-aaaa")
+    await queue.take_running_turn(sid, uid, _TRACE, _BIG)
+    messages: list[dict[str, Any]] = [
+        {"role": "user", "content": "request"},
+        {
+            "role": "user",
+            "content": "read one",
+            "mid_turn": True,
+            "metadata": {"queued_message_ids": [read_row.id]},
+        },
+        {
+            "role": "user",
+            "content": "open one",
+            "mid_turn": True,
+            "metadata": {"queued_message_ids": [open_row.id]},
+        },
+        {
+            "role": "user",
+            "content": "pruned",
+            "mid_turn": True,
+            "metadata": {"queued_message_ids": [str(UUID(int=7))]},
+        },
+    ]
+    async with maker() as db:
+        await _attach_mid_turn_read(messages, db, uid, sid, ctx_trace_id="t")
+        # Another owner's session reads nothing of these rows (every statement keeps user_id).
+        other: list[dict[str, Any]] = [dict(messages[2])]
+        await _attach_mid_turn_read(other, db, UUID(int=9), sid, ctx_trace_id="t")
+
+    assert [m.get("read") for m in messages] == [None, True, False, True]
+    assert other[0]["read"] is True  # the row is not the other owner's: it counts as pruned
+
+
+async def test_a_save_with_a_mode_is_one_statement_and_never_half_done(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    """The text and the mode change in ONE statement."""
+    from sqlalchemy import event
+
+    sid, uid = await _new_session(maker)
+    row = await _wait_running(sid, uid, "before")
+    await queue.set_mode(sid, uid, UUID(row.id), "after_turn")
+    seen: list[str] = []
+    sync_engine = maker.kw["bind"].sync_engine
+
+    def _spy(conn: Any, cursor: Any, statement: str, *_a: Any) -> None:
+        if "session_queued_messages" in statement:
+            seen.append(statement)
+
+    event.listen(sync_engine, "before_cursor_execute", _spy)
+    try:
+        saved = await queue.set_mode(sid, uid, UUID(row.id), "running_turn", content="after")
+    finally:
+        event.remove(sync_engine, "before_cursor_execute", _spy)
+
+    assert isinstance(saved, queue.QueuedMessage)
+    assert (saved.content, saved.deliver_mode) == ("after", "running_turn")
+    assert len(seen) == 1 and seen[0].lstrip().upper().startswith("UPDATE")
 
 
 # ── The routes ───────────────────────────────────────────────────────────────────────────

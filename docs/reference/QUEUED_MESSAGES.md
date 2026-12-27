@@ -100,14 +100,20 @@ The design is on the ticket (comment "Design of stage 2"). The code is in `orche
 **Mode.** `POST` writes `deliver_mode`: `running_turn` (the default) or `after_turn`. The server forces
 `after_turn` for a message with a file, and for every message when `conversation_keep_tool_results`
 is off (the in-turn cache of the local model would break). The owner can switch a waiting message
-with `PATCH`. `GET` says `midturn_enabled`. The probe identity reaches no queue route, so the live
+with `PATCH`. A `PATCH` with a text and a mode is ONE SQL statement. The PWA sets `after_turn` when
+the editor opens (the turn cannot take a message under the owner's hands) and sends the text with the
+old mode on save; on cancel it sets the old mode. A save that gets `409` keeps the typed text on the
+screen. `GET` says `midturn_enabled`. The probe identity reaches no queue route, so the live
 check of stage 2 needs the owner.
 
 **Safe point.** One place: in `step_llm_call`, after the in-turn compaction and the forced-answer and
 budget notes, before the request is built. `step_tool_execution` opens it only at its normal exit.
 No take happens when the answer is forced or a retry, when compaction gave up, after Stop, when the
 turn stopped early, when no time is left, when a card of the turn ended unanswered, or in the helper
-loop. The turn must have inlined its `<turn_context>` block already (it is added once per turn).
+loop. A take also waits when `llm_append_no_think_to_tool_prompts` is on (the suffix would change the
+bytes of the last user message), and, for a local primary, when its template would drop the reasoning
+of the earlier rounds (thinking on and `preserve_thinking` not sent as true; the thinking-off mode is
+fine). The turn then keeps the message for the end of the turn, as in stage 1. The turn must have inlined its `<turn_context>` block already (it is added once per turn).
 
 **Take.** `take_running_turn` is one transaction: it marks the `waiting` `running_turn` rows with no
 file as `delivered` (with the trace id of the turn and `meta.mid_turn`), and it appends ONE user row
@@ -116,17 +122,27 @@ to `sessions.messages` (oldest first, joined by a blank line, `mid_turn: true`,
 whose text is not stored. A crash before the commit leaves the row `waiting` (a draft after the
 restart). A retry with the same `client_msg_id` returns the old row. The batch is bounded by the room
 under the compaction trigger; a message that does not fit waits for the next turn. The take is
-under the ownership filter (`user_id`) in every statement. No log line holds a message text.
+under the ownership filter (`user_id`) in every statement. No log line of the queue code holds a
+message text. The existing debug preview of user messages (`llm_call_messages_debug`, 100 characters)
+stays as it is. After a take the client gets the new list (`queued_messages`, best effort: a fault
+never fails the take).
 
 **Read.** The message stays in the list as "Sent to Seshat" until the model call that held it
-returns. Then `mark_read` sets `meta.read_at` and the `queued_message_read` event moves it into the
-conversation as "Seshat read this". The end of the turn marks what a failed call left (`settle_unread`);
-the recovery after a restart does the same.
+returns. Then `mark_read` sets `meta.read_at` and the `queued_message_read` event (`read: true`) moves
+it into the conversation as "Seshat read this". When the turn ends first (Stop, an error, a time-out),
+`settle_unread` sets `meta.closed_at` (never `read_at`), the list drops the row, and the client gets the
+same event with `read: false` (one for each take) and a new list. The bubble then says "Sent during the
+answer". The recovery after a restart closes rows the same way. The history route
+(`GET /api/sessions/{id}/messages`) adds `read` to each `mid_turn` row from the queue row (`read_at`
+set; a row that the queue pruned counts as read), so a reload does not claim a read that did not
+happen. The PWA shows a message once: a list item whose id the conversation holds is hidden.
 
-**History.** The request of the turn is the user row, the stored rounds follow, then the mid-turn
-row, then the answer. `session_history.py` keeps the exchange before the mid-turn row (the rounds
-that the model saw stay a prefix of the next turn), shows each text once, and takes the question of
-a trace from the first user row. Compaction in the turn keeps a mid-turn message word for word. Capture,
+**History.** The stored exchange of the turn holds the mid-turn message at its place (a mark with
+`mid_turn: true`, zero size in the size accounting), and `capture_sent_turn` goes on past it. The next
+turn renders the rows of the exchange in order, puts the mid-turn row at the place of its mark (once),
+and a reader with no exchange (or an incomplete one) renders the row alone, after the request. So the
+rounds that the model saw stay a byte prefix of the next turn. The fact check takes the question of an
+answer as the request plus the mid-turn texts of the same trace; `turn_count` leaves the rows out. Compaction in the turn keeps a mid-turn message word for word. Capture,
 memory extraction and reflection read the request and the mid-turn texts as the owner's words.
 
 **Cost.** The message becomes the last user message of the request, so the history-end cache
@@ -134,5 +150,6 @@ breakpoint of a paid model moves with it; the local cache prefix stays whole.
 
 ## Events (stage 2)
 
-- `queued_message_read`: `{trace_id, message_ids, text}`. Sent after the model call that held the
-  messages returned. The PWA adds the bubble after the request message, once (it keeps the ids).
+- `queued_message_read`: `{trace_id, message_ids, text, read}`. `read: true` is sent after the model
+  call that held the messages returned. `read: false` is sent at the end of a turn whose call never
+  returned. The PWA adds the bubble after the request message, once (it keeps the ids).

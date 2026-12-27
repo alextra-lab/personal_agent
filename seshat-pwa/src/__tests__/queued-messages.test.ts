@@ -18,6 +18,7 @@ import {
   editQueued,
   enqueueMessage,
   fetchQueue,
+  itemsNotInConversation,
   midTurnFields,
   parseQueueListEvent,
   parseQueueRead,
@@ -60,6 +61,7 @@ describe('parsers', () => {
       traceId: 't',
       ids: ['m1', 'm2'],
       text: 'a\n\nb',
+      read: true,
     });
     expect(parseQueueRead({ trace_id: 't', message_ids: [], text: 'a' })).toBeNull();
     expect(parseQueueRead({ trace_id: 't', message_ids: ['m1'], text: '' })).toBeNull();
@@ -68,9 +70,22 @@ describe('parsers', () => {
 
   it('marks a stored message that the running turn read, with the ids that the event carries', () => {
     const stored = { role: 'user', content: 'a', mid_turn: true, metadata: { queued_message_ids: ['m1', 7] } };
-    expect(midTurnFields(stored)).toEqual({ readByModel: true, queuedIds: ['m1'] });
+    expect(midTurnFields(stored)).toEqual({ midTurn: 'read', queuedIds: ['m1'] });
+    // The history route says when no call returned for the message.
+    expect(midTurnFields({ ...stored, read: false })).toEqual({ midTurn: 'sent', queuedIds: ['m1'] });
+    expect(midTurnFields({ ...stored, read: true }).midTurn).toBe('read');
     expect(midTurnFields({ role: 'user', content: 'a' })).toEqual({});
     expect(midTurnFields({ ...stored, role: 'assistant' })).toEqual({});
+  });
+
+  it('reads the read flag of the event: false when the turn ended before a call returned', () => {
+    expect(parseQueueRead({ message_ids: ['m1'], text: 'a', read: false })?.read).toBe(false);
+    expect(parseQueueRead({ message_ids: ['m1'], text: 'a' })?.read).toBe(true);
+  });
+
+  it('keeps a message out of the list when the conversation shows it already', () => {
+    const items = [parseQueuedItem({ ...ITEM, id: 'm1' })!, parseQueuedItem({ ...ITEM, id: 'm2' })!];
+    expect(itemsNotInConversation(items, [{ queuedIds: ['m1'] }, {}]).map((i) => i.id)).toEqual(['m2']);
   });
 
   it('refuses a shape that is not a message', () => {
@@ -164,6 +179,16 @@ describe('REST calls', () => {
     expect(String(url)).toMatch(/queued-messages\/m1$/);
     expect(init.method).toBe('PATCH');
     expect(JSON.parse(init.body as string)).toEqual({ mode: 'after_turn' });
+  });
+
+  it('sends the text and the mode in ONE patch', async () => {
+    fetchMock.mockResolvedValue(ok({ items: [], started: false }));
+    await editQueued('s', 'm1', 'new text', 'running_turn');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(fetchMock.mock.calls[0]![1].body as string)).toEqual({
+      text: 'new text',
+      mode: 'running_turn',
+    });
   });
 
   it('uses PATCH to edit, DELETE to delete and POST /send to send the drafts', async () => {

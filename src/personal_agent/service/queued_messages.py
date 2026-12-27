@@ -91,7 +91,10 @@ _COLUMNS = (
 _MID_TURN_SOURCE = "service.queued_mid_turn"
 
 #: A taken message that no model call has returned for yet: it is still shown in the list.
-_UNREAD = "state = 'delivered' AND meta->>'mid_turn' = 'true' AND meta->>'read_at' IS NULL"
+_UNREAD = (
+    "state = 'delivered' AND meta->>'mid_turn' = 'true' "
+    "AND meta->>'read_at' IS NULL AND meta->>'closed_at' IS NULL"
+)
 
 
 class QueueFull(Exception):
@@ -562,9 +565,16 @@ async def claim_waiting(session_id: UUID, user_id: UUID, trace_id: str) -> list[
 
 
 async def set_mode(
-    session_id: UUID, user_id: UUID, message_id: UUID, mode: DeliverMode
+    session_id: UUID,
+    user_id: UUID,
+    message_id: UUID,
+    mode: DeliverMode,
+    content: str | None = None,
 ) -> QueuedMessage | Literal["missing", "delivered", "attachments"]:
-    """Change when a waiting or draft message is read (FRE-1997, stage 2).
+    """Change when a waiting or draft message is read, and optionally its text (FRE-1997, stage 2).
+
+    The mode and the text change in ONE statement, so a save of an edit and the way back to the
+    running turn never leave the row half changed.
 
     ``running_turn``: the running turn reads it at its next safe point. ``after_turn``: it waits for
     the end of the turn. A message with attachments only waits for the end of the turn, because
@@ -575,6 +585,7 @@ async def set_mode(
         user_id: The owner.
         message_id: The row id.
         mode: The new mode.
+        content: The new text, stripped, or ``None`` to keep the text.
 
     Returns:
         The changed row. ``"delivered"`` when a turn took the message already (nothing changes),
@@ -585,13 +596,20 @@ async def set_mode(
         row = (
             await db.execute(
                 text(
-                    "UPDATE session_queued_messages SET deliver_mode = :mode, updated_at = NOW() "
+                    "UPDATE session_queued_messages SET deliver_mode = :mode, "
+                    "content = COALESCE(CAST(:content AS text), content), updated_at = NOW() "
                     "WHERE id = :id AND session_id = :sid AND user_id = :uid "
                     "AND state IN ('waiting', 'draft') "
                     "AND (:mode = 'after_turn' OR attachments = '[]'::jsonb) "
                     f"RETURNING {_COLUMNS}"  # noqa: S608
                 ),
-                {"mode": mode, "id": message_id, "sid": session_id, "uid": user_id},
+                {
+                    "mode": mode,
+                    "content": content,
+                    "id": message_id,
+                    "sid": session_id,
+                    "uid": user_id,
+                },
             )
         ).first()
         if row is not None:
@@ -728,11 +746,15 @@ async def mark_read(session_id: UUID, user_id: UUID, message_ids: Sequence[str])
     return int(result.rowcount)  # type: ignore[attr-defined]
 
 
-async def settle_unread(session_id: UUID, user_id: UUID, trace_id: str | None = None) -> int:
-    """Mark the messages that a turn took as read when the turn ends (the call may have failed).
+async def settle_unread(
+    session_id: UUID, user_id: UUID, trace_id: str | None = None
+) -> list[MidTurnBatch]:
+    """Close the messages that a turn took and that no model call returned for (FRE-1997).
 
-    The messages are in the conversation either way. Without this, a failed call would leave them
-    in the list as "sent" for ever.
+    The call that held them failed, was stopped, or timed out. The messages are in the
+    conversation either way. Without this, they would stay in the list as "sent" for ever. They
+    are marked closed (``meta.closed_at``), not read: the history route tells the client that no
+    call returned for them.
 
     Args:
         session_id: The session.
@@ -741,21 +763,32 @@ async def settle_unread(session_id: UUID, user_id: UUID, trace_id: str | None = 
             runs, so none can still wait for a call).
 
     Returns:
-        The number of rows marked.
+        One batch for each take, with the ids and the text that the take stored (the texts of its
+        rows, oldest first, joined as the take joined them).
     """
     async with AsyncSessionLocal() as db:
-        result = await db.execute(
-            text(
-                "UPDATE session_queued_messages SET meta = meta || "
-                "jsonb_build_object('read_at', NOW()), updated_at = NOW() "
-                "WHERE session_id = :sid AND user_id = :uid "
-                "AND (CAST(:trace AS text) IS NULL OR delivered_trace_id = :trace) "
-                f"AND {_UNREAD}"
-            ),
-            {"sid": session_id, "uid": user_id, "trace": trace_id},
-        )
+        rows = (
+            await db.execute(
+                text(
+                    "UPDATE session_queued_messages SET meta = meta || "
+                    "jsonb_build_object('closed_at', NOW()), updated_at = NOW() "
+                    "WHERE session_id = :sid AND user_id = :uid "
+                    "AND (CAST(:trace AS text) IS NULL OR delivered_trace_id = :trace) "
+                    f"AND {_UNREAD} "
+                    "RETURNING id, content, seq, delivered_at"
+                ),
+                {"sid": session_id, "uid": user_id, "trace": trace_id},
+            )
+        ).all()
         await db.commit()
-    return int(result.rowcount)  # type: ignore[attr-defined]
+    # One take marks all of its rows in one transaction, so they share one ``delivered_at``.
+    takes: dict[datetime, list[tuple[str, str]]] = {}
+    for row in sorted(rows, key=lambda r: r.seq):
+        takes.setdefault(row.delivered_at, []).append((str(row.id), str(row.content)))
+    return [
+        MidTurnBatch(ids=tuple(i for i, _ in group), text=JOIN_SEPARATOR.join(c for _, c in group))
+        for group in takes.values()
+    ]
 
 
 async def revert_claim(session_id: UUID, user_id: UUID, trace_id: str) -> int:
@@ -847,7 +880,7 @@ async def recover_after_restart() -> Recovery:
         settled = await db.execute(
             text(
                 "UPDATE session_queued_messages SET meta = meta || "
-                "jsonb_build_object('read_at', NOW()), updated_at = NOW() "
+                "jsonb_build_object('closed_at', NOW()), updated_at = NOW() "
                 f"WHERE {_UNREAD}"  # noqa: S608
             )
         )

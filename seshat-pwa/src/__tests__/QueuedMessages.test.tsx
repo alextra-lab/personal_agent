@@ -121,6 +121,71 @@ describe('QueuedMessages', () => {
       expect(screen.getByText(/waits for the answer to end/i)).toBeInTheDocument();
     });
 
+    it('puts the message after the answer while the editor is open, and gives it back on save', async () => {
+      const h = { ...handlers(), onSetMode: vi.fn().mockResolvedValue(true) };
+      render(<QueuedMessages items={[item('a', 'waiting', 'text a', 'running_turn')]} midturnEnabled {...h} />);
+      fireEvent.click(screen.getByRole('button', { name: 'Edit message' }));
+      await waitFor(() => expect(h.onSetMode).toHaveBeenCalledWith('a', 'after_turn'));
+      const box = await screen.findByLabelText('Edit the waiting message');
+      fireEvent.change(box, { target: { value: 'text a2' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      // One call carries the text and the way back: the server never holds half of the change.
+      await waitFor(() => expect(h.onEdit).toHaveBeenCalledWith('a', 'text a2', 'running_turn'));
+    });
+
+    it('gives the message back to the running turn when the editor is cancelled', async () => {
+      const h = { ...handlers(), onSetMode: vi.fn().mockResolvedValue(true) };
+      render(<QueuedMessages items={[item('a', 'waiting', 'text a', 'running_turn')]} midturnEnabled {...h} />);
+      fireEvent.click(screen.getByRole('button', { name: 'Edit message' }));
+      await screen.findByLabelText('Edit the waiting message');
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      await waitFor(() => expect(h.onSetMode).toHaveBeenLastCalledWith('a', 'running_turn'));
+    });
+
+    it('gives the first message back when a second editor opens', async () => {
+      const h = { ...handlers(), onSetMode: vi.fn().mockResolvedValue(true) };
+      const items = [item('a', 'waiting', 'text a', 'running_turn'), item('b', 'waiting', 'text b', 'running_turn')];
+      render(<QueuedMessages items={items} midturnEnabled {...h} />);
+      const edits = screen.getAllByRole('button', { name: 'Edit message' });
+      fireEvent.click(edits[0]!);
+      await screen.findByLabelText('Edit the waiting message');
+      fireEvent.click(screen.getAllByRole('button', { name: 'Edit message' })[0]!);
+      await waitFor(() => expect(h.onSetMode).toHaveBeenCalledWith('b', 'after_turn'));
+      expect(h.onSetMode).toHaveBeenCalledWith('a', 'running_turn');
+    });
+
+    it('keeps the typed text on the screen when the message leaves the list during the edit', async () => {
+      const h = { ...handlers(), onSetMode: vi.fn().mockResolvedValue(true) };
+      const { rerender } = render(<QueuedMessages items={[item('a', 'waiting', 'text a', 'running_turn')]} midturnEnabled {...h} />);
+      fireEvent.click(screen.getByRole('button', { name: 'Edit message' }));
+      const box = await screen.findByLabelText('Edit the waiting message');
+      fireEvent.change(box, { target: { value: 'typed words' } });
+      rerender(<QueuedMessages items={[]} midturnEnabled {...h} />);
+      expect(await screen.findByText('typed words')).toBeInTheDocument();
+    });
+
+    it('opens no editor when the turn took the message first', async () => {
+      const h = { ...handlers(), onSetMode: vi.fn().mockResolvedValue(false) };
+      render(<QueuedMessages items={[item('a', 'waiting', 'text a', 'running_turn')]} midturnEnabled {...h} />);
+      fireEvent.click(screen.getByRole('button', { name: 'Edit message' }));
+      await waitFor(() => expect(h.onSetMode).toHaveBeenCalled());
+      expect(screen.queryByLabelText('Edit the waiting message')).toBeNull();
+    });
+
+    it('keeps the typed text on the screen when the save is refused', async () => {
+      const h = { ...handlers(), onSetMode: vi.fn().mockResolvedValue(true) };
+      h.onEdit.mockResolvedValue(false);
+      const { rerender } = render(<QueuedMessages items={[item('a', 'waiting', 'text a', 'running_turn')]} midturnEnabled {...h} />);
+      fireEvent.click(screen.getByRole('button', { name: 'Edit message' }));
+      const box = await screen.findByLabelText('Edit the waiting message');
+      fireEvent.change(box, { target: { value: 'my long edit' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      // The list now holds nothing for this message: the turn took it and the conversation shows it.
+      await waitFor(() => expect(h.onEdit).toHaveBeenCalled());
+      rerender(<QueuedMessages items={[]} midturnEnabled {...h} />);
+      expect(await screen.findByText('my long edit')).toBeInTheDocument();
+    });
+
     it('shows a message that the turn took as sent, with no way to change it', () => {
       render(<QueuedMessages items={[item('a', 'delivered', 'text a', 'running_turn')]} midturnEnabled {...handlers()} />);
       expect(screen.getByText('Sent to Seshat')).toBeInTheDocument();

@@ -810,7 +810,14 @@ export function useAgentStream(
           const read = parseQueueRead(value);
           if (read !== null) {
             setMessages((prev) => {
-              if (prev.some((m) => m.queuedIds?.some((id) => read.ids.includes(id)))) return prev;
+              const held = (m: ChatMessage) => m.queuedIds?.some((id) => read.ids.includes(id));
+              if (prev.some(held)) {
+                // A history read during the call holds the message already, as "sent". The
+                // event that says the call returned only changes its label. A replay changes
+                // nothing.
+                if (!read.read || !prev.some((m) => held(m) && m.midTurn === 'sent')) return prev;
+                return prev.map((m) => (held(m) ? { ...m, midTurn: 'read' as const } : m));
+              }
               const at = prev.map((m) => m.role).lastIndexOf('user');
               const bubble: ChatMessage = {
                 id: generateUUID(),
@@ -819,7 +826,7 @@ export function useAgentStream(
                 timestamp: new Date(),
                 traceId: read.traceId || undefined,
                 complete: true,
-                readByModel: true,
+                midTurn: read.read ? ('read' as const) : ('sent' as const),
                 queuedIds: read.ids,
               };
               return [...prev.slice(0, at + 1), bubble, ...prev.slice(at + 1)];

@@ -341,16 +341,14 @@ async def edit_message(
         raise HTTPException(status_code=422, detail="text must not be empty")
     if body.mode == "running_turn" and not _midturn_enabled():
         raise HTTPException(status_code=409, detail="mode_unavailable")
-    result: queue.QueuedMessage | str = "missing"
+    # One statement for the text and the mode: a save that also gives the message back to the
+    # running turn never leaves the row half changed.
     if body.mode is not None:
-        result = await queue.set_mode(sid, request_user.user_id, mid, body.mode)
-        if not isinstance(result, queue.QueuedMessage):
-            _refuse(result)
-    if content is not None:
-        result = await queue.edit(sid, request_user.user_id, mid, content)
-        if not isinstance(result, queue.QueuedMessage):
-            _refuse(result)
+        result = await queue.set_mode(sid, request_user.user_id, mid, body.mode, content)
+    else:
+        result = await queue.edit(sid, request_user.user_id, mid, content or "")
     if not isinstance(result, queue.QueuedMessage):
+        _refuse(result)
         raise AssertionError("unreachable")  # _refuse raises for every string result
     return QueueChange(item=result.as_json(), items=await _open_items(sid, request_user.user_id))
 

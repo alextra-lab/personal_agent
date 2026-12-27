@@ -86,9 +86,8 @@ def _rounds() -> list[list[RetainedCall]]:
     ]
 
 
-def _sent_exchange() -> StoredExchange:
-    """The turn as the last request sent it: user, round 1, the mid-turn message, round 2."""
-    messages = [
+def _request() -> list[dict[str, Any]]:
+    return [
         {"role": "user", "content": _FENCE},
         _assistant("call_a"),
         _tool("call_a"),
@@ -96,10 +95,14 @@ def _sent_exchange() -> StoredExchange:
         _assistant("call_b"),
         _tool("call_b"),
     ]
-    sent = capture_sent_turn(messages, 0)
+
+
+def _sent_exchange(noted: tuple[str, ...] = ()) -> StoredExchange:
+    """The turn as the last request sent it: user, round 1, the mid-turn message, round 2."""
+    sent = capture_sent_turn(_request(), 0, noted, (_MID,))
     assert sent is not None
-    # The capture stops at the mid-turn message: only round 1 is as sent.
-    assert [m["role"] for m in sent.messages] == ["assistant", "tool"]
+    # The capture keeps the place of the mid-turn message among the rounds.
+    assert [m["role"] for m in sent.messages] == ["assistant", "tool", "user", "assistant", "tool"]
     exchange = store_turn(_rounds(), _TRACE, sent)
     assert exchange is not None
     return exchange
@@ -182,11 +185,95 @@ def test_the_question_of_a_turn_is_the_request_not_the_mid_turn_message() -> Non
     assert all(item.question == _FIRST for item in pending)
 
 
+def _shape(messages: list[dict[str, Any]]) -> list[str]:
+    """The order of the history: u(ser), m(id-turn message), a(ssistant with calls), t(ool), A(nswer)."""
+    out: list[str] = []
+    for m in messages:
+        if m["role"] == "tool":
+            out.append("t")
+        elif m["role"] == "assistant":
+            out.append("a" if m.get("tool_calls") else "A")
+        else:
+            out.append("m" if m.get("content") == _MID else "u")
+    return out
+
+
+def test_the_exchange_keeps_the_mid_turn_message_at_its_place() -> None:
+    """The next turn reads: request, round 1, the message, round 2, answer. Not the message last."""
+    exchange = _sent_exchange()
+    assert exchange.sent_complete
+    loaded = load_history(_rows(), [exchange], limit_tokens=_LIMIT)
+    assert _shape(loaded.messages) == ["u", "a", "t", "m", "a", "t", "A"]
+    _assert_each_once_in_order(loaded.messages)
+    # The stored text of the exchange is the row, not a second copy.
+    assert _user_texts(loaded.messages).count(_MID) == 1
+
+
+def test_a_prefix_of_the_sent_request_is_a_prefix_of_the_next_one() -> None:
+    """The bytes of the rounds before and after the message are those that the turn sent."""
+    sent_request = _request()
+    loaded = load_history(_rows(), [_sent_exchange()], limit_tokens=_LIMIT)
+    got = [(m["role"], m.get("content")) for m in loaded.messages[:-1]]
+    want = [(m["role"], m.get("content")) for m in sent_request]
+    assert [r for r, _ in got] == [r for r, _ in want]
+    assert got[0] == want[0]  # the request with its block, as it was sent
+    assert got[3] == want[3]  # the mid-turn message, byte for byte
+
+
+def test_a_round_that_is_not_kept_as_sent_ends_the_sent_form_and_the_rest_follows_in_order() -> (
+    None
+):
+    """Round 2 carries a note of the harness: it is stored plain, after the message."""
+    exchange = _sent_exchange(noted=("call_b",))
+    assert not exchange.sent_complete
+    loaded = load_history(_rows(), [exchange], limit_tokens=_LIMIT)
+    assert _shape(loaded.messages) == ["u", "a", "t", "m", "a", "t", "A"]
+    _assert_each_once_in_order(loaded.messages)
+
+
+def test_a_message_after_an_unkept_round_follows_the_exchange_and_shows_once() -> None:
+    """Round 1 is not kept as sent, so the message is not in the exchange: the row stands alone."""
+    exchange = _sent_exchange(noted=("call_a",))
+    loaded = load_history(_rows(), [exchange], limit_tokens=_LIMIT)
+    assert _shape(loaded.messages) == ["u", "a", "t", "a", "t", "m", "A"]
+    _assert_each_once_in_order(loaded.messages)
+
+
+def test_with_no_exchange_the_row_alone_is_enough() -> None:
+    """With no exchange the row alone is enough."""
+    loaded = load_history(_rows(), [], limit_tokens=_LIMIT)
+    assert _shape(loaded.messages) == ["u", "m", "A"]
+
+
+def test_after_an_eviction_the_message_keeps_its_place_and_shows_once() -> None:
+    """The limit turns old results into stubs. The text of the message is not one of them."""
+    loaded = load_history(_rows(), [_sent_exchange()], limit_tokens=9_000)
+    assert loaded.newly_evicted
+    assert _shape(loaded.messages) == ["u", "a", "t", "m", "a", "t", "A"]
+    _assert_each_once_in_order(loaded.messages)
+
+
+def test_a_reader_with_rows_only_gets_the_message_after_the_request_and_before_the_answer() -> None:
+    """A reader with rows only gets the message after the request and before the answer."""
+    loaded = load_history(_rows(), [_sent_exchange()], limit_tokens=_LIMIT)
+    rows_only = without_replayed_exchanges(loaded.messages)
+    assert _shape(rows_only) == ["u", "m", "A"]
+
+
+def test_the_replayed_message_is_not_stamped_with_a_time() -> None:
+    """A stamp line would change the bytes that the turn sent after the first request."""
+    from personal_agent.orchestrator.time_anchor import stamp_replayed_turns
+
+    rows = [{**r, "timestamp": "2026-12-27T10:00:00+00:00"} for r in _rows()]
+    stamped = stamp_replayed_turns(rows)
+    mid = next(m for m in stamped if m.get(MID_TURN_KEY) is True)
+    assert mid["content"] == _MID
+    assert stamped[0]["content"].startswith("[earlier turn")
+
+
 def test_an_exchange_never_attaches_to_a_mid_turn_row() -> None:
     """The old reading took the second user row of the trace as the owner of the exchange."""
     loaded = load_history(_rows(), [_sent_exchange()], limit_tokens=_LIMIT)
-    kinds = [(m["role"], str(m.get("content"))[:12]) for m in loaded.messages]
-    first_user = next(i for i, (role, _) in enumerate(kinds) if role == "user")
-    last_tool = max(i for i, (role, _) in enumerate(kinds) if role == "tool")
-    mid_user = next(i for i, m in enumerate(loaded.messages) if m.get("content") == _MID)
-    assert first_user < last_tool < mid_user
+    users = [m for m in loaded.messages if m["role"] == "user"]
+    assert str(users[0]["content"]).startswith("<turn_context>")
+    assert users[1]["content"] == _MID

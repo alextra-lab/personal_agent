@@ -48,7 +48,7 @@ export interface UseQueuedMessagesReturn {
    * connection retries once with the same key, so the server never stores a message twice.
    */
   enqueue: (text: string, attachments: UploadedAttachment[]) => Promise<'queued' | 'no_turn_running' | 'failed'>;
-  edit: (id: string, text: string) => Promise<boolean>;
+  edit: (id: string, text: string, mode?: QueueMode) => Promise<boolean>;
   /** Change when a waiting message is read. Resolves true when the server took the change. */
   setMode: (id: string, mode: QueueMode) => Promise<boolean>;
   remove: (id: string) => Promise<void>;
@@ -171,7 +171,8 @@ export function useQueuedMessages(sessionId: string | undefined): UseQueuedMessa
   );
 
   const edit = useCallback(
-    async (id: string, text: string) => (await change((sid) => editQueued(sid, id, text))) !== null,
+    async (id: string, text: string, mode?: QueueMode) =>
+      (await change((sid) => editQueued(sid, id, text, mode))) !== null,
     [change],
   );
 

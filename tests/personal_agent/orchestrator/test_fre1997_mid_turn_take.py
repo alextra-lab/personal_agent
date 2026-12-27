@@ -20,7 +20,6 @@ import copy
 import json
 from collections.abc import Iterator
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -32,6 +31,7 @@ from personal_agent.config.model_loader import resolve_role_definition
 from personal_agent.config.selection import reset_current_selection, set_current_selection
 from personal_agent.governance.models import Mode
 from personal_agent.grounding.source_registry import SourceRegistry
+from personal_agent.llm_client.models import Dialect, ModelDefinition, ModeSpec, Placement
 from personal_agent.orchestrator.channels import Channel
 from personal_agent.orchestrator.context_window import estimate_messages_tokens
 from personal_agent.orchestrator.types import ExecutionContext, MidTurnBatch, TaskState
@@ -215,28 +215,6 @@ async def test_the_prefix_check_fails_when_the_block_is_inlined_a_second_time() 
     assert json.dumps(third).count("<turn_context>") == 2
 
 
-@pytest.mark.asyncio
-async def test_the_no_think_suffix_stays_on_the_request_when_a_message_is_taken(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The no think suffix stays on the request when a message is taken."""
-    monkeypatch.setattr(settings, "llm_append_no_think_to_tool_prompts", True)
-    monkeypatch.setattr(ex, "_no_think_applies", lambda: True)
-    batches = iter([_BATCH, None])
-    ctx = _ctx(AsyncMock(side_effect=lambda _h: next(batches)), AsyncMock())
-    client = _client()
-
-    for _ in range(3):
-        await _llm_step(ctx, client)
-        _finish_round(ctx)
-
-    first, second, third = client.requests
-    assert first[0]["content"].endswith("/no_think")
-    assert _is_prefix(first, second)
-    assert _is_prefix(second, third)
-    assert second[-1]["content"] == f"{_MID}\n/no_think"
-
-
 # ── AC3: no take in the states of the design ─────────────────────────────────────────────
 
 
@@ -288,6 +266,10 @@ def _state_no_headroom(_ctx: ExecutionContext, mp: pytest.MonkeyPatch) -> None:
     mp.setattr(ex, "_midturn_headroom_tokens", lambda _c: 0)
 
 
+def _state_no_think_suffix(_ctx: ExecutionContext, mp: pytest.MonkeyPatch) -> None:
+    mp.setattr(settings, "llm_append_no_think_to_tool_prompts", True)
+
+
 def _state_normal(_ctx: ExecutionContext, _mp: pytest.MonkeyPatch) -> None:
     return None
 
@@ -305,6 +287,7 @@ _STATES = {
     "no_safe_point": _state_no_safe_point,
     "block_not_inlined": _state_block_not_inlined,
     "no_headroom": _state_no_headroom,
+    "no_think_suffix": _state_no_think_suffix,
 }
 
 
@@ -357,11 +340,30 @@ async def test_a_turn_without_a_taker_takes_nothing() -> None:
     assert ctx.midturn_texts == []
 
 
-def test_the_helper_loop_holds_no_taker() -> None:
-    """A helper builds no ExecutionContext and so never reaches the safe point."""
-    import personal_agent.orchestrator.sub_agent as sub_agent
+@pytest.mark.asyncio
+async def test_a_helper_run_never_reaches_the_safe_point() -> None:
+    """A helper (sub-agent) runs its own loop. If it ever called the take, this spy would see it."""
+    from personal_agent.orchestrator.sub_agent import run_sub_agent
+    from personal_agent.orchestrator.sub_agent_types import SubAgentSpec
 
-    assert "midturn" not in Path(sub_agent.__file__).read_text()
+    spy_take = AsyncMock()
+    spy_step = AsyncMock()
+    client = MagicMock()
+    client.respond = AsyncMock(return_value="helper answer")
+    spec = SubAgentSpec(
+        task="a task",
+        context=[{"role": "user", "content": "do the thing"}],
+        max_tokens=1024,
+        timeout_seconds=30.0,
+    )
+    with (
+        patch.object(ex, "_take_midturn_messages", spy_take),
+        patch.object(ex, "step_llm_call", spy_step),
+    ):
+        result = await run_sub_agent(spec=spec, llm_client=client, trace_id="t-helper")
+    assert result.success is True
+    spy_take.assert_not_awaited()
+    spy_step.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -585,3 +587,154 @@ async def test_the_source_check_knows_the_message_as_user_stated_text() -> None:
     _finish_round(ctx)
     await _llm_step(ctx, client)
     assert any(_MID in s.content for s in ctx.source_registry.sources())
+
+
+@pytest.mark.asyncio
+async def test_the_kept_message_takes_its_room_before_the_tail_is_chosen() -> None:
+    """The kept message counts in the fixed size, so a long one leaves fewer rounds in the tail."""
+    from personal_agent.orchestrator import within_session_compression as wsc
+
+    big = "mid " * 3000
+    turn = _long_turn()
+    turn = [{**m, "content": big} if m.get("content") == _MID else m for m in turn]
+
+    async def run(keep: frozenset[str]) -> int:
+        with patch(f"{_WSC}.summarize_middle", AsyncMock(return_value=("S", 1))):
+            out = await wsc.compact_turn_in_place(
+                turn,
+                trace_id="t",
+                session_id="s",
+                request_index=3,
+                tail_tokens=100_000,
+                target_tokens=32_000,
+                overhead_tokens=0,
+                keep_user_texts=keep,
+            )
+        assert out is not None
+        return sum(1 for m in out.messages if m.get("role") == "tool")
+
+    kept_tools_with = await run(frozenset({big}))
+    kept_tools_without = await run(frozenset())
+    assert kept_tools_with < kept_tools_without
+
+
+# ── The chat template of a local model (FRE-1997, review) ────────────────────────────────
+
+
+def _local_client(dialect: Dialect, **mode: Any) -> MagicMock:
+    """A local client whose default mode is the given one."""
+    fields: dict[str, Any] = {
+        "id": "stub-local",
+        "modes": {"m": ModeSpec(**mode)},
+        "default_mode": "m",
+        "dialect": dialect,
+    }
+    definition = ModelDefinition.model_construct(**fields)
+    client = MagicMock()
+    client.placement = Placement.LOCAL
+    client.model_def = definition
+    client.dialect_for_role = MagicMock(return_value=dialect)
+    return client
+
+
+@pytest.mark.parametrize(
+    ("dialect", "mode", "keep", "drops"),
+    [
+        (
+            Dialect.LLAMACPP_QWEN4,
+            {"enable_thinking": True, "reasoning_effort": "high"},
+            True,
+            False,
+        ),
+        (
+            Dialect.LLAMACPP_QWEN4,
+            {"enable_thinking": True, "reasoning_effort": "high"},
+            False,
+            True,
+        ),
+        (Dialect.LLAMACPP_QWEN4, {"enable_thinking": False}, False, False),
+        (Dialect.LLAMACPP_QWEN, {"enable_thinking": False}, True, False),
+        (Dialect.LLAMACPP_QWEN, {}, True, True),
+        (Dialect.LLAMACPP_NEMOCHONK, {"reasoning_effort": "high"}, True, True),
+    ],
+    ids=["qwen4_on_kept", "qwen4_on_not_kept", "qwen4_off", "qwen_off", "qwen_on", "nemochonk"],
+)
+def test_a_template_that_drops_the_reasoning_blocks_the_take(
+    dialect: Dialect,
+    mode: dict[str, Any],
+    keep: bool,
+    drops: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Thinking on with no preserve_thinking true drops the reasoning of every earlier round."""
+    monkeypatch.setattr(settings, "conversation_keep_tool_results", keep)
+    assert ex._template_drops_reasoning(_local_client(dialect, **mode)) is drops
+
+
+def test_a_paid_client_has_no_local_template_to_drop_anything() -> None:
+    """A paid client has no local template to drop anything."""
+    client = _local_client(Dialect.LLAMACPP_QWEN, enable_thinking=True)
+    client.placement = Placement.CLOUD
+    assert ex._template_drops_reasoning(client) is False
+
+
+@pytest.mark.asyncio
+async def test_the_take_waits_when_the_template_of_the_local_model_drops_the_reasoning(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The take waits when the template drops the reasoning, and the log names the reason."""
+    take = AsyncMock(return_value=_BATCH)
+    ctx = _ctx(take, AsyncMock())
+    client = _client()
+    await _llm_step(ctx, client)
+    _finish_round(ctx)
+    monkeypatch.setattr(ex, "_template_drops_reasoning", lambda _c: True)
+
+    await _llm_step(ctx, client)
+
+    assert take.await_count == 0
+    assert _MID not in json.dumps(client.requests[-1])
+
+
+def test_the_capture_record_holds_the_request_and_the_message_as_the_owners_words(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The capture that is written holds the text. This reads the record, not the helper."""
+    from uuid import uuid4
+
+    ctx = _ctx(None)
+    ctx.user_id = uuid4()
+    ctx.final_reply = "done"
+    ctx.midturn_texts = [_MID]
+    written: list[Any] = []
+    monkeypatch.setattr("personal_agent.captains_log.capture.write_capture", written.append)
+
+    ex._write_task_capture(ctx, outcome="completed")
+
+    assert len(written) == 1
+    assert written[0].user_message == f"{_QUERY}\n\n{_MID}"
+
+
+@pytest.mark.asyncio
+async def test_the_span_extractor_gets_the_owners_words(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The grounding span extractor reads the request and the message that the turn took."""
+    seen: dict[str, Any] = {}
+
+    class _Extractor:
+        def __init__(self, _client: Any) -> None:
+            return None
+
+        async def extract(self, reply: str, *, user_message: str, trace_ctx: Any) -> Any:
+            seen["user_message"] = user_message
+            raise RuntimeError("stop here: only the input is read")
+
+    monkeypatch.setattr("personal_agent.grounding.extractor.ModelSpanExtractor", _Extractor)
+    monkeypatch.setattr(
+        "personal_agent.llm_client.factory.get_llm_client", lambda **_k: MagicMock()
+    )
+    ctx = _ctx(None)
+    ctx.final_reply = "an answer"
+    ctx.midturn_texts = [_MID]
+    ctx.source_registry = MagicMock()
+    await ex._verify_grounding(ctx, TraceContext.new_trace())
+    assert seen["user_message"] == f"{_QUERY}\n\n{_MID}"

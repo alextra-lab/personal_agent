@@ -42,7 +42,7 @@ import { ObserveLink } from './ObserveLink';
 import { OutlineTab } from './OutlineTab';
 import { PhaseIndicator } from './PhaseIndicator';
 import { QueuedMessages } from './QueuedMessages';
-import { midTurnFields } from '@/lib/queued-messages';
+import { itemsNotInConversation, midTurnFields } from '@/lib/queued-messages';
 import { ThinkingLine } from './ThinkingLine';
 import { SessionList } from './SessionList';
 import { ToolIndicator } from './ToolIndicator';
@@ -916,7 +916,7 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
         )}
 
         <QueuedMessages
-          items={queue.items}
+          items={itemsNotInConversation(queue.items, messages)}
           notice={queue.notice}
           onEdit={queue.edit}
           midturnEnabled={queue.midturnEnabled}

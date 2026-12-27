@@ -255,6 +255,27 @@ async def set_lookup(user_id: UUID, lookup: Lookup) -> None:
 # -- the conversation ------------------------------------------------------------------------------------------
 
 
+def _question_of_answer(rows: Sequence[Any], trace_id: str) -> str:
+    """Return what the owner asked for one answer: the request, then what was sent during the turn.
+
+    The last user row before the answer is not always the request. A message that the owner sent
+    while the turn ran (FRE-1997, key ``mid_turn``) sits after it, with the same trace id. The
+    request is the newest user row that is not such a message. The texts that were sent during
+    the turn follow it, in the order sent.
+    """
+    mids: list[str] = []
+    for row in reversed(rows):
+        if not isinstance(row, dict) or row.get("role") != "user":
+            continue
+        text_ = str(row.get("content") or "")
+        if row.get("mid_turn") is True:
+            if row.get("trace_id") == trace_id:
+                mids.insert(0, text_)
+            continue
+        return "\n\n".join([text_, *mids])
+    return ""
+
+
 async def read_answer(session_id: UUID, user_id: UUID, message_id: str) -> AnswerRow | None:
     """Read the stored answer of a turn and the question before it, of the caller's own conversation.
 
@@ -288,14 +309,7 @@ async def read_answer(session_id: UUID, user_id: UUID, message_id: str) -> Answe
             answer = message.get("content")
             if not isinstance(answer, str) or not answer.strip():
                 return None
-            question = next(
-                (
-                    str(m.get("content") or "")
-                    for m in reversed(messages[:index])
-                    if isinstance(m, dict) and m.get("role") == "user"
-                ),
-                "",
-            )
+            question = _question_of_answer(messages[:index], message_id)
             return AnswerRow(question=question, answer=answer, channel=row.channel)
     return None
 

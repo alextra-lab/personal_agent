@@ -647,6 +647,15 @@ async def compact_turn_in_place(
             )
             + WITHIN_TURN_SUMMARY_MAX_TOKENS
             + max(0, overhead_tokens)
+            # The messages that the owner sent during the turn stay word for word, wherever their
+            # round falls (FRE-1997). Counted all, so the tail never takes their room.
+            + estimate_messages_tokens(
+                [
+                    m
+                    for m in after[preamble_len:]
+                    if m.get("role") == "user" and m.get("content") in keep_user_texts
+                ]
+            )
         )
         budget = min(budget, max(0, target_tokens - fixed))
     first_kept = _first_kept_unit(units, budget)

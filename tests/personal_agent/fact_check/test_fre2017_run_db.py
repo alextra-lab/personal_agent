@@ -248,6 +248,7 @@ async def test_the_count_and_the_highest_cost_come_from_the_server_and_the_price
     as_user: list[RequestUser],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:  # criterion 3
+    monkeypatch.setattr(runner, "_runs", {})
     uid = await _user(maker)
     sid = await _conversation(maker, uid, _fact_answers(OLD, MID, NEWER, NEWEST))
     await _row(maker, sid, uid, OLD, "done")
@@ -262,6 +263,12 @@ async def test_the_count_and_the_highest_cost_come_from_the_server_and_the_price
         monkeypatch.setattr(settings, "fact_check_searches_per_answer", 3)
         body = (await client.get("/api/facts", params={"session_id": str(sid)})).json()
         assert body["unchecked"]["max_usd"] == pytest.approx(3 * 3 * 0.015)
+        # the progress of a run is shown to the owner only
+        runner._runs[sid] = runner.Run(sid, total=2)
+        as_user[:] = [_who(await _user(maker))]
+        stranger = (await client.get("/api/facts", params={"session_id": str(sid)})).json()
+        assert stranger["run"] is None and stranger["unchecked"]["count"] == 0
+        as_user[:] = [_who(uid)]
         # a conversation of nobody: nothing to check, no error
         none = (await client.get("/api/facts", params={"session_id": str(uuid4())})).json()
         assert none["unchecked"] == {"count": 0, "max_usd": 0.0}

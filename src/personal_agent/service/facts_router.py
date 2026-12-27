@@ -123,13 +123,16 @@ async def _limits(user_id: UUID) -> dict[str, Any]:
     }
 
 
-async def _unchecked(user_id: UUID, session_id: UUID) -> dict[str, Any]:
+async def _unchecked(user_id: UUID, session_id: UUID) -> dict[str, Any] | None:
     """The answers of a conversation without a finished check, and the most that checking them can cost.
 
     The highest cost is the count, times the searches of one answer (at most ``MAX_STATEMENTS`` statements are
     picked, so no more searches are made), times the price of one search at both providers.
+    ``None`` when the conversation is not the caller's.
     """
-    ids = await store.unchecked_message_ids(session_id, user_id) or []
+    ids = await store.unchecked_message_ids(session_id, user_id)
+    if ids is None:
+        return None
     searches = min(settings.fact_check_searches_per_answer, MAX_STATEMENTS)
     return {
         "count": len(ids),
@@ -157,13 +160,15 @@ async def list_checks(
     if not settings.fact_check_enabled:
         return {"enabled": False, "lookup": "off", "limits": None, "checks": []}
     rows = await store.checks_with_items(request_user.user_id, session_id=_uuid(session_id))
+    unchecked = await _unchecked(request_user.user_id, _uuid(session_id))
     return {
         "enabled": True,
         "lookup": await store.get_lookup(request_user.user_id),
         "limits": await _limits(request_user.user_id),
         "checks": [check_json(c, i) for c, i in rows],
-        "unchecked": await _unchecked(request_user.user_id, _uuid(session_id)),
-        "run": _run_json(_uuid(session_id)),
+        "unchecked": unchecked or {"count": 0, "max_usd": 0.0},
+        # The progress of a conversation of another user is not shown.
+        "run": _run_json(_uuid(session_id)) if unchecked is not None else None,
     }
 
 

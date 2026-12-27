@@ -36,6 +36,7 @@ from personal_agent.captains_log.turn_evidence import (
 from personal_agent.config import settings
 from personal_agent.config.env_loader import Environment
 from personal_agent.config.governance_loader import LiveGovernanceConfig
+from personal_agent.fact_check.conversation_note import note_text
 from personal_agent.geo.turn_place import TurnPlaceRecord
 from personal_agent.grounding.citations import (
     count_near_miss_markers,
@@ -140,12 +141,14 @@ from personal_agent.orchestrator.unmeasured_claim import detect_unmeasured_claim
 from personal_agent.orchestrator.untrusted_channel import (
     EARLIER_RESULTS_TOOL,
     MEMORY_RECALL_TOOL,
+    USER_CORRECTIONS_TOOL,
     WORKER_REPORTS_TOOL,
     earlier_results_result,
     harness_call_id,
     harness_tool_exchange,
     is_harness_tool_result,
     recalled_memory_result,
+    user_corrections_result,
 )
 from personal_agent.probe_context import is_probe_turn
 from personal_agent.request_gateway.budget import estimate_tokens
@@ -903,6 +906,28 @@ async def _load_outline_block(ctx: ExecutionContext) -> str:
         log.warning("outline_load_failed", trace_id=ctx.trace_id, error_type=type(exc).__name__)
         return ""
     return turn_block(outline) if outline else ""
+
+
+async def _load_fact_decisions(ctx: ExecutionContext) -> tuple[DecidedItem, ...]:
+    """Read the decisions of the person on the facts check of this conversation (FRE-2016).
+
+    Args:
+        ctx: The turn's execution context.
+
+    Returns:
+        The decided items, or ``()`` when the check is off, the turn is a probe turn, the conversation has
+        no record, or the read failed. A failed read never stops the turn, and the log carries no text.
+    """
+    owner = _session_owner(ctx)
+    if owner is None or ctx.probe_turn or is_probe_turn() or not settings.fact_check_enabled:
+        return ()
+    from personal_agent.fact_check import store as fact_store  # noqa: PLC0415
+
+    try:
+        return tuple(await fact_store.decided_items(owner[1], owner[0]))
+    except Exception as exc:  # noqa: BLE001 - the note is an aid; a turn goes on without it
+        log.warning("fact_decisions_load_failed", trace_id=ctx.trace_id, error_type=type(exc).__name__)
+        return ()
 
 
 async def _persist_revealed_tools(ctx: ExecutionContext, names: frozenset[str]) -> None:
@@ -1923,6 +1948,7 @@ _tool_execution_layer: ToolExecutionLayer | None = None
 if TYPE_CHECKING:  # pragma: no cover
     from personal_agent.config.model_loader import ActiveDeployment
     from personal_agent.error_classification import ClassifiedError
+    from personal_agent.fact_check.conversation_note import DecidedItem
     from personal_agent.grounding.entailment import ModelEntailmentJudge
     from personal_agent.llm_client.litellm_client import LiteLLMClient
     from personal_agent.llm_client.models import ToolCallingStrategy
@@ -5276,7 +5302,10 @@ def _episode_text(item: dict[str, Any]) -> str:
     """
     summary = (item.get("summary") or "").strip()
     raw = summary or (item.get("user_message") or "").strip()
-    return mark_truncated(raw, _MAX_ITEM_CHARS)
+    text = mark_truncated(raw, _MAX_ITEM_CHARS)
+    # FRE-2016: the user corrected a statement of this turn later. The old text stays; the correction follows it.
+    correction = item.get("user_correction")
+    return f"{text} ({correction})" if text and isinstance(correction, str) and correction else text
 
 
 def _stance_line(item: dict[str, Any], identifier: str | None = None) -> str:
@@ -6708,6 +6737,8 @@ async def step_init(
     ctx.revealed_tools = await _load_revealed_tools(ctx)
     # FRE-2015: the present outline of the conversation, read once per turn. It rides the turn context.
     ctx.outline_block = await _load_outline_block(ctx)
+    # FRE-2016: the decisions of the person on the facts check, read once per turn.
+    ctx.fact_decisions = await _load_fact_decisions(ctx)
 
     # FRE-749: Check for pending cloud-attachment confirmation from a previous paused turn
     # and re-inject attachments if the user's message is affirmative.
@@ -8367,6 +8398,8 @@ async def _compact_within_turn_if_needed(ctx: "ExecutionContext") -> None:
         _keep_ids.add(harness_call_id("wrk", ctx.trace_id))
     # FRE-1990: the pieces of earlier results are stored text. The paid compressor never reads it.
     _keep_ids.add(harness_call_id("fnd", ctx.trace_id))
+    # FRE-2016: the note of a correction is the words of the user. The compressor keeps it verbatim.
+    _keep_ids.add(harness_call_id("cor", ctx.trace_id))
     _keep = frozenset(_keep_ids)
     _summarised: bool | None = None  # None: nothing was there to summarise
     try:
@@ -9006,6 +9039,20 @@ async def step_llm_call(
                         content=earlier_results_result(ctx.retrieved_pieces),
                     ),
                 ]
+            if ctx.turn_context_inlined and ctx.fact_decisions:
+                # FRE-2016: what the person decided on a checked statement since the last note in view.
+                # The text can come from a web page, so it rides a tool result (ADR-0140 T2), once, after
+                # the user message. A turn with nothing new sends the request of before.
+                _corrections = note_text(ctx.fact_decisions, ctx.messages)
+                if _corrections is not None:
+                    ctx.messages = [
+                        *ctx.messages,
+                        *harness_tool_exchange(
+                            call_id=harness_call_id("cor", ctx.trace_id),
+                            tool_name=USER_CORRECTIONS_TOOL,
+                            content=user_corrections_result(_corrections),
+                        ),
+                    ]
 
         # Call the unified client's respond()
         # Pass previous_response_id for stateful /v1/responses API

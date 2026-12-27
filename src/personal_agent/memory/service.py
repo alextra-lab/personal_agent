@@ -5968,6 +5968,10 @@ class MemoryService:
                     "stated_by": "user" if fact.get("stated_by") == "user" else "assistant",
                     "asserted_by": "user" if fact.get("asserted_by") == "user" else "agent",
                     "observed_at": provenance.get("observed_at") or now,
+                    # FRE-2016: a fact that a correction of the person changed before this write keeps
+                    # the old text and the item, so that restore_turn_facts can give the text back.
+                    "before_correction": fact.get("content_before_correction"),
+                    "corrected_by": fact.get("corrected_by"),
                 }
             )
         if not rows:
@@ -5987,7 +5991,10 @@ class MemoryService:
                                     f.trace_id = $turn_id, f.session_id = $session_id,
                                     f.user_id = $user_id, f.visibility = $visibility,
                                     f.extractor_model = $extractor_model,
-                                    f.source_type = 'conversation', f.extracted_at = $now
+                                    f.source_type = 'conversation', f.extracted_at = $now,
+                                    f.content_before_correction = r.before_correction,
+                                    f.corrected_by = r.corrected_by,
+                                    f.corrected_at = CASE WHEN r.corrected_by IS NULL THEN null ELSE $now END
                     WITH f, r
                     CALL (f, r) {
                         UNWIND r.anchors AS anchor_name

@@ -16,7 +16,7 @@ import httpx
 import pytest
 import structlog
 
-from personal_agent.fact_check import corrections, slm
+from personal_agent.fact_check import corrections, slm, store
 from personal_agent.fact_check.rule import Reading
 from personal_agent.fact_check.slm import ModelUnavailableError, SlmClient
 from personal_agent.fact_check.views import check_json, icon
@@ -270,10 +270,12 @@ async def test_the_consolidator_gets_the_correction_for_a_turn_it_has_not_writte
 ) -> None:
     from personal_agent.config import settings
 
-    async def corrected(user_id: UUID, message_id: str) -> list[tuple[str, str]]:
-        assert message_id == "turn-1"
+    async def corrected(user_id: UUID, message_ids: list[str]) -> list[store.CorrectedStatement]:
+        assert message_ids == ["turn-1"]
         return [
-            (
+            store.CorrectedStatement(
+                "turn-1",
+                UUID("00000000-0000-4000-8000-0000000000a1"),
                 "Hana Verrin is the current Prime Minister of Norland.",
                 "Oren Taldis is the Prime Minister of Norland.",
             )
@@ -304,7 +306,7 @@ async def test_a_fault_in_the_corrections_never_fails_the_consolidation(
 ) -> None:
     from personal_agent.config import settings
 
-    async def boom(user_id: UUID, message_id: str) -> list[tuple[str, str]]:
+    async def boom(user_id: UUID, message_ids: list[str]) -> list[store.CorrectedStatement]:
         raise RuntimeError("database down")
 
     monkeypatch.setattr(corrections.store, "corrected_statements", boom)

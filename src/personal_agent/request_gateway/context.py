@@ -574,6 +574,35 @@ async def _enrich_with_stances(
         return
 
 
+async def _mark_corrected_episodes(
+    memory_context: list[dict[str, Any]], user_id: UUID | None, trace_id: str
+) -> None:
+    """Add ``user_correction`` to each recalled episode of a turn that the user corrected (FRE-2016).
+
+    The renderer shows the sentence after the old text. The read is one query for all episodes, it
+    reads the rows of ``user_id`` only, and it fails open.
+
+    Args:
+        memory_context: The turn's memory items. Changed in place.
+        user_id: The caller, or ``None`` (nothing is marked).
+        trace_id: Request trace identifier.
+    """
+    from personal_agent.fact_check.memory_mark import (  # noqa: PLC0415
+        corrections_by_turn,
+        mark_sentence,
+    )
+
+    episodes = {
+        str(item["conversation_id"]): item
+        for item in memory_context
+        if item.get("type") == "episode" and item.get("conversation_id")
+    }
+    for turn_id, entries in (
+        await corrections_by_turn(user_id, episodes, trace_id=trace_id)
+    ).items():
+        episodes[turn_id]["user_correction"] = mark_sentence(entries)
+
+
 async def _query_memory_for_intent(
     intent: IntentResult,
     user_message: str,
@@ -1001,6 +1030,8 @@ async def assemble_context(
         memory_context = await _inject_behavioural_stances(
             memory_context, memory_adapter, trace_id, authenticated, user_id
         )
+        if memory_context:
+            await _mark_corrected_episodes(memory_context, user_id, trace_id)
 
     # Add the current user message
     messages.append({"role": "user", "content": user_message})

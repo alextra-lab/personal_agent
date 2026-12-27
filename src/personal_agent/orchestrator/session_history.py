@@ -60,6 +60,7 @@ from personal_agent.orchestrator.context_window import estimate_message_tokens
 from personal_agent.orchestrator.untrusted_channel import (
     EARLIER_RESULTS_TOOL,
     MEMORY_RECALL_TOOL,
+    USER_CORRECTIONS_TOOL,
 )
 
 if TYPE_CHECKING:
@@ -121,7 +122,10 @@ PLAIN_CONTENT_KEY = "plain_content"
 _LINE_KEY = "line"
 #: The tools whose results the harness adds. They are never evicted one by one, and they are
 #: never the protected newest result (FRE-1990).
-_HARNESS_TOOLS = frozenset({MEMORY_RECALL_TOOL, EARLIER_RESULTS_TOOL})
+_HARNESS_TOOLS = frozenset({MEMORY_RECALL_TOOL, EARLIER_RESULTS_TOOL, USER_CORRECTIONS_TOOL})
+#: The harness results that the history limit never turns into a stub: the prefix needs the memory
+#: result, and the note of a correction (FRE-2016) is small and the only place a later turn reads it.
+_KEPT_WHOLE = frozenset({MEMORY_RECALL_TOOL, USER_CORRECTIONS_TOOL})
 #: A failed result up to this many characters is stored as it was sent. A longer one is one line.
 SENT_FAILURE_MAX_CHARS = 1_000
 
@@ -847,7 +851,7 @@ def _all_stubs(unit: _Unit) -> _Unit:
     ids = {
         str(m["tool_call_id"])
         for m in unit.exchange.body
-        if m["role"] == "tool" and not m.get(_LINE_KEY) and m.get("name") != MEMORY_RECALL_TOOL
+        if m["role"] == "tool" and not m.get(_LINE_KEY) and m.get("name") not in _KEPT_WHOLE
     }
     return _Unit(
         messages=unit.messages,
@@ -1048,7 +1052,7 @@ def _eviction_order(
     results: list[tuple[int, str, Mapping[str, Any]]] = []
     for index, message in tools:
         name = message.get("name")
-        if message.get(_LINE_KEY) or name == MEMORY_RECALL_TOOL:
+        if message.get(_LINE_KEY) or name in _KEPT_WHOLE:
             continue
         if name == EARLIER_RESULTS_TOOL:
             pieces.append((index, str(message["tool_call_id"])))
@@ -1500,7 +1504,7 @@ def evict_replayed_results(
             and isinstance(message.get(_REPLAY_MARKER_KEY), str)
             and not content.startswith(EVICTED_PREFIX)
             and not _is_not_kept_line(content)
-            and message.get("name") != MEMORY_RECALL_TOOL
+            and message.get("name") not in _KEPT_WHOLE
         ):
             (pieces if message.get("name") == EARLIER_RESULTS_TOOL else results).append(index)
     done: list[tuple[str, str]] = []

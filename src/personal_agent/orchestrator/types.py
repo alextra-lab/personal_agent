@@ -39,6 +39,7 @@ from personal_agent.request_gateway.types import GatewayOutput
 
 if TYPE_CHECKING:
     from personal_agent.error_classification import ClassifiedError
+    from personal_agent.fact_check.conversation_note import DecidedItem
     from personal_agent.orchestrator.channels import Channel
     from personal_agent.orchestrator.constraint_options import ConstraintDecision
     from personal_agent.orchestrator.expansion_types import ExpansionPlan, PhaseResult, SkipReason
@@ -612,6 +613,10 @@ class ExecutionContext:
     session_visibility: str = "private"
     # FRE-2015: the turn-context block of the outline of this conversation; "" when it has none.
     outline_block: str = ""
+    # FRE-2016: the items of the facts check that the person decided in this conversation, read once per
+    # turn. Empty with the check off, on a probe turn, for a conversation without a record and on a
+    # failed read. The note of the turn is derived from them and from the messages in view.
+    fact_decisions: tuple[DecidedItem, ...] = ()
     # FRE-1886: True when the verified identity is the automated test identity. A probe turn
     # writes no capture, no reflection and no location, and holds the probe tool allow-list.
     probe_turn: bool = False

@@ -20,7 +20,7 @@ Ladder row — class · level · dated grant · promotes-when · demotes-when.
 Approved by the owner on 2026-12-27: "All approved". Number 2 is in the owner's own words. Retires: an
 owner directive replaces the list.
 
-1. The owner writes the autobiography outline with Seshat. Met when: the outline exists by a date that the owner sets.
+1. The owner writes the autobiography outline with Seshat. Start, 2026-12-27: "i will start once I feel yesterdays work is stable." Met when: the outline exists.
 2. "New Ideas or Problems Encountered and often one comes from the other". Met when: each new ticket names the owner's idea or the problem.
 3. At most 5 tickets wait for a check by the owner. Met when: the Linear count is 5 or fewer.
 4. The owner never repeats an instruction to master. Met when: the weekly count of repeats is zero.
@@ -44,10 +44,7 @@ longer *grant* authority. Levels: `ask-first` → `do-and-report` → `standing-
 
 ## Standing directives
 
-- [2026-07-31 · relayed 2026-07-31 (FRE-1085 migration)] Then, in order: telemetry residuals (FRE-983, ES lifecycle, parked mid-phase) · Configuration Management · Linear async feedback · Seshat Inference. · Retires: all four reach Done in Linear
-- [2026-08-06 · owner | relayed 2026-08-06] "Observability project is what we are going to address after the VPS project is reduced to its natural smallest size." · Retires: the Observability Foundation project reaches Done in Linear
 - [2026-07-31 · relayed 2026-07-31 (FRE-1085 migration)] Personal data is already committed to the public repo; the owner sets the redaction scope — redaction alone leaves it in git history. · Retires: a Linear ticket recording the redaction scope reaches Approved
-- [2026-07-31 · relayed 2026-07-31 (FRE-1085 migration)] Master-authored changes to `src/` or a security boundary have no independent gate — route them through a build seat. · Retires: a merged PR adds an independent gate for master-authored `src` changes
 - [2026-08-31 · owner | relayed 2026-08-31] "Waive unless seriously necessary" — on an `escalated` diff class, master merges without asking, and brings one to the owner only where master judges an owner `/code-review ultra` seriously necessary. · Retires: an escalated diff merged under this directive causes an incident
 - [2026-11-04 · owner | relayed 2026-11-05] "i can't run it. you will need to use a Claude Code review" — an `escalated` diff no longer goes to the owner for ultra, which replaces the owner step in the 2026-08-31 line above. The working seat runs `/code-review high <PR>` and posts the result on the ticket, and master holds the merge until that comment arrives. · Retires: an owner directive replaces it
 - [2026-10-21 · owner | relayed 2026-10-21] "1 and 2 yes": a paid run that waits for the owner's go starts only after that go is recorded on the ticket, and every paid preflight checks vendor credit against the projected calls (after FRE-1641 run r1 used up the shared Exa and Brave credit). The mechanics are in `.claude/skills/lifecycle-rules.md` § Paid runs. · Retires: an owner directive replaces it

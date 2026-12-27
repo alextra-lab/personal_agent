@@ -28,12 +28,12 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from personal_agent.config import settings
 from personal_agent.fact_check import corrections, runner, store
+from personal_agent.fact_check.pipeline import MAX_STATEMENTS
 from personal_agent.fact_check.plain import clean_plain
 from personal_agent.fact_check.quote import spans
 from personal_agent.fact_check.slm import SlmClient
 from personal_agent.fact_check.views import check_json, open_count
 from personal_agent.service.auth import RequestUser, get_request_user
-from personal_agent.fact_check.pipeline import MAX_STATEMENTS
 from personal_agent.telemetry import get_logger
 from personal_agent.tools.web import fact_check_search_price_usd
 

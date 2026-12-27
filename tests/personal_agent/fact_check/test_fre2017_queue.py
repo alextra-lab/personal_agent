@@ -3,6 +3,8 @@
 No database: ``run_job`` is replaced, so these tests see only the order and the stops of the worker.
 """
 
+# ruff: noqa: D103
+
 from __future__ import annotations
 
 import asyncio
@@ -72,7 +74,7 @@ async def test_the_old_answers_go_newest_first_and_a_second_tap_queues_nothing_m
 
 @pytest.mark.asyncio
 async def test_a_stop_reason_drops_the_waiting_answers_and_a_later_tap_starts_again(
-    worker: list[runner.Job]
+    worker: list[runner.Job],
 ) -> None:
     OUTCOMES["b"] = "daily_limit"
     run = runner.start_run(SESSION, USER, ["c", "b", "a"])

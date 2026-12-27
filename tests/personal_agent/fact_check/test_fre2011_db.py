@@ -608,8 +608,10 @@ async def test_corrected_stores_the_correction_gives_it_to_the_memory_and_leaves
         0
     ].messages
     assert after == before, "the stored message is not rewritten"
-    assert await store.corrected_statements(uid, TRACE) == [
-        (str(WRONG["statement"]), "The corrected value is 12.")
+    assert await store.corrected_statements(uid, [TRACE]) == [
+        store.CorrectedStatement(
+            TRACE, UUID(item), str(WRONG["statement"]), "The corrected value is 12."
+        )
     ]
 
 

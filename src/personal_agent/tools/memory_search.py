@@ -351,6 +351,9 @@ async def search_memory_executor(
             )
             _drop_shown_user_messages(output)
 
+        # FRE-2016: a turn that the user corrected later shows the correction next to its old text.
+        await _mark_corrected_turns(output, ctx, trace_id)
+
         # ADR-0126 D4: Claims are pull-only, reachable solely through this tool — never
         # injected into assembled context. Independent of the entity-match/broad branch
         # above; query_claims itself fail-closes on blank query_text, missing identity,
@@ -559,6 +562,38 @@ async def _facts_and_passages_for(
         elif chosen_pieces:
             out["passages_note"] = _PASSAGES_NOTE
     return out
+
+
+async def _mark_corrected_turns(output: dict[str, Any], ctx: Any, trace_id: str) -> None:
+    """Add ``user_correction`` to what the result shows of a turn that the user corrected (FRE-2016).
+
+    The stored text of a turn is not rewritten when the user corrects a statement of its answer. The matched
+    turns and the passages of the assistant carry the correction beside the old text. A passage of the
+    user does not: the user said it. One read serves the whole result, and it fails open.
+
+    Args:
+        output: The tool result. Changed in place.
+        ctx: The trace context of the call (``user_id``).
+        trace_id: Trace id for logging.
+    """
+    from personal_agent.fact_check.memory_mark import (  # noqa: PLC0415
+        MARK_NOTE,
+        corrections_by_turn,
+    )
+
+    turns = [t for t in output.get("matched_turns", []) if t.get("turn_id")]
+    passages = [p for p in output.get("passages", []) if p.get("said_by") == "assistant"]
+    marks = await corrections_by_turn(
+        getattr(ctx, "user_id", None),
+        [str(t["turn_id"]) for t in turns] + [str(p.get("turn_id") or "") for p in passages],
+        trace_id=trace_id,
+    )
+    if not marks:
+        return
+    for item in (*turns, *passages):
+        if (entries := marks.get(str(item.get("turn_id")))) is not None:
+            item["user_correction"] = entries
+    output["user_correction_note"] = MARK_NOTE
 
 
 def _drop_shown_user_messages(output: dict[str, Any]) -> None:

@@ -12,7 +12,8 @@ the correction in the smallest honest way:
   value starts with a number, the value replaces that number in the sentence. Else the fact becomes the statement
   plus ``Correction: <value>``.
 * A turn that the consolidator has not written yet: the consolidator calls :func:`apply_to_extraction` before it
-  writes the facts, and the same choice and the same composition apply.
+  writes the facts, and the same choice and the same composition apply. The fact is written with
+  ``content_before_correction`` and ``corrected_by`` too (FRE-2016), so that a later "kept" restores it.
 
 A sentence of a web page reaches the memory only after the person saw it and saved it: the app shows the
 ``found`` text, the person taps "Correct it" or edits the text, and the body of the decision route carries it.
@@ -182,7 +183,7 @@ async def apply_to_extraction(
     if not settings.fact_check_enabled or user_id is None or not facts:
         return list(facts)
     try:
-        corrections = await store.corrected_statements(user_id, turn_id)
+        corrections = await store.corrected_statements(user_id, [turn_id])
     except Exception:  # noqa: BLE001 - the consolidation must not fail for an aid
         log.warning("fact_check_corrections_unreadable", turn_id=turn_id)
         return list(facts)
@@ -191,10 +192,17 @@ async def apply_to_extraction(
     out: list[Mapping[str, Any]] = [dict(f) for f in facts]
     originals = [str(f.get("content") or "") for f in facts]
     touched: set[int] = set()
-    for statement, correction in corrections:
-        index = choose(statement, originals)
+    for found in corrections:
+        index = choose(found.statement, originals)
         if index is not None:
-            out[index] = {**out[index], "content": compose(statement, originals[index], correction)}
+            # FRE-2016: the old text and the item go with the fact, as a correction after the write does.
+            # Without them a later "kept" has nothing to give back.
+            out[index] = {
+                **out[index],
+                "content": compose(found.statement, originals[index], found.correction),
+                "content_before_correction": originals[index],
+                "corrected_by": str(found.item_id),
+            }
             touched.add(index)
     changed = len(touched)
     log.info("fact_check_corrections_applied", turn_id=turn_id, facts_changed=changed)

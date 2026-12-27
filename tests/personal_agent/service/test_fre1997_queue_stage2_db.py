@@ -418,3 +418,29 @@ async def test_the_mode_can_change_while_the_message_waits_and_not_for_a_file(
     assert for_file.status_code == 409 and for_file.json()["detail"] == "attachments"
     assert empty.status_code == 422
     assert after.status_code == 200  # it waits still: the take found nothing for the turn
+
+
+async def test_giving_back_the_rows_of_a_turn_never_touches_a_message_that_the_turn_read(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    """A row that the running turn took stays delivered: its text is in the conversation."""
+    sid, uid = await _new_session(maker)
+    await _wait_running(sid, uid, "taken in the turn")
+    await queue.take_running_turn(sid, uid, _TRACE, _BIG)
+    await queue.enqueue(sid, uid, "cid-claim-aaaa", "claimed at the start", [])
+    # A claim of the same trace, as the start of a queued turn makes it, can be given back.
+    async with maker() as db:
+        await db.execute(
+            text(
+                "UPDATE session_queued_messages SET state = 'delivered', "
+                "delivered_trace_id = :t WHERE content = 'claimed at the start'"
+            ),
+            {"t": _TRACE},
+        )
+        await db.commit()
+
+    assert await queue.revert_claim(sid, uid, _TRACE) == 1
+
+    states = await _states(maker, sid)
+    assert states == {"taken in the turn": "delivered", "claimed at the start": "draft"}
+    assert [m["content"] for m in await _messages(maker, sid)] == ["taken in the turn"]

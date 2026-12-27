@@ -85,3 +85,16 @@ describe('ChatMessage — collapsed turn summary integration', () => {
     expect(screen.getByLabelText('Copy message')).toBeInTheDocument();
   });
 });
+
+describe('ChatMessage — a message that the running turn read (FRE-1997, stage 2)', () => {
+  it('says "Seshat read this" under a user message that the turn read', () => {
+    render(<ChatMessage message={message({ role: 'user', content: 'also this', readByModel: true })} />);
+    expect(screen.getByText('also this')).toBeInTheDocument();
+    expect(screen.getByText('Seshat read this')).toBeInTheDocument();
+  });
+
+  it('says nothing of the kind under an ordinary user message', () => {
+    render(<ChatMessage message={message({ role: 'user', content: 'a question' })} />);
+    expect(screen.queryByText('Seshat read this')).toBeNull();
+  });
+});

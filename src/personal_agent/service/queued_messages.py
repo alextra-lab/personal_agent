@@ -761,6 +761,9 @@ async def settle_unread(session_id: UUID, user_id: UUID, trace_id: str | None = 
 async def revert_claim(session_id: UUID, user_id: UUID, trace_id: str) -> int:
     """Give the rows of a turn back as drafts, because the turn never stored its user message.
 
+    A row that the running turn took (stage 2) is never given back: its text is in the conversation
+    already, because the take stored it in the same transaction.
+
     Args:
         session_id: The session.
         user_id: The owner.
@@ -775,7 +778,7 @@ async def revert_claim(session_id: UUID, user_id: UUID, trace_id: str) -> int:
                 "UPDATE session_queued_messages SET state = 'draft', delivered_trace_id = NULL, "
                 "delivered_at = NULL, updated_at = NOW() "
                 "WHERE session_id = :sid AND user_id = :uid AND state = 'delivered' "
-                "AND delivered_trace_id = :trace"
+                "AND delivered_trace_id = :trace AND COALESCE(meta->>'mid_turn', '') <> 'true'"
             ),
             {"sid": session_id, "uid": user_id, "trace": trace_id},
         )

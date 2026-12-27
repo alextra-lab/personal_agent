@@ -15,6 +15,17 @@ Directive — `- [YYYY-MM-DD · owner | relayed <session-date>] <text> · Retire
 "When no longer needed" is not a retirement condition and the directive is refused.
 Ladder row — class · level · dated grant · promotes-when · demotes-when.
 
+## Objectives
+
+Approved by the owner on 2026-12-27: "All approved". Number 2 is in the owner's own words. Retires: an
+owner directive replaces the list.
+
+1. The owner writes the autobiography outline with Seshat. Met when: the outline exists by a date that the owner sets.
+2. "New Ideas or Problems Encountered and often one comes from the other". Met when: each new ticket names the owner's idea or the problem.
+3. At most 5 tickets wait for a check by the owner. Met when: the Linear count is 5 or fewer.
+4. The owner never repeats an instruction to master. Met when: the weekly count of repeats is zero.
+5. The rules do not grow. Met when: the memory index is below 12 KB, and this console is within its limit.
+
 ## Trust ladder — the single source of standing authority (D3)
 
 A grant exists **iff** this table records it. Skills and lifecycle-rules describe *mechanics*; they no

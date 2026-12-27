@@ -47,6 +47,9 @@ This server also runs production, and other workers can run at the same time.
 - Put every pytest call behind the shared lock:
   `flock /tmp/seshat-pytest.lock make test-file FILE=<path>`.
 - Run the tests of the files that you changed and of their callers. CI runs the full suite.
+- Use at most one background job at a time. Start it, then end your turn, and you continue when it
+  reports. Never use a sleep timer or the Monitor tool, because it asks the owner for permission.
+- Use fixed UUIDs in parametrized tests.
 - Run `ruff check`, `ruff format --check` and `mypy` on the changed Python files. Never run
   `ruff --fix` on the whole tests tree.
 - For the PWA, run `npm ci`, then the unit tests, the type check and the lint in `seshat-pwa`.
@@ -75,7 +78,8 @@ do not look for a way around it. Report it.
 1. Read your full diff once as a reviewer, with security in mind. Fix what you find.
 2. Commit, rebase on `origin/main`, and push by name: `git push -u origin <branch>`. After this first
    push, only add commits. If `main` moved, merge it into your branch.
-3. Open the PR with `gh pr create`. The PR body holds each acceptance criterion with its evidence, and
+3. Open the PR with `gh pr create`. Then push a second, empty commit, because the code scan does not
+   start on the first push. The PR body holds each acceptance criterion with its evidence, and
    what master must check after the deploy. Master's session can end, and the PR stays. Put the
    session link from master's prompt at the end of the commit message and the PR body.
 4. Do not wait for CI. Master watches it and resumes you if a check fails.

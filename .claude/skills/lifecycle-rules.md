@@ -47,8 +47,25 @@ ladder records it, and the ladder wins on a conflict.
 
 `docs/plans/OWNER_CONSOLE.md` is in the owner's voice: the directives and the trust ladder. Master
 adds a directive word for word with its date, and removes one only when its stated condition is met.
-`docs/plans/LAST_SESSION.md` holds what the last session knew and no other source holds. Both have a
-size limit. If one is over its limit, tell the owner.
+It has a size limit. If it is over the limit, tell the owner.
+
+## Handoff
+
+A compaction comes without a warning, and it loses what only the conversation holds. So master writes
+each decision when it is made, with the reason and the rejected choice:
+
+- On its ticket, if there is one.
+- Otherwise in `~/.claude/projects/-opt-seshat/memory/handoff.md`, at most 7,000 characters. This file
+  holds the present thread, open owner decisions, and facts that no other source holds. Replace old
+  text, and never copy the state of a ticket.
+
+A hook loads that file at each start, `/clear` and compaction (`.claude/hooks/session-state.sh`).
+Before the owner runs `/clear`: no worker or background command runs, no merge or close is half done,
+and the handoff file is up to date. Master says "safe to clear", or names what is open.
+
+## Words for the state of a feature
+
+"In work": it is being built. "Ready": tested, not in Seshat. "Live": usable.
 
 ## Stop and ask the owner
 

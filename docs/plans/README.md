@@ -10,7 +10,6 @@ Name them `YYYY-MM-DD-fre-XXX-<slug>.md`. Do not write implementation plans into
 | File | Purpose |
 |------|---------|
 | [`OWNER_CONSOLE.md`](OWNER_CONSOLE.md) | The owner's standing directives + the trust ladder (ADR-0131) |
-| [`LAST_SESSION.md`](LAST_SESSION.md) | The last session's conversational overlay (written at wind-down) |
 | [`DEV_TRACKER.md`](DEV_TRACKER.md) | Linear workspace links and quick-reference index (dormant since 2026-07-31) |
 | [`PHASE_2.3_PLAN.md`](PHASE_2.3_PLAN.md) | Active phase sub-plan |
 | [`VELOCITY_TRACKING.md`](VELOCITY_TRACKING.md) | Development velocity metrics |

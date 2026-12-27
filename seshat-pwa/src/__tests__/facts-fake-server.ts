@@ -43,6 +43,12 @@ export interface FakeFacts {
   decisionError: { status: number; detail: unknown } | null;
   /** Titles of the conversations, for GET /api/v1/sessions. */
   titles: Record<string, string>;
+  /** Answers without a finished check (FRE-2017), and the highest cost of checking them. */
+  unchecked: { count: number; max_usd: number };
+  /** The run of "Check this conversation": the progress, or null. Each GET list advances an active run by one answer. */
+  run: { total: number; done: number; stopped: string | null; active: boolean } | null;
+  /** When set, POST /conversation answers this status with this detail. */
+  conversationError: { status: number; detail: unknown } | null;
 }
 
 export function item(id: string, fields: Partial<FactItem> = {}): FactItem {
@@ -78,6 +84,9 @@ export function makeFake(): FakeFacts {
     privateText: false,
     decisionError: null,
     titles: {},
+    unchecked: { count: 0, max_usd: 0 },
+    run: null,
+    conversationError: null,
   };
 }
 
@@ -121,7 +130,19 @@ export function installFake(fake: FakeFacts): void {
           polls -= 1;
           checks = checks.map((c) => ({ ...c, state: 'running' as const }));
         }
-        return json(200, { enabled: true, lookup: fake.lookup, limits, checks: checks.map((c) => wire(c)) });
+        if (fake.run?.active) {
+          fake.run = { ...fake.run, done: fake.run.done + 1 };
+          fake.run.active = fake.run.done < fake.run.total;
+          fake.unchecked = { ...fake.unchecked, count: Math.max(0, fake.unchecked.count - 1) };
+        }
+        return json(200, {
+          enabled: true,
+          lookup: fake.lookup,
+          limits,
+          checks: checks.map((c) => wire(c)),
+          unchecked: fake.unchecked,
+          run: fake.run,
+        });
       }
       if (method === 'GET' && path === '/open') {
         const sessions = fake.open.map((s) => ({
@@ -137,6 +158,11 @@ export function installFake(fake: FakeFacts): void {
       if (method === 'POST' && path === '/settings') {
         fake.lookup = (body as { lookup: Lookup }).lookup;
         return json(200, { enabled: true, lookup: fake.lookup, options: ['on', 'on_demand', 'off'] });
+      }
+      if (method === 'POST' && path === '/conversation') {
+        if (fake.conversationError) return json(fake.conversationError.status, { detail: fake.conversationError.detail });
+        fake.run = { total: fake.unchecked.count, done: 0, stopped: null, active: true };
+        return json(202, { run: fake.run, unchecked: fake.unchecked });
       }
       if (method === 'POST' && path === '/check') {
         if (fake.checkError) return json(fake.checkError.status, { detail: fake.checkError.detail });

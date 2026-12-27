@@ -43,12 +43,23 @@ class _ListHandler(logging.Handler):
             self._records.append(record.msg)
 
 
+def _reaches_stdlib() -> bool:
+    """Tell whether a structlog line reaches the stdlib loggers, where the handler listens.
+
+    ``structlog.is_configured()`` is not enough. After ``structlog.reset_defaults()``, a call of
+    ``structlog.testing.capture_logs()`` marks the defaults as configured, and the defaults print to stdout.
+    """
+    return structlog.is_configured() and isinstance(
+        structlog.get_config()["logger_factory"], structlog.stdlib.LoggerFactory
+    )
+
+
 @contextmanager
 def capture_log_records() -> Iterator[list[MutableMapping[str, Any]]]:
     """Capture every structlog event dict emitted while the context is active.
 
-    Calls ``configure_logging()`` only if structlog has never been configured in
-    this process — matching the same lazy guard ``telemetry.get_logger()`` itself
+    Calls ``configure_logging()`` only if structlog has no setup that reaches the stdlib
+    loggers (see ``_reaches_stdlib``) — matching the same lazy guard ``telemetry.get_logger()`` itself
     uses. Unconditionally re-calling it (the original design here) is actively
     harmful in a full test-suite run: `structlog.configure(..., cache_logger_on
     _first_use=True)` freezes each logger's processor chain the first time THAT
@@ -64,7 +75,7 @@ def capture_log_records() -> Iterator[list[MutableMapping[str, Any]]]:
     Yields:
         A list that fills with each record's event dict, in emission order.
     """
-    if not structlog.is_configured():
+    if not _reaches_stdlib():
         configure_logging()
     records: list[MutableMapping[str, Any]] = []
     handler = _ListHandler(records)

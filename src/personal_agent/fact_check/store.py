@@ -19,6 +19,7 @@ from uuid import UUID
 
 from sqlalchemy import text
 
+from personal_agent.fact_check.conversation_note import DecidedItem
 from personal_agent.fact_check.pipeline import ItemResult
 from personal_agent.fact_check.plain import clean_plain
 from personal_agent.service.database import AsyncSessionLocal
@@ -722,28 +723,81 @@ async def set_decision(
     return _item(row) if row is not None else None
 
 
-async def corrected_statements(user_id: UUID, message_id: str) -> list[tuple[str, str]]:
-    """Read the corrections of one turn: ``(statement, correction)`` for each corrected item.
+@dataclass(frozen=True)
+class CorrectedStatement:
+    """One correction of the person on one statement of one turn.
 
-    Used by the consolidator, which writes the facts of a turn after the person decided.
+    Attributes:
+        message_id: The trace id of the turn.
+        item_id: The item.
+        statement: The checked statement.
+        correction: The value of the person.
+    """
+
+    message_id: str
+    item_id: UUID
+    statement: str
+    correction: str
+
+
+async def corrected_statements(
+    user_id: UUID, message_ids: Sequence[str]
+) -> list[CorrectedStatement]:
+    """Read the corrections of some turns of one user, oldest check first.
+
+    Used by the consolidator, which writes the facts of a turn after the person decided, and by the readers
+    of the memory (``search_memory``, the recall of the gateway), which mark a corrected turn.
 
     Args:
-        user_id: The owner of the turn.
-        message_id: The trace id of the turn.
+        user_id: The owner of the turns. Only their rows are read.
+        message_ids: The trace ids of the turns.
 
     Returns:
-        The corrected statements of the turn.
+        The corrected items of the turns. Empty when ``message_ids`` is empty.
+    """
+    if not message_ids:
+        return []
+    async with AsyncSessionLocal() as db:
+        rows = (
+            await db.execute(
+                text(
+                    "SELECT c.message_id, i.id, i.statement, i.correction FROM fact_items i "
+                    "JOIN fact_checks c ON c.id = i.check_id "
+                    "WHERE c.user_id = :u AND i.user_id = :u AND c.message_id = ANY(:m) "
+                    "AND i.decision = 'corrected' AND i.correction IS NOT NULL "
+                    "ORDER BY c.created_at, i.n"
+                ),
+                {"u": user_id, "m": list(message_ids)},
+            )
+        ).all()
+    return [CorrectedStatement(r.message_id, r.id, r.statement, r.correction) for r in rows]
+
+
+async def decided_items(user_id: UUID, session_id: UUID) -> list[DecidedItem]:
+    """Read the items of a conversation on which the person decided, oldest check first.
+
+    An item that the person never touched has no ``decided_at`` and is not read. An item that was
+    corrected and then set back is read: the note of the conversation needs it to withdraw the correction.
+
+    Args:
+        user_id: The caller. Only their rows are read.
+        session_id: The conversation.
+
+    Returns:
+        The decided items.
     """
     async with AsyncSessionLocal() as db:
         rows = (
             await db.execute(
                 text(
-                    "SELECT i.statement, i.correction FROM fact_items i "
-                    "JOIN fact_checks c ON c.id = i.check_id "
-                    "WHERE c.user_id = :u AND c.message_id = :m AND i.decision = 'corrected' "
-                    "AND i.correction IS NOT NULL"
+                    "SELECT c.message_id, i.id, i.statement, i.decision, i.correction "
+                    "FROM fact_items i JOIN fact_checks c ON c.id = i.check_id "
+                    "WHERE c.user_id = :u AND i.user_id = :u AND c.session_id = :s "
+                    "AND i.decided_at IS NOT NULL ORDER BY c.created_at, i.n"
                 ),
-                {"u": user_id, "m": message_id},
+                {"u": user_id, "s": session_id},
             )
         ).all()
-    return [(r.statement, r.correction) for r in rows]
+    return [
+        DecidedItem(str(r.id), r.message_id, r.statement, r.decision, r.correction) for r in rows
+    ]

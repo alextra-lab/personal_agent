@@ -141,9 +141,52 @@ A bare value (at most three words, such as "1889") does not become the whole fac
 number and the value starts with a number, the value replaces that number in the sentence. Otherwise the fact
 becomes "<statement> Correction: <value>".
 
-It does not reach: the summary and assistant text of the `Turn` node, message passages and embeddings, entity
-descriptions, facts of other turns that repeat the claim, a fact worded so differently that fewer than 60 percent
-of the statement words are in it, and the text of the conversation.
+A correction that comes before the consolidation is written with the extracted text in
+`content_before_correction` and the item id in `corrected_by` (FRE-2016). A later "kept" then gives the text back,
+as it does for a fact that was corrected after the write.
+
+It does not reach: the summary and assistant text of the `Turn` node, embeddings, entity descriptions, facts of
+other turns that repeat the claim, a fact worded so differently that fewer than 60 percent of the statement words
+are in it, and the stored text of the conversation. The next three parts show the correction beside the old text
+instead (FRE-2016).
+
+### The conversation
+
+The model reads a decision in the next request as a harness tool exchange named `user_corrections`. It sits after
+the user message and after the memory exchange, once per turn, never inside the text of the user message and
+never in the middle of a turn. Earlier messages do not change, so the prefix cache stays warm.
+
+* A line has the item id, the old statement and the value of the person: `- [<item id>] The user corrected your
+  statement "…". The value of the user: "…".` A withdrawal says that the user withdrew the correction. The text is
+  cut to 200 characters. A provenance paragraph opens the result, because the statement can come from a web page.
+* The note holds only what changed against the last line of the same item in the messages in view: a new
+  correction, a new value, or a withdrawal (`kept`, `open` or `unimportant` after `corrected`). A withdrawal is
+  written only when a correction line of that item is in view. At most 20 lines. A line that did not fit comes in
+  a later turn.
+* An item counts only when the answer that holds its statement is in view (its assistant message carries the
+  trace id).
+* No state of the process: the note comes from Postgres (`fact_items` with a `decided_at`) and from the messages in
+  view. A turn that is stored as sent replays the note byte for byte. A turn whose messages were rewritten (a
+  compaction) is not stored as sent, so the next turn writes the line again. With
+  `conversation_keep_tool_results` off nothing is replayed, so each turn writes the lines of the answers in view.
+* The history limit never turns the note into a stub. The compressor keeps the note of the turn verbatim. A paid
+  reader, which gets no replayed exchange, gets the line again.
+* Off for a probe turn, with `AGENT_FACT_CHECK_ENABLED` off, and for a conversation without a durable record.
+  A failed read gives no note and never fails the turn. No log line and no log preview holds a statement or a value.
+
+A compaction is local to one turn: each turn builds its history from the stored rows. The summary step of the
+compressor gets no new input (not in version 1).
+
+### The memory search
+
+`search_memory` adds `user_correction` (a list of `statement` and `value`) to a matched turn and to a passage of
+the assistant when the person corrected a statement of that turn, and one `user_correction_note` for the result.
+The recall episodes that the gateway adds by itself show the sentence "The user corrected the statement … to …"
+after the old text. Both read the rows of the caller only, and only items that are `corrected` now. A failed read
+gives the result without the mark.
+
+Not in version 1: the input of the summariser, a rewrite of turn summaries or embeddings, the session digest, the
+same claim in other turns, marks for other readers of a Group conversation.
 
 ## Live check of the judge
 

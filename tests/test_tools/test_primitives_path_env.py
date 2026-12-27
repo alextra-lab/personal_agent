@@ -22,6 +22,7 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
+import structlog
 
 from personal_agent.config.governance_loader import load_governance_config
 from personal_agent.governance.models import GovernanceConfig, Mode, ToolPolicy
@@ -113,6 +114,18 @@ def _layer(governance: GovernanceConfig | None = None) -> ToolExecutionLayer:
         governance_config=governance or load_governance_config(),
         mode_manager=mode_manager,
     )
+
+
+@pytest.fixture(autouse=True)
+def _fresh_tool_loggers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give each tool a logger that no earlier test used.
+
+    A logger keeps the processor chain of its first call. When an earlier test of the same process
+    logs while structlog has its print setup, the line never reaches the log records.
+    """
+    for tool in ("read", "write", "edit"):
+        name = f"personal_agent.tools.primitives.{tool}"
+        monkeypatch.setattr(f"{name}.log", structlog.get_logger(name))
 
 
 @pytest.fixture(autouse=True)

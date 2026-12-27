@@ -61,7 +61,8 @@ reviewed. Then `git pull --ff-only` on `main`, and move the ticket to `Awaiting 
 ## 6 — Deploy
 
 - Look up the class in the trust ladder and act at its level.
-- Check that no chat turn runs, and that no owner test or other session needs the service.
+- Check that no chat turn ran in the last 10 minutes, and that no owner test or other session needs the
+  service.
 - Work in `/opt/seshat`, on an up-to-date `main`.
 - For the PWA, run `make rebuild-pwa`. It has no prompt, because the trust ladder approves it. Bump
   `CACHE_NAME` in a PWA change.
@@ -97,7 +98,8 @@ reviewed. Then `git pull --ff-only` on `main`, and move the ticket to `Awaiting 
   and tell the owner.
 - Remove the worker's worktree and branch with `git worktree remove` and `git branch -d`, if `main`
   holds its commits.
-- When the batch is complete and no worker runs, tell the owner that this is a good moment for
-  `/prepare-reset` and `/clear`. A long session costs more at each step and works less well.
+- Do this at each close, not at the next start. Nothing else removes old worktrees and branches.
+- When the batch is complete and no worker runs, update the handoff file (lifecycle rules, "Handoff")
+  and tell the owner that `/clear` is safe. A long session costs more at each step.
 
 Use the owner's test email for gateway calls, never the address that Claude Code injects.

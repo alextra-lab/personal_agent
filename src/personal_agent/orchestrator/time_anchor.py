@@ -113,7 +113,13 @@ def stamp_replayed_turns(messages: Sequence[dict[str, Any]]) -> list[dict[str, A
     """
     out: list[dict[str, Any]] = []
     for message in messages:
-        stamp = _stamp(message.get("timestamp")) if message.get("role") == "user" else None
+        # FRE-1997: a message that the owner sent during a turn is part of that turn, and the model
+        # read it without a stamp. A stamp would change its bytes after the first request.
+        stamp = (
+            _stamp(message.get("timestamp"))
+            if message.get("role") == "user" and message.get("mid_turn") is not True
+            else None
+        )
         content = message.get("content")
         if isinstance(content, str) and content.startswith(_SENT_FORM_OPEN):
             # FRE-1990: a user message stored as it was sent has its own block with the date and

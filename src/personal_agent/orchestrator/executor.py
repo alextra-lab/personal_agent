@@ -926,7 +926,9 @@ async def _load_fact_decisions(ctx: ExecutionContext) -> tuple[DecidedItem, ...]
     try:
         return tuple(await fact_store.decided_items(owner[1], owner[0]))
     except Exception as exc:  # noqa: BLE001 - the note is an aid; a turn goes on without it
-        log.warning("fact_decisions_load_failed", trace_id=ctx.trace_id, error_type=type(exc).__name__)
+        log.warning(
+            "fact_decisions_load_failed", trace_id=ctx.trace_id, error_type=type(exc).__name__
+        )
         return ()
 
 

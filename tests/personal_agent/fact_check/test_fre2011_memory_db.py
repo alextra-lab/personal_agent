@@ -154,3 +154,46 @@ async def test_another_users_facts_are_never_read_or_changed(service: MemoryServ
     )
     ((row,),) = [[r] for r in (await _rows(service)).values()]
     assert row["content"] == "The Sunwell Tower opened in 1887." and row["before"] is None
+
+
+@pytest.mark.asyncio
+async def test_fre2016_a_correction_before_the_consolidation_can_still_be_given_back(
+    service: MemoryService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The person corrects first, the consolidator writes later, and a later "kept" restores the text."""
+    from personal_agent.config import settings
+    from personal_agent.fact_check import store
+
+    item = uuid.UUID("00000000-0000-4000-8000-0000000000a1")
+
+    async def corrected(
+        user_id: uuid.UUID, message_ids: list[str]
+    ) -> list[store.CorrectedStatement]:
+        return [
+            store.CorrectedStatement(TURN, item, STATEMENT, "The Sunwell Tower opened in 1889.")
+        ]
+
+    monkeypatch.setattr(corrections.store, "corrected_statements", corrected)
+    monkeypatch.setattr(settings, "fact_check_enabled", True)
+    extracted = [_fact("The Sunwell Tower opened in 1887."), _fact("Tea is green.")]
+    facts = await corrections.apply_to_extraction(OWNER, TURN, extracted)
+    await service.write_facts(
+        facts,
+        turn_id=TURN,
+        session_id=f"{PREFIX}s",
+        user_id=OWNER,
+        visibility="private",
+        extractor_model="test-model",
+    )
+    rows = await _rows(service)
+    written = rows["The Sunwell Tower opened in 1889."]
+    assert written["before"] == "The Sunwell Tower opened in 1887." and written["by"] == str(item)
+    assert rows["Tea is green."]["before"] is None and rows["Tea is green."]["by"] is None
+    # A later decision that leaves "corrected" gives the extracted text back.
+    assert (
+        await corrections.restore_in_memory(service, user_id=OWNER, turn_id=TURN, item_id=item) == 1
+    )
+    restored = await _rows(service)
+    assert set(restored) == {"The Sunwell Tower opened in 1887.", "Tea is green."}
+    assert restored["The Sunwell Tower opened in 1887."]["before"] is None
+    assert restored["The Sunwell Tower opened in 1887."]["by"] is None

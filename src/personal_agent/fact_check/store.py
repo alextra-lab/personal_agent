@@ -798,4 +798,6 @@ async def decided_items(user_id: UUID, session_id: UUID) -> list[DecidedItem]:
                 {"u": user_id, "s": session_id},
             )
         ).all()
-    return [DecidedItem(str(r.id), r.message_id, r.statement, r.decision, r.correction) for r in rows]
+    return [
+        DecidedItem(str(r.id), r.message_id, r.statement, r.decision, r.correction) for r in rows
+    ]

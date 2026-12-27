@@ -21,7 +21,6 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-
 #: A statement or a value is cut to this many characters. The route cleans both to 200 already.
 MAX_TEXT_CHARS = 200
 #: The note holds at most this many lines. A line that does not fit is not in view, so a later turn writes it.

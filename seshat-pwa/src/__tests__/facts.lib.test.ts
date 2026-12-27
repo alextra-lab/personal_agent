@@ -87,7 +87,7 @@ describe('parsing', () => {
     expect(parsed?.origin).toBe('ask');
   });
   it('survives a body of the wrong shape, and reads a switch that is off', () => {
-    expect(parseSessionFacts(null)).toEqual({ enabled: false, lookup: null, checks: [], paused: null });
+    expect(parseSessionFacts(null)).toEqual({ enabled: false, lookup: null, checks: [], paused: null, unchecked: null, run: null });
     expect(parseSessionFacts({ checks: 'x' }).checks).toEqual([]);
     expect(parseSessionFacts({ enabled: false, lookup: 'off', limits: null, checks: [] }).enabled).toBe(false);
     expect(parseOpenFacts(42)).toEqual({ enabled: false, total: 0, counts: {}, sessions: [] });

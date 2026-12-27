@@ -38,6 +38,7 @@ def log_file(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> Iterato
     monkeypatch.setattr(logger_module, "_get_log_dir", lambda: log_dir)
     monkeypatch.setattr(logger_module, "_get_log_level", lambda: "DEBUG")
     saved = list(logging.getLogger().handlers)
+    was_configured, saved_config = structlog.is_configured(), structlog.get_config()
     structlog.reset_defaults()
     logging.root.handlers.clear()
     configure_logging()
@@ -46,6 +47,8 @@ def log_file(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> Iterato
         handler.close()
     logging.root.handlers[:] = saved
     structlog.reset_defaults()
+    if was_configured:
+        structlog.configure(**saved_config)  # a later test of this process needs its setup back
 
 
 def _lines(path: pathlib.Path) -> list[dict[str, object]]:

@@ -13,6 +13,9 @@
  * - `POST /api/facts/items/{id}/decision` takes `{ decision, correction }` and answers `{ item }`.
  * - `POST /api/facts/check` takes `{ session_id, message_id, text }` and answers 202 `{ check }` at once. The
  *   result comes later: as the `fact_check` event of the session stream, and in the next `GET`.
+ * - `GET /api/facts?session_id=` also carries `unchecked: { count, max_usd }` (the answers without a finished check
+ *   and the most that checking them can cost) and `run` (the progress of "Check this conversation", or null).
+ * - `POST /api/facts/conversation` takes `{ session_id }`, starts the run and answers 202 `{ run, unchecked }`.
  * - `GET` and `POST /api/facts/settings` carry `{ lookup: 'on' | 'on_demand' | 'off' }`.
  * - `message_id` is the `trace_id` of the assistant turn. `start` and `end` are UTF-16 units of the stored text.
  * - The `fact_check` event carries the whole check of one answer. The newest event of a `message_id` wins.
@@ -83,6 +86,20 @@ export interface FactCheck {
   items: FactItem[];
 }
 
+/** The answers of a conversation without a finished check. `maxUsd` is the server's highest possible cost. */
+export interface Unchecked {
+  count: number;
+  maxUsd: number;
+}
+
+/** The progress of "Check this conversation". `stopped` is the code of the reason that ended it early. */
+export interface RunProgress {
+  total: number;
+  done: number;
+  stopped: string | null;
+  active: boolean;
+}
+
 export interface SessionFacts {
   /** False when the server switch is off. */
   enabled: boolean;
@@ -90,6 +107,9 @@ export interface SessionFacts {
   checks: FactCheck[];
   /** The text for the pause (a limit of the day), or null. */
   paused: string | null;
+  /** Null when the server does not say (an older server). */
+  unchecked: Unchecked | null;
+  run: RunProgress | null;
 }
 
 export interface OpenFacts {
@@ -204,13 +224,31 @@ function pausedOf(raw: Record<string, unknown>): string | null {
   return null;
 }
 
+function count(v: unknown): number {
+  return typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : 0;
+}
+
+function parseUnchecked(raw: unknown): Unchecked | null {
+  if (!isRecord(raw)) return null;
+  const usd = typeof raw.max_usd === 'number' && raw.max_usd >= 0 ? raw.max_usd : 0;
+  return { count: count(raw.count), maxUsd: usd };
+}
+
+function parseRun(raw: unknown): RunProgress | null {
+  if (!isRecord(raw)) return null;
+  const stopped = typeof raw.stopped === 'string' && raw.stopped !== '' ? raw.stopped : null;
+  return { total: count(raw.total), done: count(raw.done), stopped, active: raw.active === true };
+}
+
 export function parseSessionFacts(raw: unknown): SessionFacts {
-  if (!isRecord(raw)) return { enabled: false, lookup: null, checks: [], paused: null };
+  if (!isRecord(raw)) return { enabled: false, lookup: null, checks: [], paused: null, unchecked: null, run: null };
   return {
     enabled: raw.enabled === true,
     lookup: parseLookup(raw.lookup),
     checks: parseChecks(raw.checks),
     paused: pausedOf(raw),
+    unchecked: parseUnchecked(raw.unchecked),
+    run: parseRun(raw.run),
   };
 }
 
@@ -348,6 +386,26 @@ export async function startCheck(
   const check = parseCheck(isRecord(raw) ? raw.check : null);
   if (check === null) throw new FactsApiError(502, 'The server answer has an unknown shape.');
   return check;
+}
+
+/**
+ * "Check this conversation": the server queues the answers without a finished check, newest first, and answers
+ * at once with the progress. A second call during a run starts nothing and answers the same run.
+ */
+export async function startConversationCheck(
+  sessionId: string,
+): Promise<{ run: RunProgress | null; unchecked: Unchecked | null }> {
+  const raw = await request('/conversation', { method: 'POST', body: JSON.stringify({ session_id: sessionId }) });
+  if (!isRecord(raw)) throw new FactsApiError(502, 'The server answer has an unknown shape.');
+  return { run: parseRun(raw.run), unchecked: parseUnchecked(raw.unchecked) };
+}
+
+/** The line that tells why a run stopped before its end, or null when it did not. */
+export function runStopText(code: string | null): string | null {
+  if (code === null) return null;
+  if (code === 'daily_limit') return 'The limit of the day for facts checks is reached.';
+  if (code === 'not_allowed') return 'The facts check was turned off.';
+  return 'The run stopped, because a service did not answer.';
 }
 
 /** The setting of the user. `enabled` is false when the server switch is off. */

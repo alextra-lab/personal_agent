@@ -925,6 +925,19 @@ class CheckSearch:
     providers_ok: int
 
 
+#: The providers that one search of the facts check calls.
+_CHECK_PROVIDERS: tuple[ProviderName, ProviderName] = ("exa", "brave")
+
+
+def fact_check_search_price_usd() -> float:
+    """Return the configured price of one search of the facts check: one call to each of its providers.
+
+    Returns:
+        The sum of the per-call prices of Exa and Brave, in USD.
+    """
+    return sum(_cost_per_call_usd(p) for p in _CHECK_PROVIDERS)
+
+
 async def search_for_fact_check(query: str, *, ctx: TraceContext) -> CheckSearch:
     """Search Exa and Brave once for the facts check and record the cost with purpose ``fact_check``.
 
@@ -939,10 +952,9 @@ async def search_for_fact_check(query: str, *, ctx: TraceContext) -> CheckSearch
         The hits, the cost and the number of providers that answered.
     """
     request = build_provider_request(query, category="general", size="full", time_range=None)
-    providers: tuple[ProviderName, ProviderName] = ("exa", "brave")
     async with create_guarded_http_client(timeout=settings.web_search_timeout_seconds) as client:
         calls = await asyncio.gather(
-            *(_call_provider(p, client, request, ctx.trace_id) for p in providers)
+            *(_call_provider(p, client, request, ctx.trace_id) for p in _CHECK_PROVIDERS)
         )
     cost = 0.0
     for call in calls:

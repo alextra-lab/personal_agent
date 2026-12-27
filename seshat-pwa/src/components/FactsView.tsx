@@ -17,8 +17,17 @@ import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 
 import { getSession, listSessions } from '@/lib/agui-client';
-import { FactsApiError, decideItem, getOpenFacts, getSessionFacts, needsReview, setLookup } from '@/lib/facts';
-import type { FactDecision, FactItem, Lookup } from '@/lib/facts';
+import {
+  FactsApiError,
+  decideItem,
+  getOpenFacts,
+  getSessionFacts,
+  needsReview,
+  runStopText,
+  setLookup,
+  startConversationCheck,
+} from '@/lib/facts';
+import type { FactDecision, FactItem, Lookup, RunProgress, SessionFacts, Unchecked } from '@/lib/facts';
 import { FactCard } from './FactCard';
 
 /** An item with the conversation it belongs to (known in the list of all conversations). */
@@ -32,7 +41,32 @@ type Load =
   | { phase: 'loading' }
   | { phase: 'off' }
   | { phase: 'failed' }
-  | { phase: 'loaded'; rows: Row[]; paused: string | null; lookup: Lookup | null; neverChecked: boolean };
+  | {
+      phase: 'loaded';
+      rows: Row[];
+      paused: string | null;
+      lookup: Lookup | null;
+      neverChecked: boolean;
+      /** FRE-2017: the answers without a finished check, and the run in progress. Null in the list of all. */
+      unchecked: Unchecked | null;
+      run: RunProgress | null;
+    };
+
+/** How often the page asks again while a run of "Check this conversation" goes, in milliseconds. */
+const RUN_POLL_MS = 3_000;
+
+function loadedFrom(facts: SessionFacts, sessionId: string): Load {
+  return {
+    phase: 'loaded',
+    rows: facts.checks.flatMap((c) => c.items.map((item) => ({ item, sessionId, sessionTitle: null }))),
+    paused: facts.paused,
+    lookup: facts.lookup,
+    // A check with no item (nothing to check) is not a check that the person sees.
+    neverChecked: facts.checks.every((c) => c.items.length === 0),
+    unchecked: facts.unchecked,
+    run: facts.run,
+  };
+}
 
 export const HELP_LINE = 'This is a help. Please review important facts yourself.';
 
@@ -61,16 +95,7 @@ export function FactsView() {
             setLoad({ phase: 'off' });
             return;
           }
-          const rows = facts.checks.flatMap((c) =>
-            c.items.map((item) => ({ item, sessionId, sessionTitle: null })),
-          );
-          setLoad({
-            phase: 'loaded',
-            rows,
-            paused: facts.paused,
-            lookup: facts.lookup,
-            neverChecked: facts.checks.length === 0,
-          });
+          setLoad(loadedFrom(facts, sessionId));
         })
         .catch(fail);
       getSession(sessionId)
@@ -100,7 +125,7 @@ export function FactsView() {
               })),
             ),
           );
-          setLoad({ phase: 'loaded', rows, paused: null, lookup: null, neverChecked: false });
+          setLoad({ phase: 'loaded', rows, paused: null, lookup: null, neverChecked: false, unchecked: null, run: null });
         })
         .catch(fail);
     }
@@ -108,6 +133,22 @@ export function FactsView() {
       cancelled = true;
     };
   }, [sessionId]);
+
+  // While a run goes, ask again every few seconds: the progress and the new results appear without a reload.
+  const running = load.phase === 'loaded' && load.run?.active === true;
+  const refresh = useCallback(() => {
+    if (!sessionId) return Promise.resolve();
+    return getSessionFacts(sessionId)
+      .then((facts) => setLoad(facts.enabled ? loadedFrom(facts, sessionId) : { phase: 'off' }))
+      .catch(() => {
+        // The next poll tries again; what the person sees stays.
+      });
+  }, [sessionId]);
+  useEffect(() => {
+    if (!running) return;
+    const timer = setTimeout(() => void refresh(), RUN_POLL_MS);
+    return () => clearTimeout(timer);
+  }, [running, load, refresh]);
 
   const handleDecide = useCallback(async (item: FactItem, decision: FactDecision, correction?: string) => {
     const updated = await decideItem(item.id, decision, correction);
@@ -158,10 +199,112 @@ export function FactsView() {
         {load.phase === 'loaded' && (
           <>
             {load.neverChecked && load.lookup === 'on_demand' && <AutoCheckOffer />}
+            {sessionId && (
+              <ConversationCheck
+                sessionId={sessionId}
+                lookup={load.lookup}
+                unchecked={load.unchecked}
+                run={load.run}
+                paused={load.paused}
+                onChanged={refresh}
+              />
+            )}
             <Loaded rows={load.rows} paused={load.paused} onDecide={handleDecide} all={!sessionId} />
           </>
         )}
       </div>
+    </div>
+  );
+}
+
+function dollars(usd: number): string {
+  return `$${usd.toFixed(2)}`;
+}
+
+/**
+ * FRE-2017: the one button of the page. Before the start it says how many answers have no check and the most
+ * that checking them can cost (both from the server). During the run it says how many are checked. When the
+ * limit of the day stopped the run it says so, and the button waits for the next day.
+ */
+function ConversationCheck({
+  sessionId,
+  lookup,
+  unchecked,
+  run,
+  paused,
+  onChanged,
+}: {
+  sessionId: string;
+  lookup: Lookup | null;
+  unchecked: Unchecked | null;
+  run: RunProgress | null;
+  paused: string | null;
+  onChanged: () => Promise<void>;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  if (unchecked === null) return null;
+  if (lookup === 'off') {
+    return unchecked.count === 0 ? null : (
+      <p data-testid="facts-run" className="text-[15px] leading-[21px] text-ink-muted">
+        The facts check is off. Turn it on in the settings to check this conversation.
+      </p>
+    );
+  }
+  const going = run?.active === true;
+  if (!going && unchecked.count === 0 && error === null) return null;
+  const n = unchecked.count;
+  const answers = (k: number) => `${k} ${k === 1 ? 'answer' : 'answers'}`;
+  const limit = paused !== null && !going;
+  // The banner above says it when the limit of the day is the reason.
+  const stop = going || limit ? null : runStopText(run?.stopped ?? null);
+
+  const start = () => {
+    setBusy(true);
+    setError(null);
+    startConversationCheck(sessionId)
+      .then(() => onChanged())
+      .catch((err: unknown) => {
+        setError(err instanceof Error ? err.message : 'Could not start. Try again.');
+        void onChanged();
+      })
+      .finally(() => setBusy(false));
+  };
+
+  return (
+    <div data-testid="facts-run" className="space-y-2 rounded-[14px] border border-line bg-surface p-3.5">
+      {going && run !== null ? (
+        <p role="status" className="text-[15px] leading-[21px] text-ink">
+          {run.done} of {answers(run.total)} checked. You can leave this page.
+        </p>
+      ) : (stop !== null || limit) && n > 0 ? (
+        <p className="text-[15px] leading-[21px] text-ink">
+          {stop !== null && `${stop} `}
+          {answers(n)} {n === 1 ? 'is' : 'are'} still unchecked.
+          {limit ? ' Tap again tomorrow.' : ' Tap again to go on.'}
+        </p>
+      ) : (
+        n > 0 && (
+          <p className="text-[15px] leading-[21px] text-ink">
+            {answers(n)} {n === 1 ? 'has' : 'have'} no check. It costs at most {dollars(unchecked.maxUsd)}.
+          </p>
+        )
+      )}
+      {!going && (
+        <button
+          type="button"
+          disabled={busy || limit || n === 0}
+          onClick={start}
+          className="min-h-[44px] w-full rounded-[10px] bg-accent px-3 text-[15px] font-semibold text-bg hover:bg-accent-hover disabled:opacity-50"
+        >
+          Check this conversation
+        </button>
+      )}
+      {error !== null && (
+        <p role="alert" className="text-sm text-bad">
+          {error}
+        </p>
+      )}
     </div>
   );
 }

@@ -239,7 +239,7 @@ export function SessionList({ currentSessionId, onSelect }: SessionListProps) {
   // results load.
   return (
     <div className="flex flex-col flex-1 min-h-0">
-      <FactsNavLink open={openFacts} onNavigate={onSelect} />
+      <FactsNavLink open={openFacts} sessionId={currentSessionId} onNavigate={onSelect} />
       <div className="px-4 py-2 border-b border-line">
         <input
           type="search"

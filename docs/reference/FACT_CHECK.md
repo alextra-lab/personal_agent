@@ -10,7 +10,8 @@ of FRE-2009. This page describes the server part.
    process, never beside a running turn: it waits while a chat turn holds the local model, and every model call
    uses the background slot of the inference controller.
 2. The local model (`AGENT_FACT_CHECK_MODEL_KEY`, chat, no thinking) picks at most 3 checkable statements, the
-   main claim first, each with an exact quote. Nothing to check means no row and no icon.
+   main claim first, each with an exact quote. Nothing to check means no icon. The automatic check leaves no row; the
+   run of "Check this conversation" keeps a `done` row with reason `nothing_to_check` (see below).
 3. **Privacy guard.** Before it writes a query, the local model answers one question for each statement: is the
    statement about a private person or the user's own life (family, friends, health, work, home, plans), and not
    about a public person, place, work, product or event? At a probability of yes of `AGENT_FACT_CHECK_PRIVATE_AT`
@@ -107,9 +108,42 @@ start of the job and in `POST /api/facts/check`.
 ## Routes and event
 
 See the PR of FRE-2011 for the exact JSON. In short: `GET /api/facts?session_id=`, `GET /api/facts/open`,
-`GET|POST /api/facts/settings`, `POST /api/facts/items/{id}/decision`, `POST /api/facts/check`. The state event
+`GET|POST /api/facts/settings`, `POST /api/facts/items/{id}/decision`, `POST /api/facts/check`, `POST /api/facts/conversation`. The state event
 `fact_check` goes out on the session stream when a check starts and when it ends. Every route serves only the rows
 of the caller.
+
+## Check this conversation (FRE-2017)
+
+One tap checks the answers of an old conversation that have no finished check. The app has a row "Check this
+conversation" in the menu of an open conversation. It opens `/facts?session=<id>`, where one button starts the run.
+
+* `POST /api/facts/conversation` with `{"session_id"}` answers 202 with `run` (`total`, `done`, `stopped`, `active`)
+  and `unchecked` (`count`, `max_usd`). `GET /api/facts?session_id=` carries the same two fields. 404: the switch is
+  off, the conversation is not the caller's, or it is an evaluation conversation. 403: a probe identity, or
+  `lookup_off` (the setting `off`). The setting `on_demand` permits the run. 409 `daily_limit`: the day is spent.
+* **Unchecked answer.** An assistant message with a trace id and a text, and no check row, or a row `failed` for a
+  reason outside the answer (`daily_limit`, `restart`, `not_allowed`, `search_unavailable`, `model_*`) with no
+  item. A row with an item is a result and stays (its decisions too). A `running` row is not unchecked.
+  `done` rows, including `nothing_to_check`, are checked.
+* **Highest cost** (`max_usd`): `count` times `min(AGENT_FACT_CHECK_SEARCHES_PER_ANSWER, 3)` times the price of one
+  search (the per-call prices of Exa and Brave from the settings, because one search calls both). The daily limit can
+  stop the run sooner. The app shows the server number and holds no price.
+* **Order.** The jobs go on the queue behind every new answer and every "Check this" (a priority queue, FIFO inside a
+  priority), newest answer first. A waiting answer has no row, so a gateway restart or the daily limit leaves it
+  unchecked and the next tap continues. The run lives in memory in the one gateway process (one uvicorn worker).
+  A second tap during a run queues nothing. The claim of an answer is one SQL statement, so two jobs never check
+  one answer twice.
+* **Same path as the automatic check:** the privacy guard (fail closed), at most 3 statements, the judges, the 3
+  searches of an answer, the daily limit, the wait while a chat turn runs. Items have the origin `auto`.
+* **Stops.** A job that ends for a reason outside the answer stops the run (the waiting jobs are dropped with no
+  model call). The daily limit is tested before an answer starts, so the answer that the limit stops gets no row.
+  One that the limit stops in the middle ends `failed` with reason `daily_limit`, and counts as unchecked while it
+  holds no item.
+* **Nothing to check.** The run writes a `done` row with reason `nothing_to_check` and no item, so that the answer
+  does not count again. The automatic check still leaves no row for such an answer, so an answer that it passed
+  before stays "unchecked" until the first run marks it (one local model call, no search).
+* A `nothing_to_check` row does not hide the offer "Nothing was checked here" of the page: the app asks whether a
+  check has an item.
 
 ## Data
 

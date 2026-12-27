@@ -3,10 +3,29 @@
 import json
 import logging
 import pathlib
+from collections.abc import Iterator
 
+import pytest
 import structlog
 
 from personal_agent.telemetry.logger import configure_logging, get_logger
+
+
+@pytest.fixture(autouse=True)
+def _restore_logging() -> Iterator[None]:
+    """Give the process its log setup back: these tests replace it, and later tests need it.
+
+    A logger that an earlier test used keeps the processor list of that setup. ``capture_logs()`` changes
+    the list of the present setup, so with a new list it misses the lines of such a logger.
+    """
+    was_configured, saved = structlog.is_configured(), structlog.get_config()
+    handlers, level = list(logging.root.handlers), logging.root.level
+    yield
+    structlog.reset_defaults()
+    if was_configured:
+        structlog.configure(**saved)
+    logging.root.handlers[:] = handlers
+    logging.root.setLevel(level)
 
 
 class TestLoggerConfiguration:

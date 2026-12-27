@@ -16,6 +16,11 @@ Rules, decided on the server:
   ``BACKGROUND`` slot of the deployment (see :mod:`~personal_agent.fact_check.slm`).
 * A crash or a restart never leaves ``running``: the task sets ``failed`` in its own ``except`` and the start of
   the gateway sets every ``running`` row to ``failed`` with the reason ``restart``.
+* "Check this conversation" (FRE-2017) queues the old answers of one conversation as jobs of a :class:`Run`.
+  They go behind every new answer and every "Check this" (priority), newest first. A waiting answer has no
+  row: a restart or the daily limit leaves it unchecked, and the next tap continues. The run checks like the
+  automatic check (privacy guard, 3 statements, judges, daily limit), but the setting ``on_demand`` permits it.
+  It stops for a reason outside the answer (the day is spent, the setting turned off, a service is down).
 * Telemetry: one log line for each check, with counts, seconds and cost. No text of a statement or a source.
 """
 
@@ -23,8 +28,10 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import itertools
 import time
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
@@ -76,6 +83,8 @@ class Job:
         trigger: ``auto`` (after the answer) or ``ask`` (the person asked for a selection).
         selection: The selected text of a check on demand.
         row_id: The check row, for a job that the route already made (``ask``).
+        run: The run of "Check this conversation" that this job belongs to, or ``None``. The job keeps
+            ``trigger="auto"`` (the guard, the counter of 3 searches and the origin of its items).
     """
 
     session_id: UUID
@@ -84,11 +93,50 @@ class Job:
     trigger: store.Origin
     selection: str | None = None
     row_id: UUID | None = None
+    run: Run | None = field(default=None, compare=False)
 
 
-_queue: asyncio.Queue[Job] | None = None
+@dataclass
+class Run:
+    """One "Check this conversation" run. It lives in memory only, so a restart ends it.
+
+    Attributes:
+        session_id: The conversation.
+        total: The answers that the run queued.
+        done: The answers that the run finished (checked, or left alone because they were checked).
+        stopped: The reason code that stopped the run, or empty.
+    """
+
+    session_id: UUID
+    total: int
+    done: int = 0
+    stopped: str = ""
+
+    @property
+    def active(self) -> bool:
+        """Whether answers still wait or run."""
+        return not self.stopped and self.done < self.total
+
+    def as_json(self) -> dict[str, Any]:
+        """Return the progress for the API."""
+        return {
+            "total": self.total,
+            "done": self.done,
+            "stopped": self.stopped or None,
+            "active": self.active,
+        }
+
+
+#: The priority of a new answer and of "Check this": first.
+PRIORITY_NOW = 0
+#: The priority of an old answer that waits for a run of "Check this conversation": behind all the others.
+PRIORITY_WAITING = 1
+
+_queue: asyncio.PriorityQueue[tuple[int, int, Job]] | None = None
 _worker: asyncio.Task[None] | None = None
 _tasks: set[asyncio.Task[None]] = set()
+_runs: dict[UUID, Run] = {}
+_sequence = itertools.count()
 
 
 def current_limits() -> Limits:
@@ -158,13 +206,23 @@ class DbBudget:
     """The limits of the searches of one check, kept in the rows (see :mod:`store`)."""
 
     def __init__(
-        self, check_id: UUID, user_id: UUID, session_id: UUID, trigger: store.Origin = "auto"
+        self,
+        check_id: UUID,
+        user_id: UUID,
+        session_id: UUID,
+        trigger: store.Origin = "auto",
+        permit: store.Origin | None = None,
     ) -> None:
-        """Bind the budget to a check row, its owner, its conversation and the kind of check."""
+        """Bind the budget to a check row, its owner, its conversation and the kind of check.
+
+        ``permit`` is the kind of check that the setting of the user must allow. It is the trigger, unless a
+        run of "Check this conversation" checks like the automatic check and the person asked for it.
+        """
         self._check_id = check_id
         self._user_id = user_id
         self._session_id = session_id
         self._trigger = trigger
+        self._permit = permit or trigger
 
     async def reserve(self) -> str | None:
         """Take one search. ``None`` when allowed, else ``not_allowed``, ``search_limit``, ``ask_limit`` or ``daily_limit``.
@@ -174,7 +232,7 @@ class DbBudget:
         are for the automatic check only.
         """
         # The person can turn the lookup off while a job runs: read the setting again before each search.
-        if not await _may_search(self._user_id, self._trigger):
+        if not await _may_search(self._user_id, self._permit):
             return "not_allowed"
         if self._trigger == "ask":
             return await store.reserve_ask_search(
@@ -237,9 +295,14 @@ async def _may_search(user_id: UUID, trigger: store.Origin) -> bool:
     return lookup_allows(await store.get_lookup(user_id), trigger)
 
 
+def _permit(job: Job) -> store.Origin:
+    """Return the kind of check that the setting must allow: a run is asked for by the person, like ``ask``."""
+    return "ask" if job.run is not None else job.trigger
+
+
 async def _allowed(job: Job) -> bool:
     """Tell whether the job may run now."""
-    return await _may_search(job.user_id, job.trigger)
+    return await _may_search(job.user_id, _permit(job))
 
 
 async def run_job(
@@ -247,7 +310,7 @@ async def run_job(
     model: Model | None = None,
     search: Any = None,
     second: SecondJudge | None = None,
-) -> None:
+) -> str:
     """Run one check from the first read to the last event. It never raises.
 
     Args:
@@ -256,11 +319,15 @@ async def run_job(
         search: The search function. Defaults to the web search code.
         second: The second judge. Defaults to the one that the setting names (none when it is empty). It is
             read only when ``model`` is not given.
+
+    Returns:
+        The reason code that ended the job as ``failed``, or an empty string (done, or left alone).
     """
     started = time.monotonic()
     counts = Counts()
     row: store.CheckRow | None = None
     state, reason = "failed", "error"
+    announced = job.row_id is not None
     try:
         if job.row_id is not None:
             row = await store.get_check(job.user_id, job.row_id)
@@ -269,6 +336,18 @@ async def run_job(
         answer = await _wait_for_answer(job)
         if answer is None or (answer.channel or "").upper() == "EVAL":
             raise _Stop("no_answer")
+        if job.run is not None:
+            # An old answer of a run: no row before it starts. At the limit the day is spent: no row at all,
+            # so that a later run can start it. The claim is one statement, so a second tap starts nothing twice.
+            if await store.spent_today(job.user_id, datetime.now(UTC).date()) >= (
+                settings.fact_check_daily_usd_per_user
+            ):
+                raise _Stop("daily_limit")
+            row = await store.begin_run_check(
+                job.session_id, job.message_id, job.user_id, **judge_fields()
+            )
+            if row is None:
+                return ""  # it has a check already, or one runs
         client: Model = model or SlmClient()
         if job.trigger == "ask":
             statements = await _selection_statements(client, answer, job)
@@ -279,8 +358,12 @@ async def run_job(
                 job.session_id, job.message_id, job.user_id, rerun=False, **judge_fields()
             )
         if row is None:
-            return  # an answer with nothing to check leaves no row; an answer already checked is left alone
-        await _snapshot(job.session_id, job.user_id, job.message_id)
+            return ""  # an answer with nothing to check leaves no row; an answer already checked is left alone
+        if statements or job.row_id is not None:
+            # A run that finds nothing to check keeps its row (done, ``nothing_to_check``) and stays silent:
+            # the app shows a grey icon for every event of a running check.
+            announced = True
+            await _snapshot(job.session_id, job.user_id, job.message_id)
         if not statements:
             state, reason = "done", "nothing_to_check"
         else:
@@ -298,7 +381,7 @@ async def run_job(
                 await check_answer(
                     client,
                     search or _web_search(job.session_id, job.user_id),
-                    DbBudget(row.id, job.user_id, job.session_id, job.trigger),
+                    DbBudget(row.id, job.user_id, job.session_id, job.trigger, _permit(job)),
                     statements,
                     answer.answer,
                     counts,
@@ -323,7 +406,8 @@ async def run_job(
         state, reason = "failed", type(exc).__name__[:64]
     await _finish(row, state, reason, started)
     if row is not None:
-        await _snapshot(job.session_id, job.user_id, job.message_id)
+        if announced:
+            await _snapshot(job.session_id, job.user_id, job.message_id)
         if counts.second_down:
             log.warning(
                 "fact_check_second_judge_down",
@@ -336,6 +420,7 @@ async def run_job(
             "fact_check_completed",
             session_id=str(job.session_id),
             trigger=job.trigger,
+            run=job.run is not None,
             judge=settings.fact_check_judge_model_key,
             state=state,
             reason=reason,
@@ -352,6 +437,7 @@ async def run_job(
             cost_usd=round(counts.cost_usd, 6),
             seconds=round(time.monotonic() - started, 2),
         )
+    return reason if state == "failed" else ""
 
 
 async def _finish(row: store.CheckRow | None, state: str, reason: str, started: float) -> None:
@@ -377,9 +463,17 @@ async def _work() -> None:
     """The worker loop: one job after the other, for the life of the process."""
     assert _queue is not None  # noqa: S101 - set before the task starts
     while True:
-        job = await _queue.get()
+        _, _, job = await _queue.get()
         try:
-            await run_job(job)
+            run = job.run
+            if run is not None and run.stopped:
+                continue  # the run stopped: this answer stays unchecked and costs no model call
+            reason = await run_job(job)
+            if run is not None:
+                if store.is_outside_reason(reason):
+                    run.stopped = reason
+                else:
+                    run.done += 1
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - run_job does not raise; this keeps the worker alive
@@ -388,26 +482,67 @@ async def _work() -> None:
             _queue.task_done()
 
 
-def _ensure_worker() -> asyncio.Queue[Job]:
+def _ensure_worker() -> asyncio.PriorityQueue[tuple[int, int, Job]]:
     """Start the worker task on first use, in a clean context, and return the queue."""
     global _queue, _worker
     if _queue is None:
-        _queue = asyncio.Queue()
+        _queue = asyncio.PriorityQueue()
     if _worker is None or _worker.done():
         _worker = asyncio.get_running_loop().create_task(_work(), context=contextvars.Context())
     return _queue
 
 
-def enqueue(job: Job) -> None:
+def _put(job: Job, priority: int) -> bool:
     """Put a job on the queue of the worker. Never raises. Starts the worker when needed.
+
+    Jobs of the same priority leave in the order they came in.
+
+    Returns:
+        Whether the job is on the queue.
+    """
+    try:
+        _ensure_worker().put_nowait((priority, next(_sequence), job))
+    except Exception:  # noqa: BLE001 - an aid never reaches the turn
+        log.warning("fact_check_enqueue_failed", session_id=str(job.session_id))
+        return False
+    return True
+
+
+def enqueue(job: Job) -> None:
+    """Put a job of a new answer or of "Check this" on the queue, before every waiting old answer.
 
     Args:
         job: The job.
     """
-    try:
-        _ensure_worker().put_nowait(job)
-    except Exception:  # noqa: BLE001 - an aid never reaches the turn
-        log.warning("fact_check_enqueue_failed", session_id=str(job.session_id))
+    _put(job, PRIORITY_NOW)
+
+
+def current_run(session_id: UUID) -> Run | None:
+    """Return the last run of "Check this conversation" of a conversation in this process, or ``None``."""
+    return _runs.get(session_id)
+
+
+def start_run(session_id: UUID, user_id: UUID, message_ids: Sequence[str]) -> Run:
+    """Queue the old answers of a conversation, behind every new answer. A second call during a run queues nothing.
+
+    Args:
+        session_id: The conversation.
+        user_id: The owner.
+        message_ids: The trace ids of the unchecked answers, newest first.
+
+    Returns:
+        The run that is active for the conversation: the new one, or the one that was already going.
+    """
+    current = _runs.get(session_id)
+    if current is not None and current.active:
+        return current
+    run = Run(session_id, total=len(message_ids))
+    _runs[session_id] = run
+    for message_id in message_ids:
+        if not _put(Job(session_id, user_id, message_id, "auto", run=run), PRIORITY_WAITING):
+            run.stopped = "unavailable"
+            break
+    return run
 
 
 def schedule_after_answer(

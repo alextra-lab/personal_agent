@@ -155,7 +155,7 @@ keys). The calls that need the key fail at call time.
 |---|---|
 | `AGENT_MANAGED_EMBEDDING_TOKEN` | Every embedding call fails. The failure is swallowed (fail-open) and a zero vector is stored. A memory evaluation is **not valid**. There is no local embedder on the Mac, and no fallback endpoint is passed. |
 | `AGENT_VOYAGE_API_KEY` | Reranking is off: the candidates keep their order, and each recall logs `reranker_failed` and `reranker_fallback_disabled`. The key must equal production's, or the recall order differs. The VPS eval stack never held this key (FRE-1372); only `docker-compose.eval.mac.yml` passes it. |
-| `AGENT_OPENAI_API_KEY` | `entity_extraction` (gpt-5.4-mini today) fails: nothing is written to the knowledge graph, so a memory evaluation is not valid. The `compressor` role does not need this key: since FRE-2029 it is local Glimmer in its `worker` mode, served by the model server of the Mac. When that server does not answer, the context falls back to the static `[Earlier messages truncated]` marker (a compaction inside a turn: the shortened results with no summary), and a compaction study (FRE-1986) is not valid. |
+| `AGENT_OPENAI_API_KEY` | No role binds an OpenAI model since FRE-2030. `entity_extraction` (FRE-2030) and `compressor` (FRE-2029) are local Glimmer in its `worker` mode, served by the model server of the Mac, so the key can be a dummy. When that server does not answer, the compaction falls back to the static `[Earlier messages truncated]` marker (a compaction inside a turn: the shortened results with no summary), and a compaction study (FRE-1986) is not valid. Entity extraction writes nothing and leaves the capture open for a later try, so the knowledge graph stays empty and a memory evaluation is not valid. A local extraction starts only when the chat is quiet (`second_brain_local_quiet_seconds`, 60 s): an evaluation that reads the graph after a turn waits that long, or longer. |
 | `AGENT_ANTHROPIC_API_KEY` | Roles bound to an Anthropic deployment fail. An evaluation of the local model alone calls none. |
 | Web search | The Exa and Brave keys are not passed to the eval gateways. Each provider fails with `no API key configured` and the tool returns no result. |
 
@@ -212,4 +212,4 @@ enough.
 * The gateway's own stale-image message (`gateway_freshness.py`) prints the VPS rebuild command. On the
   Mac, run `make eval-mac-up` instead.
 * AC-5 (an eval result that matches its last VPS run) depends on the keys above. An eval that reads
-  the knowledge graph needs real OpenAI and embedding keys.
+  the knowledge graph needs real embedding keys, and a model server that serves Glimmer for the extraction (FRE-2030).

@@ -691,9 +691,9 @@ models:
     min_concurrency: 1
     max_concurrency: 10
     default_timeout: 60
-    # FRE-758/FRE-649: the local entity_extraction_role (top of file), matching
-    # the prod entity extractor (the two catalogs agreed here before FRE-916
-    # phase 2 collapsed them into this file).
+    # FRE-758/FRE-649: the entity extractor of production until FRE-2030, when `entity_extraction`
+    # moved to local Glimmer (mode `worker`). This entry is its way back (the two catalogs agreed
+    # here before FRE-916 phase 2 collapsed them into this file).
     #
     # FRE-1007: MANDATORY declaration (see claude_sonnet above). `none` is the
     # DELIBERATE no-reasoning choice, and it is the only value this deployment
@@ -707,7 +707,8 @@ models:
     #     temperature != 1 together with any effort above 'none' on the gpt-5
     #     family, and `temperature: 0.0` below is the FRE-758 pin. Measured
     #     against litellm 1.89.2: reasoning_effort='medium' + temperature=0.0 ->
-    #     UnsupportedParamsError. entity_extraction and compressor both bind here.
+    #     UnsupportedParamsError. entity_extraction (until FRE-2030) and compressor (until FRE-2029)
+    #     bound here; no role binds it now.
     #
     # 'none' reaching the wire as a real parameter (reasoning_effort: "none") is
     # what makes this a declaration rather than a silence — the guard verifies

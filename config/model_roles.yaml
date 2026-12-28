@@ -96,7 +96,18 @@ bindings:
     priority: ELEVATED
   # FRE-1628 (2026-10-20): gpt-6-luna failed 2 of 8 bars against a same-day gpt-5.4-mini
   # control (FRE-630 harness): empty_fallback 0.08 vs 0.00, claim_case recall 1/12 vs 3/12.
-  entity_extraction:  { deployment: gpt-5.4-mini }
+  # FRE-2030 (owner, 2026-12-28: "compaction, conversation summary, facts for memory == glimmer"):
+  # local Glimmer in its `worker` mode (effort low, temperature 1.0, top_p 0.95, top_k 64), the
+  # request that FRE-2019 measured: equal to gpt-5.4-mini in the blind pairs (4 to 4), 8.2 s in the
+  # middle per call, 18.8 s at most. Its empty results came only from places without a name. The
+  # conversation text of every extraction now stays on the owner's Mac; it no longer goes to OpenAI.
+  # The call reads the mode from this binding, not from the catalogue's default_mode (effort medium)
+  # (test_fre2030_glimmer_memory_jobs.py). The job starts only when the chat is quiet, one minute after
+  # the last turn (`second_brain_local_quiet_seconds`), so the facts reach the graph one minute or more
+  # after the answer. A model server that does not answer leaves the capture open for a later try: no
+  # paid fallback. The old binding was gpt-5.4-mini with the `temperature: 0.0` pin of FRE-758.
+  # Rollback: set this back to `{ deployment: gpt-5.4-mini }`.
+  entity_extraction:  { deployment: muse-glimmer-1.5, mode: worker }
   # FRE-1628: claude_haiku_5_5 was not worse on 7 of 10 blind pairs; the bar was 8
   # (the FRE-1628 A/B harness, removed in FRE-1982).
   # FRE-1630 (2026-10-20): gpt-6-luna was not worse on 4 of 10 blind pairs against claude_sonnet;
@@ -137,7 +148,15 @@ bindings:
   # (0.786, bar 0.85) than the Sonnet control (0.625). Fast mode was worse (0.286). The owner
   # approved the swap. A local outage is a transient MODEL_ERROR/TIMEOUT: retried, never
   # terminal. Rollback: set this back to { deployment: claude_sonnet }.
-  session_summary:    { deployment: qwen4-35b-a3b, mode: worker }
+  # FRE-2030 (owner, 2026-12-28): local Glimmer in its `worker` mode (effort low) takes the summary.
+  # On nine realistic conversations, one blind judge: score 8.33 of 10 against 6.44 for Qwen4 in
+  # `worker`, 26 important points missing against 41, 3 of 59 points wrong or outdated against 8 of 60,
+  # the mark of the origin right in 92% against 90%. Both models fail AC-10 of the FRE-1902 test,
+  # because its conversations hold almost no content; AC-8, AC-12 and AC-13 pass for both. A summary
+  # takes 10.7 s in the middle. The sweep runs only when the chat is quiet (same rule as the extraction).
+  # The call reads the mode from this binding (`_binding_mode` in session_summary.py).
+  # Rollback: set this back to `{ deployment: qwen4-35b-a3b, mode: worker }`.
+  session_summary:    { deployment: muse-glimmer-1.5, mode: worker }
   insights:           { deployment: claude_sonnet }
   # FRE-2029 (owner, 2026-12-28: "I vote investing in the best compaction we can provide"):
   # local Glimmer in its `worker` mode (effort low). On 27 questions about facts in the
@@ -157,8 +176,8 @@ bindings:
   #   claude_sonnet 15/16                        (recall 0.953, prose_in_fence 1.000)
   # gpt-5.4-mini cannot be improved in place: reasoning_effort above `none` is an
   # OUTAGE on that deployment, not a cost change (litellm rejects it with the
-  # `temperature: 0.0` FRE-758 pin), and entity_extraction binds there
-  # too. So this is a model choice, not a tuning knob. The contract's strength is
+  # `temperature: 0.0` FRE-758 pin); entity_extraction bound there too until FRE-2030.
+  # So this is a model choice, not a tuning knob. The contract's strength is
   # bounded by extraction recall, which is why the stronger model is the right default
   # here and why the cheaper one is a deliberate downgrade rather than a saving.
   # Reproduce either figure with harness.py --model-key.

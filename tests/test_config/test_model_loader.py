@@ -484,13 +484,13 @@ class TestSupportsPdfDocumentDeployedConfig:
 
 
 class TestEntityExtractionTemperatureDeployedConfig:
-    """FRE-758: the deployed entity extractor runs at a pinned near-0 temperature.
+    """FRE-758: the paid extractor (gpt-5.4-mini) runs at a pinned temperature of 0.0.
 
-    Asserts through the real YAML + role indirection (``entity_extraction_role``),
-    not a hand-supplied ``model_def`` — a mocked call-site test cannot catch the
-    role pointing at a *different, unpinned* model entry (caught in codex
-    plan-review: ``config/models.yaml``'s ``entity_extraction_role`` is
-    ``gpt-5.4-mini``).
+    FRE-2030 bound ``entity_extraction`` to local Glimmer, whose sampler (temperature 1.0) is part
+    of what FRE-2019 measured. The pin is a property of the paid deployment, so this test names it
+    as an explicit input and reads it from the real YAML. The way back (``{ deployment:
+    gpt-5.4-mini }``) must keep it. The sampler of the bound local mode is in
+    ``test_fre2030_glimmer_memory_jobs.py``.
     """
 
     @pytest.mark.parametrize(
@@ -499,17 +499,15 @@ class TestEntityExtractionTemperatureDeployedConfig:
             Path("config/models.yaml"),
         ],
     )
-    def test_entity_extraction_role_has_pinned_temperature(self, config_path: Path) -> None:
-        """The resolved entity_extraction role model must have temperature == 0.0."""
-        from personal_agent.config.model_loader import resolve_role_model_key
-
+    def test_the_paid_extraction_deployment_is_pinned_to_temperature_zero(
+        self, config_path: Path
+    ) -> None:
+        """gpt-5.4-mini, the rollback deployment, must have temperature == 0.0."""
         config = load_model_config(config_path)
-        resolved_key = resolve_role_model_key("entity_extraction", config_path=config_path)
 
-        role_model = config.models[resolved_key]
-        resolved_temperature = role_model.resolve_mode().temperature
+        resolved_temperature = config.models["gpt-5.4-mini"].resolve_mode().temperature
         assert resolved_temperature == 0.0, (
-            f"{resolved_key} in {config_path} must be pinned to "
+            f"gpt-5.4-mini in {config_path} must be pinned to "
             f"temperature=0.0, got {resolved_temperature!r}"
         )
 

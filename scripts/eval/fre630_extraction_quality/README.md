@@ -87,13 +87,13 @@ make test-infra-down
 Output lands in `telemetry/evaluation/fre630-extraction-quality/<run-id>.{json,md}`
 (**gitignored** — raw runs are never committed; curated summaries go in the research
 doc). The extractor model is resolved from `config/models.yaml`
-(**gpt-5.4-mini**, the prod extractor); every run stamps the model id, provider, prompt
+(**gpt-5.4-mini** until FRE-2030, when local Glimmer in its `worker` mode became the prod extractor; a run against it needs the model server of the Mac); every run stamps the model id, provider, prompt
 hash, git commit, and matcher/gold-schema versions.
 
 ## Backend-aware truth-source (read before interpreting numbers)
 
-The report stamps `extractor_model` / `provider` / `model_config_path`. The prod
-extractor is **gpt-5.4-mini** (cloud); the local `config/models.yaml` role is
+The report stamps `extractor_model` / `provider` / `model_config_path`. Until FRE-2030 the prod
+extractor was **gpt-5.4-mini** (cloud); the local `config/models.yaml` role is
 gpt-5.4-nano — a *different* model, so a run stamped `nano` is not the prod baseline.
 `prompt_hash` pins the exact extraction prompt the numbers reflect; a prompt A/B must
 compare runs with different `prompt_hash` but the same `matcher_version` and

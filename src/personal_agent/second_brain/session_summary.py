@@ -653,8 +653,9 @@ async def _call_model(
             from personal_agent.llm_client.forced_tool import can_force_tool  # noqa: PLC0415
 
             # This branch serves every deployment that declares a provider, local ones
-            # included: since FRE-1907 the deployed role is local qwen4-35b-a3b (provider
-            # slm_local), and FRE-1902 measured the forced digest tool on this branch.
+            # included: since FRE-1907 the deployed role was local qwen4-35b-a3b (provider
+            # slm_local; local Glimmer, also provider slm_local, since FRE-2030), and FRE-1902
+            # measured the forced digest tool on this branch.
             # The `provider is None` branch below sends no tools.
             use_contract = get_settings().session_digest_structured_output
 

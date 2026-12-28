@@ -29,6 +29,9 @@ async def scheduler():
         patch.object(scheduler_module.settings, "second_brain_resource_gating_enabled", True),
         patch.object(scheduler_module.settings, "second_brain_idle_time_seconds", 300.0),
         patch.object(scheduler_module.settings, "second_brain_min_interval_seconds", 3600),
+        # FRE-2030: these tests describe the host-resource gate of a cloud binding. The rule of
+        # a local model is in test_fre2030_quiet_rule.py.
+        patch.object(BrainstemScheduler, "role_runs_locally", lambda self, role: False),
     ):
         sched = BrainstemScheduler()
         yield sched

@@ -312,9 +312,10 @@ async def compress_turns(
             ],
             # Default: ≤200 words ≈ 260-300 tokens; 320 enforces the prompt cap (FRE-576 F5).
             max_tokens=max_output_tokens,
-            # No call-site temperature (FRE-2029): the sampler is the one of the bound mode. The
-            # Glimmer dialect accepts a call-site temperature and lets it win over the mode's 1.0,
-            # so a 0.2 here would change the measured sampler.
+            # FRE-2029: the measured call (FRE-2021, comment of 2026-12-28; 25 of 27 right) carried
+            # temperature 0.2 with top_p 0.95 and top_k 64. The Glimmer dialect accepts a call-site
+            # temperature and lets it win over the mode's 1.0, so this value reaches the wire.
+            temperature=0.2,
             timeout_s=_COMPRESSOR_TIMEOUT_S,
             trace_ctx=compress_ctx,
         )

@@ -96,15 +96,15 @@ class TestTheBinding:
         body = bodies[0]
         assert body["model"] == "unsloth/muse-glimmer-1.5-ud-iq4-xs"
         assert body["reasoning_effort"] == "low"
-        # The wire is the one of the Glimmer worker mode: its sampler, and the output cap of the
-        # call. The call-site temperature of 0.2 does not travel.
+        # The wire is the measured one (FRE-2021): effort low, top_p 0.95, top_k 64, the call-site
+        # temperature 0.2 (the dialect accepts it and it wins over the mode's 1.0), and the cap.
         assert {k: v for k, v in body.items() if k != "messages"} == {
             "model": "unsloth/muse-glimmer-1.5-ud-iq4-xs",
             "max_tokens": 1500,
             "reasoning_effort": "low",
             "stream": True,
             "stream_options": {"include_usage": True},
-            "temperature": 1.0,
+            "temperature": 0.2,
             "top_k": 64,
             "top_p": 0.95,
         }
@@ -124,7 +124,7 @@ class TestTheBinding:
 
         body = bodies[0]
         assert body["max_tokens"] == 320
-        assert (body["reasoning_effort"], body["temperature"]) == ("low", 1.0)
+        assert (body["reasoning_effort"], body["temperature"]) == ("low", 0.2)
         assert body["messages"][0] == {"role": "system", "content": _COMPRESSOR_SYSTEM_PROMPT}
 
 
@@ -141,6 +141,15 @@ class TestTheModeOfTheBindingReachesTheClient:
         assert get_client.call_args.args == (KEY,)
         assert get_client.call_args.kwargs["mode"] == catalog.roles["compressor"].mode == "worker"
         assert get_client.call_args.kwargs["budget_role"] == "main_inference"
+
+    @pytest.mark.asyncio
+    async def test_the_measured_call_site_temperature_is_passed(self) -> None:
+        """The call carries temperature 0.2, the value of the measured call (FRE-2021)."""
+        client, patcher = _spy_get_client()
+        with patcher:
+            await compress_turns(_MIDDLE, trace_id="t")
+
+        assert client.respond.await_args.kwargs["temperature"] == 0.2
 
     @pytest.mark.asyncio
     async def test_a_binding_without_a_mode_passes_none(

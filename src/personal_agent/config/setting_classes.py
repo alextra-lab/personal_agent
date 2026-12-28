@@ -114,6 +114,7 @@ NEXT_TURN_SETTINGS: frozenset[str] = frozenset(
         "fact_check_second_judge_model_key",
         "fact_check_judge_model_key",
         "fact_check_model_key",
+        "fact_check_min_relevance",
         "fact_check_ask_searches_per_day",
         "fact_check_searches_per_answer",
         "embedding_backfill_enabled",

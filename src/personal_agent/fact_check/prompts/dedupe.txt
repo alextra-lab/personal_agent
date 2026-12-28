@@ -1,0 +1,5 @@
+You get a numbered list of statements that were taken from different parts of one answer. Some of them say the same fact twice, in other words, or with the same figures written another way ("16 of 19" and "sixteen of the nineteen").
+
+Two statements are the same fact when a web source that confirms one also confirms the other. Statements about different facts are not the same, even when they share a name, a date or a number.
+
+Answer only with JSON: {"same": [[3, 7], [4, 9, 12]]}. Each group holds the numbers of statements that are the same fact. Leave out a statement that has no twin. {"same": []} when there is no group.

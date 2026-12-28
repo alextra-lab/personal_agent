@@ -21,6 +21,10 @@ export interface FakeCheck {
   state: 'running' | 'done' | 'failed';
   reason?: string;
   items: FactItem[];
+  /** FRE-2031: statements that wait for a round. */
+  pending?: number;
+  listed?: number;
+  rounds?: number;
 }
 
 export interface FakeFacts {
@@ -65,6 +69,8 @@ export function item(id: string, fields: Partial<FactItem> = {}): FactItem {
     decided_at: null,
     correction: null,
     main: false,
+    relevance: null,
+    round: null,
     origin: 'auto',
     ...fields,
   };
@@ -95,7 +101,7 @@ function json(status: number, body: unknown): Response {
 }
 
 function wire(c: FakeCheck, sessionId = 's1') {
-  return { session_id: sessionId, reason: '', searches: 1, icon: null, open_count: 0, ...c };
+  return { session_id: sessionId, reason: '', searches: 1, icon: null, open_count: 0, pending: 0, listed: 0, rounds: 0, ...c };
 }
 
 /** Replaces `fetch`. Any other URL answers 404, as an unmocked route would not be found. */
@@ -116,7 +122,7 @@ export function installFake(fake: FakeFacts): void {
       if (!url.pathname.startsWith('/api/facts')) return json(404, {});
       fake.calls.push({ method, path: url.pathname + url.search, body });
       const path = url.pathname.slice('/api/facts'.length);
-      const limits = { searches_per_answer: 3, daily_usd: 1, spent_usd: 0, paused: fake.paused };
+      const limits = { searches_per_answer: 12, daily_usd: null, spent_usd: 0, paused: fake.paused };
       if (!fake.enabled) {
         if (method === 'GET' && path === '') return json(200, { enabled: false, lookup: 'off', limits: null, checks: [] });
         if (method === 'GET' && path === '/open') return json(200, { enabled: false, lookup: 'off', limits: null, total_open: 0, sessions: [] });

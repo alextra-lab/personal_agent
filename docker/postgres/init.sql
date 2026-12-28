@@ -654,7 +654,7 @@ CREATE INDEX IF NOT EXISTS ix_outline_changes_outline ON outline_changes (outlin
 CREATE INDEX IF NOT EXISTS ix_outline_changes_session ON outline_changes (session_id)
     WHERE session_id IS NOT NULL;
 
--- The facts check (FRE-2011): up to 3 checked statements for each answer, with sources and the decision of
+-- The facts check (FRE-2011): the checked statements of each answer (rounds of three, FRE-2031), with sources and the decision of
 -- the person. Mirrors docker/postgres/migrations/0064_fact_checks.sql. The grants to seshat_app are in the
 -- app-role grants at the end of this file; the REVOKEs of DELETE are after them.
 
@@ -680,6 +680,12 @@ CREATE TABLE IF NOT EXISTS fact_checks (
     created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     finished_at  TIMESTAMPTZ,
+    -- 0068 (FRE-2031): the rounds of three. The list still to check, how many statements were listed, how many
+    -- rounds ran, and the statements that were listed and not checked (counts by reason and relevance).
+    plan         JSONB,
+    listed       INTEGER NOT NULL DEFAULT 0 CHECK (listed >= 0),
+    rounds       INTEGER NOT NULL DEFAULT 0 CHECK (rounds >= 0),
+    not_checked  JSONB,
     UNIQUE (session_id, message_id)
 );
 
@@ -707,6 +713,11 @@ CREATE TABLE IF NOT EXISTS fact_items (
     decided_at    TIMESTAMPTZ,
     memory_facts_corrected INTEGER NOT NULL DEFAULT 0,
     judges        JSONB,
+    -- 0068 (FRE-2031): what the later decision needs about each checked statement.
+    relevance     TEXT CHECK (relevance IS NULL OR relevance IN ('core', 'act', 'detail')),
+    round         INTEGER CHECK (round IS NULL OR round >= 1),
+    cost_usd      NUMERIC(10, 6) NOT NULL DEFAULT 0 CHECK (cost_usd >= 0),
+    seconds       DOUBLE PRECISION NOT NULL DEFAULT 0,
     created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     UNIQUE (check_id, n)
 );

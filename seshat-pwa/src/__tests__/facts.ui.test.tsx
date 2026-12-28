@@ -35,6 +35,9 @@ const doneCheck = (items: ReturnType<typeof item>[]): FactCheck => ({
   reason: '',
   created_at: null,
   items,
+  pending: 0,
+  listed: 0,
+  rounds: 0,
 });
 function msg(over: Partial<ChatMessageType> = {}): ChatMessageType {
   return {
@@ -112,6 +115,16 @@ describe('answer with a check', () => {
     expect(container.querySelector('mark.fact-mark')!.textContent).toBe('10 years');
     expect(screen.getByTestId('facts-line')).toHaveTextContent('3 facts · 1 to review');
     expect(screen.getByTestId('facts-line')).toHaveAttribute('href', '/facts?session=s1');
+  });
+
+  it('says "3 of 9 facts" under the answer during the rounds, with no time, and the last line at the end (FRE-2031)', () => {
+    const three = [item('a', { verdict: 'confirmed' }), item('b', { verdict: 'confirmed' }), item('c', { verdict: 'unclear' })];
+    const running = { ...doneCheck(three), state: 'running' as const, pending: 6, finished_at: '2026-12-28T21:27:00Z' };
+    const { unmount } = answer(msg(), [running]);
+    expect(screen.getByTestId('facts-line')).toHaveTextContent(/^3 of 9 facts$/);
+    unmount();
+    answer(msg(), [{ ...doneCheck(three), finished_at: '2026-12-28T21:27:00Z' }]);
+    expect(screen.getByTestId('facts-line')).toHaveTextContent(/^3 facts · 2 confirmed · 1 unclear · /);
   });
 
   it('says all confirmed with no mark', () => {

@@ -20,7 +20,7 @@ from uuid import UUID
 from sqlalchemy import text
 
 from personal_agent.fact_check.conversation_note import DecidedItem
-from personal_agent.fact_check.pipeline import ItemResult
+from personal_agent.fact_check.pipeline import RELEVANCE_LEVELS, ItemResult, Relevance, Statement
 from personal_agent.fact_check.plain import clean_plain
 from personal_agent.service.database import AsyncSessionLocal
 
@@ -39,12 +39,16 @@ MODEL_REASON_PREFIX = "model_"
 _ITEM_COLUMNS = (
     "i.id, i.check_id, i.n, i.main, i.origin, i.statement, i.quote, i.quote_start, i.quote_end, "
     "i.verdict, i.found, i.sources, i.decision, i.correction, i.decided_at, i.memory_facts_corrected, "
-    "i.judges"
+    "i.judges, i.relevance, i.round, i.cost_usd AS item_cost_usd, i.seconds AS item_seconds"
 )
 _CHECK_COLUMNS = (
     "c.id, c.session_id, c.message_id, c.state, c.reason, c.searches, c.cost_usd, c.seconds, "
-    "c.judge, c.against_limit, c.for_limit, c.created_at, c.finished_at"
+    "c.judge, c.against_limit, c.for_limit, c.created_at, c.finished_at, "
+    "COALESCE(jsonb_array_length(c.plan), 0) AS pending, c.listed, c.rounds, c.not_checked"
 )
+#: The reasons why a listed statement was not checked, for ``fact_checks.not_checked``.
+NOT_CHECKED_REASONS: tuple[str, ...] = ("cap", "private", "below_limit")
+NotChecked = dict[str, dict[str, int]]
 
 
 def is_outside_reason(reason: str) -> bool:
@@ -85,6 +89,10 @@ class CheckRow:
         for_limit: The threshold for, of the last run.
         created_at: When the row was made.
         finished_at: When the last run ended.
+        pending: How many statements are still to check (the list that waits). 0 when none waits.
+        listed: How many statements the list held.
+        rounds: How many rounds ran.
+        not_checked: The statements that were listed and not checked, counted by reason and relevance.
     """
 
     id: UUID
@@ -100,6 +108,10 @@ class CheckRow:
     for_limit: float | None
     created_at: datetime
     finished_at: datetime | None
+    pending: int = 0
+    listed: int = 0
+    rounds: int = 0
+    not_checked: NotChecked | None = None
 
 
 @dataclass(frozen=True)
@@ -125,6 +137,10 @@ class ItemRow:
         memory_facts_corrected: How many facts of the memory the correction reached.
         judges: What each judge read, as stored (``name``, ``verdict``, thresholds, probabilities). Empty for
             an item of before migration 0065.
+        relevance: ``core``, ``act`` or ``detail``, or ``None`` (before migration 0068, and "Check this").
+        round: The round that checked it, or ``None``.
+        cost_usd: The cost of its search.
+        seconds: The time of its check.
     """
 
     id: UUID
@@ -144,6 +160,10 @@ class ItemRow:
     decided_at: datetime | None
     memory_facts_corrected: int
     judges: list[dict[str, Any]] = field(default_factory=list)
+    relevance: str | None = None
+    round: int | None = None
+    cost_usd: float = 0.0
+    seconds: float = 0.0
 
     def as_json(self) -> dict[str, Any]:
         """Return the item for the API."""
@@ -163,6 +183,8 @@ class ItemRow:
             "correction": self.correction,
             "decided_at": self.decided_at.isoformat() if self.decided_at else None,
             "memory_facts_corrected": self.memory_facts_corrected,
+            "relevance": self.relevance,
+            "round": self.round,
             # The judges that read the item and what each one said alone ("raised by": a red verdict).
             # No probabilities go to the client.
             "judges": [
@@ -200,7 +222,23 @@ def _item(row: Any) -> ItemRow:
         decided_at=row.decided_at,
         memory_facts_corrected=row.memory_facts_corrected,
         judges=_judges(row.judges),
+        relevance=row.relevance,
+        round=row.round,
+        cost_usd=float(row.item_cost_usd),
+        seconds=float(row.item_seconds),
     )
+
+
+def _not_checked(value: Any) -> NotChecked | None:
+    """Read the ``not_checked`` column: counts by reason and relevance, a JSON text, or ``NULL``."""
+    data = json.loads(value) if isinstance(value, str) else value
+    if not isinstance(data, dict):
+        return None
+    return {
+        str(reason): {str(k): int(v) for k, v in levels.items() if isinstance(v, int)}
+        for reason, levels in data.items()
+        if isinstance(levels, dict)
+    }
 
 
 def _check(row: Any) -> CheckRow:
@@ -218,6 +256,10 @@ def _check(row: Any) -> CheckRow:
         for_limit=row.for_limit,
         created_at=row.created_at,
         finished_at=row.finished_at,
+        pending=int(row.pending),
+        listed=int(row.listed),
+        rounds=int(row.rounds),
+        not_checked=_not_checked(row.not_checked),
     )
 
 
@@ -314,20 +356,36 @@ async def read_answer(session_id: UUID, user_id: UUID, message_id: str) -> Answe
     return None
 
 
-async def unchecked_message_ids(session_id: UUID, user_id: UUID) -> list[str] | None:
+@dataclass(frozen=True)
+class UncheckedAnswer:
+    """An answer that has no finished check.
+
+    Attributes:
+        message_id: The trace id of the assistant row.
+        chars: The length of the stored answer, for the cap of its statements.
+        searches: The searches that an earlier, stopped check already made for it (it goes on from there).
+    """
+
+    message_id: str
+    chars: int
+    searches: int = 0
+
+
+async def unchecked_answers(session_id: UUID, user_id: UUID) -> list[UncheckedAnswer] | None:
     """List the answers of a conversation that have no finished check, newest first.
 
     An answer is unchecked when it has no check row, or a row that is ``failed`` for a reason outside the answer
-    (:func:`is_outside_reason`) and holds no item. A row with an item is a result of the person: it stays.
-    A ``running`` row is not unchecked: its check is on the way.
+    (:func:`is_outside_reason`) and holds no item, or holds a list that waits (``plan``): a check that a restart
+    or a wait stopped goes on with that list (FRE-2031). A row with items and no waiting list is a result of the
+    person: it stays. A ``running`` row is not unchecked: its check is on the way.
 
     Args:
         session_id: The conversation.
         user_id: The caller, who must own it.
 
     Returns:
-        The trace ids of the answers, or ``None`` when the conversation is not the caller's, was cleared, or
-        belongs to an evaluation run.
+        The answers, or ``None`` when the conversation is not the caller's, was cleared, or belongs to an
+        evaluation run.
     """
     async with AsyncSessionLocal() as db:
         found = (
@@ -344,7 +402,8 @@ async def unchecked_message_ids(session_id: UUID, user_id: UUID) -> list[str] | 
         rows = (
             await db.execute(
                 text(
-                    "SELECT c.message_id, c.state, c.reason, "
+                    "SELECT c.message_id, c.state, c.reason, c.searches, "
+                    "(c.plan IS NOT NULL AND jsonb_array_length(c.plan) > 0) AS has_plan, "
                     "EXISTS (SELECT 1 FROM fact_items i WHERE i.check_id = c.id) AS has_items "
                     "FROM fact_checks c WHERE c.session_id = :s AND c.user_id = :u"
                 ),
@@ -354,10 +413,14 @@ async def unchecked_message_ids(session_id: UUID, user_id: UUID) -> list[str] | 
     finished = {
         r.message_id
         for r in rows
-        if not (r.state == "failed" and is_outside_reason(r.reason) and not r.has_items)
+        if not (
+            r.state == "failed" and is_outside_reason(r.reason) and (r.has_plan or not r.has_items)
+        )
     }
+    used = {r.message_id: int(r.searches) if r.has_plan else 0 for r in rows}
     messages = found.messages if isinstance(found.messages, list) else []
-    out: list[str] = []
+    out: list[UncheckedAnswer] = []
+    seen: set[str] = set()
     for message in reversed(messages):
         if not (isinstance(message, dict) and message.get("role") == "assistant"):
             continue
@@ -368,10 +431,17 @@ async def unchecked_message_ids(session_id: UUID, user_id: UUID) -> list[str] | 
             and isinstance(content, str)
             and content.strip()
             and trace not in finished
-            and trace not in out
+            and trace not in seen
         ):
-            out.append(trace)
+            seen.add(trace)
+            out.append(UncheckedAnswer(trace, len(content), used.get(trace, 0)))
     return out
+
+
+async def unchecked_message_ids(session_id: UUID, user_id: UUID) -> list[str] | None:
+    """List the trace ids of the answers without a finished check, newest first (see :func:`unchecked_answers`)."""
+    answers = await unchecked_answers(session_id, user_id)
+    return None if answers is None else [a.message_id for a in answers]
 
 
 # -- the check -------------------------------------------------------------------------------------------------------
@@ -460,8 +530,9 @@ async def begin_run_check(
     """Claim an old answer for the check of a whole conversation (FRE-2017).
 
     Makes the check row in state ``running``, or takes back a row that is ``failed`` for a reason outside the
-    answer (:func:`is_outside_reason`) and holds no item. One statement, so two claims of the same answer do
-    not both win.
+    answer (:func:`is_outside_reason`) and holds no item, or holds a list that waits (``plan``, FRE-2031). A row
+    with a waiting list keeps its searches and cost, so that the cap of the answer holds across the stop. One
+    statement, so two claims of the same answer do not both win.
 
     Args:
         session_id: The conversation.
@@ -482,11 +553,13 @@ async def begin_run_check(
                     "INSERT INTO fact_checks (session_id, message_id, user_id, judge, against_limit, for_limit) "
                     "VALUES (:s, :m, :u, :j, :a, :f) "
                     "ON CONFLICT (session_id, message_id) DO UPDATE SET state = 'running', reason = '', "
-                    "searches = 0, updated_at = NOW(), finished_at = NULL, judge = EXCLUDED.judge, "
+                    "searches = CASE WHEN fact_checks.plan IS NULL THEN 0 ELSE fact_checks.searches END, "
+                    "updated_at = NOW(), finished_at = NULL, judge = EXCLUDED.judge, "
                     "against_limit = EXCLUDED.against_limit, for_limit = EXCLUDED.for_limit "
                     "WHERE fact_checks.user_id = EXCLUDED.user_id AND fact_checks.state = 'failed' "
                     f"AND (fact_checks.reason IN ({reasons}) OR left(fact_checks.reason, :n) = :p) "
-                    "AND NOT EXISTS (SELECT 1 FROM fact_items i WHERE i.check_id = fact_checks.id) "
+                    "AND (fact_checks.plan IS NOT NULL OR NOT EXISTS "
+                    "(SELECT 1 FROM fact_items i WHERE i.check_id = fact_checks.id)) "
                     f"RETURNING {_CHECK_COLUMNS.replace('c.', '')}"
                 ),
                 {
@@ -520,7 +593,12 @@ async def get_check(user_id: UUID, check_id: UUID) -> CheckRow | None:
 
 
 async def add_items(
-    check_id: UUID, user_id: UUID, items: Sequence[ItemResult], *, origin: Origin
+    check_id: UUID,
+    user_id: UUID,
+    items: Sequence[ItemResult],
+    *,
+    origin: Origin,
+    round_no: int | None = None,
 ) -> int:
     """Add the items of a run to a check, after the items that it has.
 
@@ -529,6 +607,7 @@ async def add_items(
         user_id: The owner.
         items: The results, the main claim first.
         origin: ``auto`` or ``ask``.
+        round_no: The round that checked them (1 for the first), or ``None`` for "Check this".
 
     Returns:
         The number of items added.
@@ -546,9 +625,10 @@ async def add_items(
             await db.execute(
                 text(
                     "INSERT INTO fact_items (check_id, user_id, n, main, origin, statement, quote, "
-                    "quote_start, quote_end, verdict, found, sources, judges) "
+                    "quote_start, quote_end, verdict, found, sources, judges, relevance, round, "
+                    "cost_usd, seconds) "
                     "VALUES (:c, :u, :n, :main, :o, :st, :q, :qs, :qe, :v, :f, CAST(:src AS JSONB), "
-                    "CAST(:judges AS JSONB))"
+                    "CAST(:judges AS JSONB), :rel, :rd, :cost, :sec)"
                 ),
                 {
                     "c": check_id,
@@ -566,10 +646,118 @@ async def add_items(
                     "judges": json.dumps([j.stored() for j in item.judges])
                     if item.judges
                     else None,
+                    "rel": item.relevance,
+                    "rd": round_no,
+                    "cost": round(item.cost_usd, 6),
+                    "sec": item.seconds,
                 },
             )
         await db.commit()
     return len(items)
+
+
+def _plan_json(plan: Sequence[Statement]) -> str | None:
+    """Return the list that waits as JSON, or ``None`` (SQL NULL) when nothing waits."""
+    if not plan:
+        return None
+    return json.dumps(
+        [
+            {"statement": s.statement, "quote": s.quote, "main": s.main, "relevance": s.relevance}
+            for s in plan
+        ],
+        ensure_ascii=False,
+    )
+
+
+async def save_plan(
+    check_id: UUID,
+    user_id: UUID,
+    plan: Sequence[Statement],
+    *,
+    rounds: int,
+    listed: int | None = None,
+    not_checked: NotChecked | None = None,
+) -> None:
+    """Store the list that is still to check, and how far the rounds went (FRE-2031).
+
+    The statements all passed the privacy guard. An empty list is stored as NULL. ``listed`` and
+    ``not_checked`` keep their old value when ``None``.
+
+    Args:
+        check_id: The check.
+        user_id: The owner.
+        plan: The statements still to check, in order.
+        rounds: How many rounds ran.
+        listed: How many statements the list held, when it is made.
+        not_checked: The counts of the statements that are listed and will not be checked, by reason and level.
+    """
+    async with AsyncSessionLocal() as db:
+        await db.execute(
+            text(
+                "UPDATE fact_checks SET plan = CAST(:plan AS JSONB), rounds = :r, "
+                "listed = COALESCE(:l, listed), "
+                "not_checked = COALESCE(CAST(:nc AS JSONB), not_checked), updated_at = NOW() "
+                "WHERE id = :c AND user_id = :u"
+            ),
+            {
+                "plan": _plan_json(plan),
+                "r": rounds,
+                "l": listed,
+                "nc": json.dumps(not_checked) if not_checked is not None else None,
+                "c": check_id,
+                "u": user_id,
+            },
+        )
+        await db.commit()
+
+
+async def read_plan(check_id: UUID, user_id: UUID) -> list[Statement]:
+    """Read the list that is still to check, in order. Empty when none waits."""
+    async with AsyncSessionLocal() as db:
+        value = (
+            await db.execute(
+                text("SELECT plan FROM fact_checks WHERE id = :c AND user_id = :u"),
+                {"c": check_id, "u": user_id},
+            )
+        ).scalar_one_or_none()
+    data = json.loads(value) if isinstance(value, str) else value
+    if not isinstance(data, list):
+        return []
+    out: list[Statement] = []
+    for entry in data:
+        if not isinstance(entry, dict):
+            continue
+        level = next((lv for lv in RELEVANCE_LEVELS if lv == entry.get("relevance")), None)
+        out.append(
+            Statement(
+                str(entry.get("statement") or ""),
+                str(entry.get("quote") or ""),
+                entry.get("main") is True,
+                level,
+            )
+        )
+    return [s for s in out if s.statement]
+
+
+async def checked_statements(check_id: UUID, user_id: UUID) -> set[str]:
+    """Return the statements that the check already holds as items (lower case, one space), for a resume."""
+    async with AsyncSessionLocal() as db:
+        rows = (
+            await db.execute(
+                text("SELECT statement FROM fact_items WHERE check_id = :c AND user_id = :u"),
+                {"c": check_id, "u": user_id},
+            )
+        ).all()
+    return {" ".join(r.statement.split()).casefold() for r in rows}
+
+
+def count_by_level(statements: Sequence[Statement]) -> dict[str, int]:
+    """Count statements by relevance (``core``, ``act``, ``detail``). A statement with none reads ``act``."""
+    counts: dict[str, int] = dict.fromkeys(RELEVANCE_LEVELS, 0)
+    for s in statements:
+        level: Relevance = s.relevance or "act"
+        counts[level] += 1
+    return counts
 
 
 async def finish_check(check_id: UUID, state: str, reason: str, seconds: float) -> None:
@@ -608,7 +796,7 @@ async def fail_running(reason: str, *, check_id: UUID | None = None) -> int:
 
 
 async def reserve_search(
-    check_id: UUID, user_id: UUID, day: date, *, per_answer: int, daily_usd: float
+    check_id: UUID, user_id: UUID, day: date, *, per_answer: int, daily_usd: float | None
 ) -> str | None:
     """Take one search from the answer and from the user's day, in one transaction.
 
@@ -617,7 +805,8 @@ async def reserve_search(
         user_id: The owner.
         day: The UTC day.
         per_answer: The most searches for one answer.
-        daily_usd: The most USD for one user and day.
+        daily_usd: The most USD for one user and day, or ``None`` for no limit (the trial, FRE-2031). The day is
+            still counted.
 
     Returns:
         ``None`` when the search is allowed and counted, ``search_limit`` when the answer has its searches,
@@ -641,7 +830,8 @@ async def reserve_search(
                 text(
                     "INSERT INTO fact_check_spend (user_id, day, searches) VALUES (:u, :d, 1) "
                     "ON CONFLICT (user_id, day) DO UPDATE SET searches = fact_check_spend.searches + 1 "
-                    "WHERE fact_check_spend.usd < :cap RETURNING usd"
+                    "WHERE CAST(:cap AS NUMERIC) IS NULL OR fact_check_spend.usd < CAST(:cap AS NUMERIC) "
+                    "RETURNING usd"
                 ),
                 {"u": user_id, "d": day, "cap": daily_usd},
             )
@@ -666,7 +856,13 @@ async def ask_searches_today(session_id: UUID, day: date) -> int:
 
 
 async def reserve_ask_search(
-    check_id: UUID, user_id: UUID, session_id: UUID, day: date, *, per_day: int, daily_usd: float
+    check_id: UUID,
+    user_id: UUID,
+    session_id: UUID,
+    day: date,
+    *,
+    per_day: int,
+    daily_usd: float | None,
 ) -> str | None:
     """Take one search of a check on demand. It has its own counter and ignores the 3 of the automatic check.
 
@@ -676,7 +872,8 @@ async def reserve_ask_search(
         session_id: The conversation. At most ``per_day`` checks on demand for it and the day.
         day: The UTC day.
         per_day: The most checks on demand for one conversation and day.
-        daily_usd: The most USD for one user and day. It stops a check on demand as it stops the automatic one.
+        daily_usd: The most USD for one user and day, or ``None`` for no limit. It stops a check on demand as it
+            stops the automatic one.
 
     Returns:
         ``None`` when the search is allowed and counted, ``ask_limit`` when the conversation used its checks
@@ -701,7 +898,8 @@ async def reserve_ask_search(
                 text(
                     "INSERT INTO fact_check_spend (user_id, day, searches) VALUES (:u, :d, 1) "
                     "ON CONFLICT (user_id, day) DO UPDATE SET searches = fact_check_spend.searches + 1 "
-                    "WHERE fact_check_spend.usd < :cap RETURNING usd"
+                    "WHERE CAST(:cap AS NUMERIC) IS NULL OR fact_check_spend.usd < CAST(:cap AS NUMERIC) "
+                    "RETURNING usd"
                 ),
                 {"u": user_id, "d": day, "cap": daily_usd},
             )
@@ -737,6 +935,13 @@ async def charge_search(check_id: UUID, user_id: UUID, day: date, usd: float) ->
             {"u": user_id, "d": day, "usd": usd},
         )
         await db.commit()
+
+
+async def day_is_spent(user_id: UUID, day: date, daily_usd: float | None) -> bool:
+    """Tell whether the user's checks spent the day. With no limit (``None``) the day is never spent."""
+    if daily_usd is None:
+        return False
+    return await spent_today(user_id, day) >= daily_usd
 
 
 async def spent_today(user_id: UUID, day: date) -> float:
@@ -830,6 +1035,10 @@ async def get_item(user_id: UUID, item_id: UUID) -> tuple[CheckRow, ItemRow] | N
         for_limit=row.for_limit,
         created_at=row.created_at,
         finished_at=row.finished_at,
+        pending=int(row.pending),
+        listed=int(row.listed),
+        rounds=int(row.rounds),
+        not_checked=_not_checked(row.not_checked),
     )
     return check, _item(row)
 

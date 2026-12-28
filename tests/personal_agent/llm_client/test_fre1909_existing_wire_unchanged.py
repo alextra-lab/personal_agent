@@ -44,6 +44,20 @@ GOLDEN: dict[tuple[str, str], str] = {
     ("qwen4-35b-a3b", "deep"): (
         '{"cache_prompt": true, "chat_template_kwargs": {"enable_thinking": true, "preserve_thinking": false, "reasoning_effort": "xhigh"}, "max_tokens": 16384, "min_p": 0.0, "model": "unsloth/qwen4-35b-a3b", "presence_penalty": 0.0, "repetition_penalty": 1.0, "return_progress": true, "stream": true, "stream_options": {"include_usage": true}, "temperature": 1.0, "top_k": 20, "top_p": 0.95}'
     ),
+    # FRE-2020: the study entry shares `_dialect_params` and the `return_progress` arm with the
+    # Qwen4 dialect, so its four modes are pinned too. Captured on `main` before the Glimmer dialect.
+    ("nemochonk", "default"): (
+        '{"cache_prompt": true, "chat_template_kwargs": {"reasoning_effort": "high"}, "max_tokens": 16384, "min_p": 0.005, "model": "nemochonk", "return_progress": true, "stream": true, "stream_options": {"include_usage": true}, "temperature": 1.0, "top_p": 1.0}'
+    ),
+    ("nemochonk", "fast"): (
+        '{"cache_prompt": true, "chat_template_kwargs": {"reasoning_effort": "low"}, "max_tokens": 16384, "min_p": 0.005, "model": "nemochonk", "return_progress": true, "stream": true, "stream_options": {"include_usage": true}, "temperature": 1.0, "top_p": 1.0}'
+    ),
+    ("nemochonk", "deep"): (
+        '{"cache_prompt": true, "chat_template_kwargs": {"reasoning_effort": "max"}, "max_tokens": 16384, "min_p": 0.005, "model": "nemochonk", "return_progress": true, "stream": true, "stream_options": {"include_usage": true}, "temperature": 1.0, "top_p": 1.0}'
+    ),
+    ("nemochonk", "worker"): (
+        '{"cache_prompt": true, "chat_template_kwargs": {"reasoning_effort": "low"}, "max_tokens": 16384, "min_p": 0.005, "model": "nemochonk", "return_progress": true, "stream": true, "stream_options": {"include_usage": true}, "temperature": 1.0, "top_p": 1.0}'
+    ),
 }
 
 
@@ -63,5 +77,7 @@ async def test_the_wire_request_is_byte_identical(
 
 def test_the_golden_covers_every_declared_mode_of_the_entry(real_catalog: ModelConfig) -> None:
     """A mode added later to the entry must come with a golden line."""
-    declared = {(k, m) for k in ("qwen4-35b-a3b",) for m in real_catalog.models[k].modes}
+    declared = {
+        (k, m) for k in ("qwen4-35b-a3b", "nemochonk") for m in real_catalog.models[k].modes
+    }
     assert declared == set(GOLDEN)

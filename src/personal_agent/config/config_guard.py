@@ -1365,10 +1365,14 @@ def _project_default_mode(deployment: JSONDict) -> JSONDict:
         # accept, which FRE-1430 F2 found wire-inert.
         projected["disable_thinking"] = body["enable_thinking"] is False
         projected["_dialect_thinking_declared"] = True
-    if "reasoning_effort" in body and deployment.get("dialect") == "llamacpp_nemochonk":
-        # FRE-1909: this local dialect has no enable_thinking. Its effort, sent in
-        # chat_template_kwargs, is its only thinking control, so a set value is an explicit
-        # declaration. The catalog loader refuses a mode of this dialect that sets none.
+    if "reasoning_effort" in body and deployment.get("dialect") in (
+        "llamacpp_nemochonk",
+        "splash_glimmer",
+    ):
+        # FRE-1909, FRE-2020: these local dialects have no enable_thinking. Their effort (inside
+        # chat_template_kwargs for NemoChonk, top level for Glimmer) is their only thinking
+        # control, so a set value is an explicit declaration. The catalog loader refuses a mode of
+        # either dialect that sets none.
         projected["_dialect_thinking_declared"] = True
     if "budget_tokens" in body:
         # anthropic_budget's own lever (native thinking.enabled + budget_tokens,

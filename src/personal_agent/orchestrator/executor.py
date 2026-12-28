@@ -574,6 +574,11 @@ def _template_drops_reasoning(llm_client: Any) -> bool:
             thinking = mode.enable_thinking is True
         elif dialect is Dialect.LLAMACPP_NEMOCHONK:
             thinking = True  # the model cannot turn reasoning off
+        elif dialect is Dialect.SPLASH_GLIMMER:
+            # FRE-2020: the Glimmer template renders the reasoning of every assistant message in
+            # place, whatever follows it, and has no switch to drop it. A user message after a tool
+            # result leaves every earlier byte as it was.
+            return False
         else:
             return False
         kept = (declared_chat_template_kwargs(dialect, mode) or {}).get("preserve_thinking")

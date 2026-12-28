@@ -156,6 +156,10 @@
           "active": 0,
           "limit": 10
         },
+        "muse-glimmer-1.5": {
+          "active": 0,
+          "limit": 3
+        },
         "nemochonk": {
           "active": 0,
           "limit": 3

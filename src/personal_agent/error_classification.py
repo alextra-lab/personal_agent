@@ -65,6 +65,7 @@ def classify_error(error: Exception) -> ClassifiedError:
     from personal_agent.llm_client.types import (
         LLMBrokenToolCall,
         LLMConnectionError,
+        LLMModelNotServed,
         LLMOutputCapReached,
         LLMRateLimit,
         LLMServerError,
@@ -103,6 +104,16 @@ def classify_error(error: Exception) -> ClassifiedError:
             category="broken_tool_call",
             reason="The model wrote a broken tool call and gave no answer.",
             next_step="Retry, or ask a narrower question.",
+            actions=retry_actions,
+        )
+
+    # FRE-2020: before the generic server text. A retry of the same call cannot succeed while the
+    # model is not loaded, so the next step names the way out.
+    if isinstance(error, LLMModelNotServed):
+        return ClassifiedError(
+            category="model_server",
+            reason=f"The model {error.model_id!r} is not loaded on the model server.",
+            next_step="Pick another model in the model picker, or load this one and retry.",
             actions=retry_actions,
         )
 

@@ -6,7 +6,7 @@
  * the service worker, IndexedDB, and the drawer with its taps, as the owner uses it.
  */
 
-import { test, expect, type BrowserContext, type Page, type Route } from '@playwright/test';
+import { test, expect, type BrowserContext, type Page, type Route, type WebSocketRoute } from '@playwright/test';
 
 const BACKEND = 'http://localhost:9000';
 const USER_A = '00000000-0000-0000-0000-00000000000a';
@@ -37,6 +37,10 @@ class Backend {
   messageDelayMs = 0;
   conversations = new Map<string, { title: string; messages: Message[]; outline?: unknown[] }>();
   messageCalls = 0;
+  /** The sockets that the page opened, in order. A live turn is played on the last one. */
+  sockets: WebSocketRoute[] = [];
+  /** The conversation that a live turn belongs to. */
+  turnSession = C1;
 
   add(id: string, title: string, messages: Message[], outline?: unknown[]) {
     this.conversations.set(id, { title, messages, outline });
@@ -45,6 +49,7 @@ class Backend {
   async install(page: Page): Promise<void> {
     await page.route(`${BACKEND}/**`, (route) => void this.handle(route));
     await page.routeWebSocket(/ws:\/\/localhost:9000\/ws\/.*/, (ws) => {
+      this.sockets.push(ws);
       ws.onMessage((raw) => {
         const msg = JSON.parse(typeof raw === 'string' ? raw : raw.toString()) as Record<string, unknown>;
         if (msg.type === 'CONNECT' && msg.attach === true) {
@@ -64,6 +69,12 @@ class Backend {
     }
     if (isData && this.mode === 'html') {
       return route.fulfill({ status: 200, contentType: 'text/html', body: '<html><body>Sign in</body></html>' });
+    }
+    if (path === '/chat/stream' && route.request().method() === 'POST') {
+      // A live turn: the question is stored by the server at once.
+      const text = new URLSearchParams(route.request().postData() ?? '').get('message') ?? '';
+      this.conversations.get(this.turnSession)?.messages.push(ask('live', text));
+      return route.fulfill({ status: 200, json: {} });
     }
     if (path === '/api/v1/me') return route.fulfill({ json: { user_id: this.user } });
     if (path === '/api/v1/sessions') {
@@ -102,6 +113,18 @@ class Backend {
       return route.fulfill({ json: { items: c?.outline ?? [] } });
     }
     return route.fulfill({ status: 404, body: 'not found' });
+  }
+
+  /** A frame of a live turn, as the server sends it. */
+  async frame(payload: object): Promise<void> {
+    await expect.poll(() => this.sockets.length).toBeGreaterThan(0);
+    this.sockets[this.sockets.length - 1].send(JSON.stringify({ session_id: this.turnSession, ...payload }));
+  }
+
+  /** The server stores the answer of the live turn, and the turn ends. */
+  async finishTurn(text: string): Promise<void> {
+    this.conversations.get(this.turnSession)?.messages.push(answer('live', text));
+    await this.frame({ type: 'DONE', seq: null, trace_id: 'trace-live' });
   }
 
   /** Go offline for the page and the fake. */
@@ -150,6 +173,23 @@ const storedIds = (page: Page) =>
           get.onsuccess = () => resolve(get.result as string[]);
         };
       }),
+  );
+
+/** The texts of the stored copy of a conversation, in order. */
+const storedTexts = (page: Page, id: string) =>
+  page.evaluate(
+    (key) =>
+      new Promise<string[]>((resolve) => {
+        const req = indexedDB.open('seshat-copy');
+        req.onerror = () => resolve([]);
+        req.onsuccess = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains('conversations')) return resolve([]);
+          const get = db.transaction('conversations').objectStore('conversations').get(key);
+          get.onsuccess = () => resolve(((get.result?.messages ?? []) as { content: string }[]).map((m) => m.content));
+        };
+      }),
+    id,
   );
 
 /** Open a conversation through the drawer, as a tap of the owner. */
@@ -210,6 +250,72 @@ test.describe('Read conversations with no connection (FRE-2025)', () => {
     await expect(page.getByText('A foghorn is for fog.')).toBeVisible();
     await expect(page.getByTestId('copy-line')).toHaveCount(0);
     await expect(page.getByRole('textbox')).toBeEnabled();
+  });
+
+  /** Open C1 with the worker in control, as after any use, and send one question. */
+  async function startLiveTurn(page: Page, backend: Backend, question: string): Promise<void> {
+    await backend.install(page);
+    await copyOn(page);
+    await page.goto(`/c/${C1}`);
+    await controlled(page);
+    await page.reload();
+    await expect(page.getByText('A made-up port by the sea.')).toBeVisible();
+    await expect.poll(() => storedTexts(page, C1)).toHaveLength(2);
+    await page.getByRole('textbox').fill(question);
+    await page.getByRole('button', { name: 'Send message' }).click();
+  }
+
+  test('a turn ends, the connection goes, the page reloads: the last question and answer are there', async ({
+    page,
+    context,
+  }) => {
+    const backend = standardBackend();
+    await startLiveTurn(page, backend, 'Why do tides rise?');
+    await backend.frame({ type: 'TEXT_DELTA', seq: 1, data: { text: 'The moon pulls the sea.' } });
+    await expect(page.getByText('The moon pulls the sea.')).toBeVisible();
+    await backend.finishTurn('The moon pulls the sea.');
+    await expect.poll(() => storedTexts(page, C1)).toHaveLength(4);
+
+    await backend.setOnline(context, false);
+    await page.reload();
+    await expect(page.getByText('Why do tides rise?')).toBeVisible();
+    await expect(page.getByText('The moon pulls the sea.')).toBeVisible();
+    await expect(page.getByTestId('copy-line')).toContainText('Offline. Saved today at');
+  });
+
+  test('the connection goes before the turn ends and the server cannot be read: the page is stored, and the reload shows both', async ({
+    page,
+    context,
+  }) => {
+    const backend = standardBackend();
+    await startLiveTurn(page, backend, 'Why do tides rise?');
+    await backend.frame({ type: 'TEXT_DELTA', seq: 1, data: { text: 'The moon pulls the sea.' } });
+    await expect(page.getByText('The moon pulls the sea.')).toBeVisible();
+    await backend.setOnline(context, false);
+    await backend.finishTurn('The moon pulls the sea.');
+    await expect.poll(() => storedTexts(page, C1)).toEqual([
+      'What is an invented harbour?',
+      'A made-up port by the sea.',
+      'Why do tides rise?',
+      'The moon pulls the sea.',
+    ]);
+
+    await page.reload();
+    await expect(page.getByText('Why do tides rise?')).toBeVisible();
+    await expect(page.getByText('The moon pulls the sea.')).toBeVisible();
+  });
+
+  test('the connection drops during an answer, the page reloads: the question is there', async ({ page, context }) => {
+    const backend = standardBackend();
+    await startLiveTurn(page, backend, 'Why do tides rise?');
+    await backend.frame({ type: 'TEXT_DELTA', seq: 1, data: { text: 'The moon pu' } });
+    await expect(page.getByText('The moon pu')).toBeVisible();
+    await expect.poll(() => storedTexts(page, C1)).toContain('Why do tides rise?');
+
+    await backend.setOnline(context, false);
+    await page.reload();
+    await expect(page.getByText('Why do tides rise?')).toBeVisible();
+    await expect(page.getByTestId('copy-line')).toBeVisible();
   });
 
   test('a failed load with no copy shows an error with a retry, never a new conversation', async ({ page, context }) => {

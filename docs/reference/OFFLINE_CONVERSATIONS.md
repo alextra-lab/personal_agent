@@ -59,13 +59,26 @@ The app asks once for each page load, before it shows anything of the copy:
 |--------|--------------|
 | the stored owner | the copy shows |
 | another id | every copy is deleted first. Nothing of the old copy shows |
-| no answer (offline, or no answer in 3 seconds) | the stored owner stands. Signing in needs the connection, so no other user can have come in |
+| no answer because the connection is missing | the stored owner stands. Signing in needs the connection, so no other user can have come in |
+| an answer with an error (a 5xx, a 429, a missing route) | somebody is signed in and the page does not know who. The copy stays on the device and stays hidden for this load. Nothing is written. The page reads the server as it would with no copy |
+| no answer in 3 seconds | the stored owner stands for now, but the request is not dropped. A late answer with another id deletes everything, clears the page and opens it again for the new user |
 | a login that ran out | the copy stays on the device and stays hidden. The page asks for the sign-in |
 
 The app has no sign-out button, so "a sign-out is seen" means that the next sign-in is another user.
 A conversation that the server no longer has (404), or that the user may not read (403), leaves the device at
 the next read of it. The app does not delete a copy because it is missing from the 20 most recent
 conversations: it may only be older.
+
+## The last answer of a live turn
+
+The copy must hold what the person just read. Two events write it, and no token does:
+
+- **A question was sent.** The page stores its messages at once (the new question included), so a drop
+  during the answer loses nothing.
+- **A turn ended** (DONE, or the person stopped it). The page reads the server once more through the
+  refresh function, in a mode that stores the answer in the copy and leaves the page as it is (no change of
+  the page, the scroll place or the scroll mode). When that read fails, or the server does not hold the last
+  answer yet, the page stores what it shows: role, text, time and trace id of each message.
 
 ## Refresh: pull down, return to the front, menu
 

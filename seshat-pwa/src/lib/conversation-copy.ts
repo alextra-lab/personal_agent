@@ -17,6 +17,7 @@
  */
 
 import type { ServerMessage, SessionSummary } from './agui-client';
+import type { ChatMessage } from './types';
 
 /** The number of the stored format. A change that older code cannot read raises it. */
 export const COPY_FORMAT = 1;
@@ -118,6 +119,16 @@ export function toStoredMessage(m: ServerMessage): StoredMessage {
   if (m.notes !== undefined) out.notes = m.notes;
   if (m.mid_turn !== undefined) out.mid_turn = m.mid_turn;
   if (m.read !== undefined) out.read = m.read;
+  return out;
+}
+
+/**
+ * Keep what the page shows of a message: role, text, time and trace id. This is the copy of last resort,
+ * when the server cannot be read after a turn.
+ */
+export function fromChatMessage(m: ChatMessage): StoredMessage {
+  const out: StoredMessage = { role: m.role, content: m.content, timestamp: m.timestamp.toISOString() };
+  if (m.traceId) out.trace_id = m.traceId;
   return out;
 }
 

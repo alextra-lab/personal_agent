@@ -18,13 +18,14 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { getSessionMessages, LoadError, type LoadErrorKind, type ServerMessage } from '@/lib/agui-client';
 import {
+  fromChatMessage,
   getCopyStore,
   makeRecord,
   toStoredMessage,
   type ConversationRecord,
   type StoredMessage,
 } from '@/lib/conversation-copy';
-import { resolveOwner } from '@/lib/copy-session';
+import { onOwnerChange, resolveOwner } from '@/lib/copy-session';
 import { copyEnabled } from '@/lib/copy-policy';
 import { mergeHistory, toChatMessage } from '@/lib/history-merge';
 import { parseOutline, type OutlineItem } from '@/lib/outline';
@@ -64,6 +65,8 @@ export interface UseConversationLoadOptions {
   attach: (sessionId: string) => void;
   /** True while a turn runs. A read of the server never changes a running answer. */
   isStreaming: boolean;
+  /** The messages that the page shows now. */
+  pageMessages: () => ChatMessage[];
 }
 
 export interface UseConversationLoadReturn {
@@ -75,14 +78,24 @@ export interface UseConversationLoadReturn {
   line: CopyLine | null;
   /** What the copy says of the conversation. `null` with no copy. */
   copy: CopyView | null;
-  /** Read the conversation again and put the answer under the page. Never throws. */
-  refresh: () => Promise<RefreshOutcome>;
+  /**
+   * Read the conversation again and put the answer under the page. Never throws. With `storeOnly` the
+   * answer goes into the copy and the page stays as it is.
+   */
+  refresh: (options?: { storeOnly?: boolean }) => Promise<RefreshOutcome>;
   /** The retry of the error page. */
   retry: () => void;
   /** Keep the title, the value and the turn count in the copy. */
   noteSession: (info: { title: string | null; visibility: string | null; turnCount: number | null }) => void;
   /** Keep the outline in the copy. */
   noteOutline: (items: OutlineItem[] | null) => void;
+  /** A question was just sent: keep what the page shows, so that a drop during the answer loses nothing. */
+  noteSent: () => void;
+  /**
+   * A turn ended (DONE, or the person stopped it): read the server once more through `refresh`. When that
+   * does not work, keep what the page shows. The page does not change.
+   */
+  noteTurnEnded: () => Promise<void>;
 }
 
 interface Draft {
@@ -111,6 +124,7 @@ export function useConversationLoad({
   mergeMessages,
   attach,
   isStreaming,
+  pageMessages,
 }: UseConversationLoadOptions): UseConversationLoadReturn {
   const [phase, setPhase] = useState<'loading' | 'ready' | 'failed'>('loading');
   const [failure, setFailure] = useState<LoadErrorKind | null>(null);
@@ -135,8 +149,8 @@ export function useConversationLoad({
   // The page shows what the server said (not only a copy). A refresh that fails keeps it.
   const loadedRef = useRef(false);
   const refreshingRef = useRef(false);
-  const apiRef = useRef({ seedMessages, mergeMessages, attach });
-  apiRef.current = { seedMessages, mergeMessages, attach };
+  const apiRef = useRef({ seedMessages, mergeMessages, attach, pageMessages });
+  apiRef.current = { seedMessages, mergeMessages, attach, pageMessages };
 
   const persist = useCallback(() => {
     const draft = draftRef.current;
@@ -153,15 +167,24 @@ export function useConversationLoad({
     const owner = await resolveOwner();
     if (owner.kind === 'login') return 'login';
     if (owner.kind === 'off') return null;
+    if (owner.kind === 'unknown') {
+      // Somebody is signed in and nobody knows who: the copy stays hidden, and nothing is written.
+      ownerRef.current = null;
+      return null;
+    }
     ownerRef.current = owner.userId;
     if (owner.userId === null) return null;
     return getCopyStore().get(sid, owner.userId);
   }, []);
 
   const applyFresh = useCallback(
-    (sid: string, fresh: ServerMessage[], now: number, initial: boolean): RefreshOutcome => {
+    (sid: string, fresh: ServerMessage[], now: number, initial: boolean, storeOnly = false): RefreshOutcome => {
       const api = apiRef.current;
-      if (fresh.length === 0) {
+      if (storeOnly) {
+        // The page stays as it is. The server must hold every message that the page holds: if it does
+        // not (it has not stored the last answer yet), the page is the newer side and nothing is stored.
+        if (fresh.length === 0 || !mergeHistory(api.pageMessages(), fresh).merged) return { kind: 'busy' };
+      } else if (fresh.length === 0) {
         // Nothing on the server. A page that showed a copy shows the page of a new conversation.
         if (pageIsCopyRef.current) api.seedMessages([]);
         pageIsCopyRef.current = false;
@@ -169,7 +192,9 @@ export function useConversationLoad({
         return { kind: 'ok', added: 0 };
       }
       let added = fresh.length;
-      if (initial && !pageIsCopyRef.current) {
+      if (storeOnly) {
+        added = 0;
+      } else if (initial && !pageIsCopyRef.current) {
         // The page holds the messages of another conversation, or none: the answer replaces them.
         api.seedMessages(fresh.map(toChatMessage));
       } else {
@@ -196,7 +221,7 @@ export function useConversationLoad({
       savedAtRef.current = copyEnabled() ? now : null;
       loadedRef.current = true;
       persist();
-      if (attachedRef.current !== sid) {
+      if (!storeOnly && attachedRef.current !== sid) {
         attachedRef.current = sid;
         api.attach(sid);
       }
@@ -306,7 +331,8 @@ export function useConversationLoad({
     };
   }, [sessionId, open]);
 
-  const refresh = useCallback(async (): Promise<RefreshOutcome> => {
+  const refresh = useCallback(async (options?: { storeOnly?: boolean }): Promise<RefreshOutcome> => {
+    const storeOnly = options?.storeOnly === true;
     const sid = sessionRef.current;
     if (!sid) return { kind: 'busy' };
     if (streamingRef.current || refreshingRef.current) return { kind: 'busy' };
@@ -320,6 +346,15 @@ export function useConversationLoad({
         if (owner.kind === 'login') {
           setLine((prev) => prev ?? (savedAtRef.current === null ? null : { kind: 'login', savedAt: savedAtRef.current }));
           return { kind: 'failed', error: 'login' };
+        }
+        if (owner.kind === 'unknown') {
+          ownerRef.current = null;
+          if (pageIsCopyRef.current) {
+            // The page shows a copy, and it may be the copy of another user: hide it.
+            apiRef.current.seedMessages([]);
+            void open(sid, ++generationRef.current);
+            return { kind: 'busy' };
+          }
         }
         if (owner.kind === 'known' || owner.kind === 'unverified') {
           const previous = ownerRef.current;
@@ -356,12 +391,12 @@ export function useConversationLoad({
         return { kind: 'failed', error: kind };
       }
       if (generation !== generationRef.current) return { kind: 'busy' };
-      if (fresh.length === 0 && draftRef.current !== null) {
+      if (fresh.length === 0 && draftRef.current !== null && !storeOnly) {
         void getCopyStore().remove(sid);
         draftRef.current = null;
         setCopy(null);
       }
-      const outcome = applyFresh(sid, fresh, Date.now(), false);
+      const outcome = applyFresh(sid, fresh, Date.now(), false, storeOnly);
       if (outcome.kind === 'ok') {
         setLine(null);
         setFailure(null);
@@ -379,6 +414,52 @@ export function useConversationLoad({
     const generation = ++generationRef.current;
     void open(sid, generation);
   }, [open]);
+
+  // A late answer of `/me` names another user: the copy is deleted already. Nothing of it stays on the
+  // page, which opens again as for the new user.
+  useEffect(
+    () =>
+      onOwnerChange((userId) => {
+        const sid = sessionRef.current;
+        if (!sid || !copyEnabled()) return;
+        ownerRef.current = userId;
+        apiRef.current.seedMessages([]);
+        void open(sid, ++generationRef.current);
+      }),
+    [open],
+  );
+
+  /** Keep what the page shows as the copy of this conversation. One write. */
+  const snapshotPage = useCallback(() => {
+    if (!copyEnabled() || !ownerRef.current || !sessionRef.current) return;
+    const messages = apiRef.current.pageMessages().filter((m) => m.content !== '');
+    if (messages.length === 0) return;
+    const now = Date.now();
+    const draft = draftRef.current;
+    draftRef.current = {
+      openedAt: draft?.openedAt ?? now,
+      savedAt: now,
+      messages: messages.map(fromChatMessage),
+      title: infoRef.current?.title ?? draft?.title ?? null,
+      visibility: infoRef.current?.visibility ?? draft?.visibility ?? null,
+      turnCount: infoRef.current?.turnCount ?? draft?.turnCount ?? null,
+      outline: outlineRef.current === undefined ? (draft?.outline ?? null) : outlineRef.current,
+    };
+    savedAtRef.current = now;
+    persist();
+  }, [persist]);
+
+  const noteSent = useCallback(() => snapshotPage(), [snapshotPage]);
+
+  const noteTurnEnded = useCallback(async () => {
+    const outcome = await refresh({ storeOnly: true });
+    // A read that worked has stored the answer of the server. Another one: store what the page shows.
+    // A new turn that started meanwhile stores its own question at its start.
+    if (outcome.kind === 'ok' || streamingRef.current) return;
+    snapshotPage();
+    const saved = savedAtRef.current;
+    if (saved !== null) setLine((prev) => (prev === null ? prev : { ...prev, savedAt: saved }));
+  }, [refresh, snapshotPage]);
 
   // The connection comes back, or the page comes to the front: try again. A page that shows an
   // error or a copy tries every few seconds too, because `online` is not reliable (iOS).
@@ -427,5 +508,5 @@ export function useConversationLoad({
     [persist],
   );
 
-  return { phase, failure, line, copy, refresh, retry, noteSession, noteOutline };
+  return { phase, failure, line, copy, refresh, retry, noteSession, noteOutline, noteSent, noteTurnEnded };
 }

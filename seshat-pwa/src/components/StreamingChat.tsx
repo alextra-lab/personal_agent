@@ -210,10 +210,36 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
   // FRE-2025: the history. The copy of this device shows at once (when it is on), then the server
   // answers and replaces it with no doubled message and no jump. A failed read is never an empty
   // history: the page keeps the copy and says so, or says that nothing could be read.
-  const load = useConversationLoad({ sessionId, seedMessages, mergeMessages, attach, isStreaming });
+  const pageMessagesRef = useRef(messages);
+  pageMessagesRef.current = messages;
+  const getPageMessages = useCallback(() => pageMessagesRef.current, []);
+  const load = useConversationLoad({
+    sessionId,
+    seedMessages,
+    mergeMessages,
+    attach,
+    isStreaming,
+    pageMessages: getPageMessages,
+  });
   const isLoadingHistory = load.phase === 'loading';
   const loadFailed = load.phase === 'failed';
-  const { noteSession } = load;
+  const { noteSession, noteSent, noteTurnEnded } = load;
+
+  // A turn starts: keep the question in the copy at once. A turn ends (DONE, or the person stops it):
+  // read the server once more and keep the answer. One write for each event, none for each token. A
+  // turn of another conversation (the person switched) is not this page's business.
+  const wasStreamingRef = useRef(false);
+  const streamedSessionRef = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    const was = wasStreamingRef.current;
+    wasStreamingRef.current = isStreaming;
+    if (isStreaming && !was) {
+      streamedSessionRef.current = sessionId;
+      noteSent();
+    } else if (!isStreaming && was && streamedSessionRef.current === sessionId) {
+      void noteTurnEnded();
+    }
+  }, [isStreaming, sessionId, noteSent, noteTurnEnded]);
 
   // ADR-0157 D2: the Seshat effort level. The server holds it; this hook shows it, writes a
   // change, and takes the server's notices (including the replay on reconnect).

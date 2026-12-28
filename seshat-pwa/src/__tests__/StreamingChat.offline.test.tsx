@@ -258,6 +258,205 @@ describe('a failed read with no copy', () => {
   });
 });
 
+describe('the owner, when the identity route does not tell', () => {
+  it.each([
+    ['a server error', new LoadError('server', 'fetchMe', 500)],
+    ['a request limit', new LoadError('rateLimited', 'fetchMe', 429)],
+  ])('%s: nothing of the copy of another user is shown, written or deleted', async (_name, error) => {
+    await saveCopy(USER_B);
+    mockMe.mockRejectedValue(error);
+    mockMessages.mockResolvedValue([Q2, A2]);
+    await renderChat();
+
+    expect(await screen.findByText('A second answer.')).toBeInTheDocument();
+    expect(screen.queryByText('What is an invented harbour?')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('copy-line')).not.toBeInTheDocument();
+    // The copy stays on the device, as it was: not deleted, not overwritten.
+    expect(await store.getOwner()).toBe(USER_B);
+    const kept = await store.get(SID, USER_B);
+    expect(kept?.messages.map((m) => m.content)).toEqual([Q1.content, A1.content]);
+  });
+
+  it('a failed read after an error answer is an error with a retry, not the copy', async () => {
+    await saveCopy(USER_B);
+    mockMe.mockRejectedValue(new LoadError('server', 'fetchMe', 500));
+    mockMessages.mockRejectedValue(offline());
+    await renderChat();
+    expect(await screen.findByTestId('load-failed')).toBeInTheDocument();
+    expect(screen.queryByText('What is an invented harbour?')).not.toBeInTheDocument();
+    expect((await store.stats()).count).toBe(1);
+  });
+
+  describe('an answer after 5 seconds', () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('with another id: the copy leaves the page and the device', async () => {
+      await saveCopy(USER_A);
+      let answer!: (id: string) => void;
+      mockMe.mockReturnValue(new Promise<string>((resolve) => (answer = resolve)));
+      mockMessages.mockRejectedValue(offline());
+      render(<StreamingChat sessionId={SID} />);
+
+      // After 3 seconds the page shows the copy of the stored owner, with the quiet line.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3100);
+      });
+      expect(await screen.findByText('What is an invented harbour?')).toBeInTheDocument();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+        answer(USER_B);
+        await vi.advanceTimersByTimeAsync(0);
+      });
+
+      await waitFor(() => expect(screen.queryByText('What is an invented harbour?')).not.toBeInTheDocument());
+      expect(await store.stats()).toEqual({ count: 0, bytes: 0 });
+      expect(await store.getOwner()).toBe(USER_B);
+      expect(await screen.findByTestId('load-failed')).toBeInTheDocument();
+    });
+  });
+});
+
+describe('the last answer of a live turn', () => {
+  let deliver: (event: unknown) => void;
+  let seq = 0;
+  const ev = (type: string, data: object) => ({ type, seq: ++seq, session_id: SID, data });
+
+  beforeEach(() => {
+    seq = 0;
+    Element.prototype.scrollIntoView = vi.fn();
+    mockConnect.mockImplementation((_sid: string, onEvent: (e: unknown) => void) => {
+      deliver = (event) => act(() => onEvent(event));
+      return { send: vi.fn(), close: vi.fn() };
+    });
+  });
+
+  afterEach(() => {
+    mockConnect.mockImplementation(() => ({ send: vi.fn(), close: vi.fn() }));
+  });
+
+  async function ask(text: string) {
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: text } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
+    });
+  }
+
+  const storedTexts = async () => (await store.get(SID, USER_A))?.messages.map((m) => m.content);
+
+  it('the question is in the copy right after it was sent, so a drop during the answer loses nothing', async () => {
+    mockMessages.mockResolvedValue([]);
+    mockSession.mockResolvedValue(null);
+    await renderChat();
+    await ask('A question that was just sent?');
+    deliver(ev('TEXT_DELTA', { text: 'Half of an ans' }));
+
+    await waitFor(async () => expect(await storedTexts()).toEqual(['A question that was just sent?']));
+
+    // The connection dropped. The page loads again and shows the question.
+    cleanup();
+    mockMessages.mockRejectedValue(offline());
+    await renderChat();
+    expect(await screen.findByText('A question that was just sent?')).toBeInTheDocument();
+    expect(screen.getByTestId('copy-line')).toBeInTheDocument();
+  });
+
+  it('one write for the question and one for the end of the turn, none for each token', async () => {
+    mockMessages.mockResolvedValue([]);
+    mockSession.mockResolvedValue(null);
+    await renderChat();
+    const put = vi.spyOn(store, 'put');
+    await ask('A question?');
+    for (let i = 0; i < 20; i++) deliver(ev('TEXT_DELTA', { text: `word${i} ` }));
+    expect(put).toHaveBeenCalledTimes(1);
+    mockMessages.mockRejectedValue(offline());
+    deliver({ type: 'DONE', seq: null, trace_id: 't9' });
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(2));
+  });
+
+  it('a turn ends and the server answers: the copy holds what the server says, and the page is not touched', async () => {
+    mockMessages.mockResolvedValue([]);
+    mockSession.mockResolvedValue(null);
+    await renderChat();
+    await ask('What is a harbour?');
+    deliver(ev('TEXT_DELTA', { text: 'A harbour is a port.' }));
+    const node = screen.getByText('A harbour is a port.');
+
+    mockMessages.mockResolvedValue([
+      { role: 'user', content: 'What is a harbour?', timestamp: T0, trace_id: 't9' },
+      { role: 'assistant', content: 'A harbour is a port.', timestamp: T0, trace_id: 't9', rating: 2 },
+    ]);
+    deliver({ type: 'DONE', seq: null, trace_id: 't9' });
+
+    await waitFor(async () => expect((await store.get(SID, USER_A))?.messages[1]?.rating).toBe(2));
+    expect(await storedTexts()).toEqual(['What is a harbour?', 'A harbour is a port.']);
+    // The same node: the page was not redrawn by the read.
+    expect(screen.getByText('A harbour is a port.')).toBe(node);
+  });
+
+  it('a turn ends, the server cannot be read: the page is stored, and a reload offline shows both', async () => {
+    mockMessages.mockResolvedValue([]);
+    mockSession.mockResolvedValue(null);
+    await renderChat();
+    await ask('What is a harbour?');
+    deliver(ev('TEXT_DELTA', { text: 'A harbour is a port.' }));
+    mockMessages.mockRejectedValue(offline());
+    deliver({ type: 'DONE', seq: null, trace_id: 't9' });
+
+    await waitFor(async () => expect(await storedTexts()).toEqual(['What is a harbour?', 'A harbour is a port.']));
+    const saved = await store.get(SID, USER_A);
+    expect(saved?.messages[1]).toMatchObject({ role: 'assistant', trace_id: 't9' });
+    expect(saved?.messages[1].timestamp).toEqual(expect.any(String));
+
+    cleanup();
+    await renderChat();
+    expect(await screen.findByText('What is a harbour?')).toBeInTheDocument();
+    expect(screen.getByText('A harbour is a port.')).toBeInTheDocument();
+    expect(screen.getByTestId('copy-line')).toBeInTheDocument();
+  });
+
+  it('the server has not stored the last answer yet: the copy holds the page, not the shorter list', async () => {
+    mockMessages.mockResolvedValue([]);
+    mockSession.mockResolvedValue(null);
+    await renderChat();
+    await ask('What is a harbour?');
+    deliver(ev('TEXT_DELTA', { text: 'A harbour is a port.' }));
+    mockMessages.mockResolvedValue([{ role: 'user', content: 'What is a harbour?', timestamp: T0, trace_id: 't9' }]);
+    deliver({ type: 'DONE', seq: null, trace_id: 't9' });
+
+    await waitFor(async () => expect(await storedTexts()).toEqual(['What is a harbour?', 'A harbour is a port.']));
+  });
+
+  it('a turn that the person stops keeps the question and the part of the answer', async () => {
+    mockMessages.mockResolvedValue([]);
+    mockSession.mockResolvedValue(null);
+    await renderChat();
+    await ask('What is a harbour?');
+    deliver(ev('TEXT_DELTA', { text: 'A harbour is' }));
+    mockMessages.mockRejectedValue(offline());
+    deliver({ type: 'CANCELLED', seq: null, trace_id: 't9' });
+    await waitFor(async () => expect(await storedTexts()).toEqual(['What is a harbour?', 'A harbour is']));
+  });
+
+  it('with the copy off, a turn writes nothing', async () => {
+    setCopyEnabled(false);
+    mockMessages.mockResolvedValue([]);
+    mockSession.mockResolvedValue(null);
+    await renderChat();
+    await ask('What is a harbour?');
+    deliver(ev('TEXT_DELTA', { text: 'A harbour is a port.' }));
+    mockMessages.mockRejectedValue(offline());
+    deliver({ type: 'DONE', seq: null, trace_id: 't9' });
+    await act(async () => {});
+    expect(await store.stats()).toEqual({ count: 0, bytes: 0 });
+  });
+});
+
 describe('the outline on the copy', () => {
   it('shows the outline of the copy when the server cannot be read', async () => {
     await saveCopy(USER_A, [Q1, A1], {

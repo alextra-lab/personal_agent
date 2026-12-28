@@ -14,6 +14,7 @@ import { useSeshatEffort } from '@/hooks/useSeshatEffort';
 import { FactsContext, useSessionFacts } from '@/hooks/useSessionFacts';
 import { useConversationVisibility } from '@/hooks/useConversationVisibility';
 import { useSessionOutline } from '@/hooks/useSessionOutline';
+import { questionOfTurn } from '@/lib/outline';
 import {
   VisibilityControl,
   VisibilityMark,
@@ -314,6 +315,8 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
   const anchorIdRef = useRef<string | null>(null);
   const lastInputAtRef = useRef(0);
   const touchingRef = useRef(false);
+  // Until this time, a scroll event is the jump of the outline (FRE-2024), not the owner's hand.
+  const jumpUntilRef = useRef(0);
   const [endOutOfView, setEndOutOfView] = useState(false);
 
   const stampOwnerInput = useCallback(() => {
@@ -424,6 +427,13 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
   // makes alone (the list gets shorter, the keyboard closes) does not.
   const handleListScroll = () => {
     const atEnd = isAtEnd();
+    // The jump of the outline sits in the list, so the touch that made it counts as owner input. Its
+    // own scroll event must not turn "follow" on again when the end is in view: the answer would
+    // then pull the page away from the question at the next token.
+    if (Date.now() < jumpUntilRef.current) {
+      setEndOutOfView(!atEnd);
+      return;
+    }
     const ownerInput = touchingRef.current || Date.now() - lastInputAtRef.current < 2000;
     if (ownerInput) {
       scrollModeRef.current = atEnd ? 'follow' : 'free';
@@ -439,6 +449,36 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
     }
     setEndOutOfView(!atEnd);
   };
+
+  // FRE-2024: a tap on a covered item of the outline. The question of that turn goes to the top of
+  // the list, with a short soft highlight. The jump leaves 'follow' and 'pinned', also while an
+  // answer is written: the mode is 'free', so nothing moves the list back. The way back to the end is
+  // the same as after a scroll by hand. The turn is looked up in the messages that the page holds,
+  // never in the DOM, so a value that is not the trace id of a message here finds nothing.
+  const jumpToTurn = useCallback(
+    (turn: string): boolean => {
+      const id = questionOfTurn(messages, turn);
+      const list = listRef.current;
+      if (id === null || !list) return false;
+      const el = list.querySelector<HTMLElement>(`[data-message-id="${id}"]`);
+      if (!el) return false;
+      scrollModeRef.current = 'free';
+      sentPendingRef.current = false;
+      anchorIdRef.current = id; // the spacer lets a question near the end reach the top
+      jumpUntilRef.current = Date.now() + 300;
+      fitSpacer();
+      pinAnchorToTop();
+      el.setAttribute('tabindex', '-1');
+      el.focus({ preventScroll: true });
+      el.classList.remove('outline-flash');
+      void el.offsetWidth; // restart the animation when the same question is the target twice
+      el.classList.add('outline-flash');
+      window.setTimeout(() => el.classList.remove('outline-flash'), 1800);
+      setEndOutOfView(!isAtEnd());
+      return true;
+    },
+    [messages, fitSpacer, pinAnchorToTop, isAtEnd],
+  );
 
   const handleScrollToEnd = () => {
     scrollModeRef.current = 'follow';
@@ -747,7 +787,7 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
         className="relative flex-1 min-h-0 [overflow-anchor:none] overflow-y-auto overflow-x-hidden scrollbar-thin scrollbar-thumb-slate-700 scrollbar-track-transparent"
       >
         {/* FRE-2015: the outline tab. First in the list, so that it sticks below the header and a scroll that starts on it scrolls the list. */}
-        <OutlineTab items={outline.items} hidden={isDrawerOpen} />
+        <OutlineTab items={outline.items} hidden={isDrawerOpen} onJump={jumpToTurn} />
         {/* FRE-236: reconnecting banner — shown when WS was lost mid-turn */}
         {isReconnecting && (
           <div className="sticky top-0 z-10 px-4 py-2 bg-amber-900/80 backdrop-blur-sm text-amber-200 text-xs text-center border-b border-amber-800/50">

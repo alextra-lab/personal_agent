@@ -22,7 +22,7 @@ def test_the_tool_is_skill_provided_and_names_each_operation() -> None:
     assert outline_tool.skill_provided
     for op in OPERATIONS:
         assert f"op={op}" in outline_tool.description
-    assert {p.name for p in outline_tool.parameters if p.private} == {"text", "items"}
+    assert {p.name for p in outline_tool.parameters if p.private} == {"text", "items", "start"}
 
 
 def test_the_registry_holds_the_tool_and_hides_it_until_a_skill_reveals_it() -> None:
@@ -49,6 +49,7 @@ def test_the_registry_holds_the_tool_and_hides_it_until_a_skill_reveals_it() -> 
         {"op": "mark", "n": "1.1, 2"},
         {"op": "mark", "n": 2, "done": False},
         {"op": "mark", "n": 1.2},
+        {"op": "mark", "n": "1", "start": "how were the pyramids"},
         {"op": "remove", "n": "all"},
         {"op": "change", "n": "2", "text": "New"},
         {"op": "move", "n": "3", "under": "1"},
@@ -75,7 +76,7 @@ def test_a_list_that_arrives_as_json_text_is_read() -> None:
 def test_the_capture_holds_no_word_of_the_person() -> None:
     arguments, output, error = _capture_view(
         "outline",
-        {"op": "build", "items": [SECRET, "- sub"], "text": SECRET},
+        {"op": "build", "items": [SECRET, "- sub"], "text": SECRET, "start": SECRET},
         {"op": "build", "lines": ["Outline made."], "list": f"1. {SECRET}"},
         f"refused: {SECRET}",
     )

@@ -24,8 +24,8 @@ def _ctx(*, session: str | None = _SESSION, user: UUID | None = _USER) -> TraceC
 def empty_store(monkeypatch: pytest.MonkeyPatch) -> None:
     """A conversation that has no outline: the operation sees ``None``."""
 
-    async def update(_session: UUID, _user: UUID, operation: Any) -> ol.Change:
-        return operation(None)
+    async def update(_session: UUID, _user: UUID, operation: Any, **_: Any) -> ol.Change:
+        return operation(None, ol.Talk())
 
     monkeypatch.setattr(tool.store, "update", update)
 
@@ -64,7 +64,7 @@ async def test_a_conversation_that_is_not_stored_is_refused(
 ) -> None:
     """The store finds no row of this user."""
 
-    async def update(*_: Any) -> ol.Change:
+    async def update(*_: Any, **__: Any) -> ol.Change:
         raise tool.store.NoSession
 
     monkeypatch.setattr(tool.store, "update", update)
@@ -79,7 +79,7 @@ async def test_a_database_failure_gives_outline_unavailable(
 ) -> None:
     """The person hears that it does not work now, and the call can be repeated once."""
 
-    async def update(*_: Any) -> ol.Change:
+    async def update(*_: Any, **__: Any) -> ol.Change:
         raise OperationalError("statement", {}, Exception("down"))
 
     monkeypatch.setattr(tool.store, "update", update)

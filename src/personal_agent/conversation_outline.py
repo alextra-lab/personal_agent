@@ -10,6 +10,11 @@ This module is pure: it holds the list, the operations on it and the two forms o
 * :func:`short_form` is the list for the model, one short line for each item. It rides the turn
   context of a conversation that has an outline.
 
+An item that is covered can carry a link to the turn where its subject began (FRE-2024): the
+``trace_id`` of that turn. The program sets it at ``mark``, from what it knows of the conversation
+(:class:`Talk`), never from a number that the model counted. The link is for the app only. It is
+in neither of the two texts above, so the model never sees it.
+
 Nothing here logs. The words of the person never reach a log line or an error text that a log line
 carries (the messages of :class:`OutlineRefused` hold numbers and limits, never an item text).
 """
@@ -19,6 +24,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from functools import partial
 from typing import Any, Final, Literal
 
 MAX_ITEMS: Final = 60
@@ -31,6 +37,9 @@ RefusalCode = Literal["no_outline", "outline_exists", "invalid_arguments", "outl
 _LEADING_NUMBER: Final = re.compile(r"^\s*(?:\d+(?:\.\d+)*[.)]|\d+(?:\.\d+)+)\s+")
 _NUMBER: Final = re.compile(r"^#?\s*(\d{1,3})(?:\.(\d{1,3}))?\.?$")
 _SUB_MARK: Final = "- "
+# A trace id: hex or a UUID. The app uses it only to look up a message, never as markup.
+_TURN_ID: Final = re.compile(r"^[A-Za-z0-9-]{1,64}$")
+MAX_START_CHARS: Final = 120
 
 
 class OutlineRefused(Exception):  # noqa: N818 - a refusal is a normal answer of the tool, not a fault
@@ -61,15 +70,53 @@ class Item:
         text: The words of the item, at most ``MAX_TEXT_CHARS`` characters.
         done: ``True`` when the item is covered.
         sub: The items of the second level. Empty for an item of the second level.
+        turn: The ``trace_id`` of the turn where the subject of this item began (FRE-2024), or ``None``.
+            Only a covered item has one.
     """
 
     text: str
     done: bool = False
     sub: tuple[Item, ...] = ()
+    turn: str | None = None
 
 
 Outline = tuple[Item, ...]
 Path = tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class Cursor:
+    """The point of the latest build or covering mark: where the next subject starts (FRE-2024).
+
+    Attributes:
+        last: The ``trace_id`` of the turn of the latest build or covering mark.
+        since: Where the subject of the marks of that turn began. A second mark in the same turn
+            takes it, so that two marks of one turn lead to the same place.
+    """
+
+    last: str
+    since: str
+
+
+@dataclass(frozen=True)
+class Talk:
+    """What the program knows about the turns of one conversation, for the links (FRE-2024).
+
+    The store builds it from the stored messages of this conversation only, so every turn that it
+    names belongs to the conversation.
+
+    Attributes:
+        current: The ``trace_id`` of this turn, or ``None`` when its question is not stored.
+        turns: The ``trace_id`` of each turn that has a question, oldest first.
+        openings: For each turn, the first words of the question of the person, normalized (see
+            :func:`normalize`). Same length and order as ``turns``.
+        cursor: The point of the latest earlier build or covering mark, or ``None``.
+    """
+
+    current: str | None = None
+    turns: tuple[str, ...] = ()
+    openings: tuple[str, ...] = ()
+    cursor: Cursor | None = None
 
 
 @dataclass(frozen=True)
@@ -80,11 +127,13 @@ class Change:
         outline: The list after the operation, or ``None`` when the whole outline was removed.
         lines: One short line for each change, in the words that the person reads.
         renumbered: ``True`` when the numbers of other items changed (an insert, a move, a removal).
+        cursor: The new point of the latest build or covering mark. ``None`` keeps the old one.
     """
 
     outline: Outline | None
     lines: tuple[str, ...] = ()
     renumbered: bool = False
+    cursor: Cursor | None = None
 
 
 # -- numbers ---------------------------------------------------------------------------------------------
@@ -229,23 +278,30 @@ def turn_block(outline: Outline) -> str:
     )
 
 
+def _item_json(item: Item) -> dict[str, Any]:
+    """One item as a plain JSON value. ``turn`` is there only when the item has a link."""
+    entry: dict[str, Any] = {"text": item.text, "done": item.done}
+    if item.turn is not None:
+        entry["turn"] = item.turn
+    return entry
+
+
 def to_json(outline: Outline) -> list[dict[str, Any]]:
-    """Return the list as plain JSON values, for the store and the routes."""
-    return [
-        {
-            "text": item.text,
-            "done": item.done,
-            "sub": [{"text": s.text, "done": s.done} for s in item.sub],
-        }
-        for item in outline
-    ]
+    """Return the list as plain JSON values, for the routes and the app."""
+    return [{**_item_json(item), "sub": [_item_json(s) for s in item.sub]} for item in outline]
+
+
+def _turn_of(entry: Mapping[str, Any]) -> str | None:
+    """Read the link of an item: a short plain id, or ``None``."""
+    turn = entry.get("turn")
+    return turn if isinstance(turn, str) and _TURN_ID.match(turn) else None
 
 
 def from_json(raw: object) -> Outline:
     """Read the stored JSON value back, and ignore what does not fit.
 
     Args:
-        raw: What the store holds: a list of ``{text, done, sub}``.
+        raw: What the store holds: a list of ``{text, done, turn?, sub}``. An old list has no ``turn``.
 
     Returns:
         The list. A malformed part is dropped, so a bad value never fails a turn.
@@ -258,12 +314,79 @@ def from_json(raw: object) -> Outline:
             continue
         subs = entry.get("sub")
         sub = tuple(
-            Item(str(s["text"])[:MAX_TEXT_CHARS], bool(s.get("done")))
+            Item(str(s["text"])[:MAX_TEXT_CHARS], bool(s.get("done")), turn=_turn_of(s))
             for s in (subs if isinstance(subs, list) else [])
             if isinstance(s, Mapping) and isinstance(s.get("text"), str)
         )
-        items.append(Item(str(entry["text"])[:MAX_TEXT_CHARS], bool(entry.get("done")), sub))
+        items.append(
+            Item(str(entry["text"])[:MAX_TEXT_CHARS], bool(entry.get("done")), sub, _turn_of(entry))
+        )
     return tuple(items)
+
+
+def to_stored(outline: Outline, cursor: Cursor | None) -> list[dict[str, Any]] | dict[str, Any]:
+    """Return the value for ``sessions.outline``.
+
+    Without a cursor it is the bare list, as before FRE-2024. With one it is an object that holds the
+    list and the cursor.
+    """
+    items = to_json(outline)
+    if cursor is None:
+        return items
+    return {"items": items, "cursor": {"last": cursor.last, "since": cursor.since}}
+
+
+def from_stored(raw: object) -> tuple[Outline, Cursor | None]:
+    """Read the value of ``sessions.outline``: the old bare list, or the object with a cursor."""
+    if not isinstance(raw, Mapping):
+        return from_json(raw), None
+    cursor = raw.get("cursor")
+    point = None
+    if isinstance(cursor, Mapping):
+        last, since = cursor.get("last"), cursor.get("since")
+        if isinstance(last, str) and isinstance(since, str):
+            if _TURN_ID.match(last) and _TURN_ID.match(since):
+                point = Cursor(last, since)
+    return from_json(raw.get("items")), point
+
+
+def turns_of(outline: Outline) -> set[str]:
+    """Return every link that the list holds."""
+    found: set[str] = set()
+    for item in outline:
+        for each in (item, *item.sub):
+            if each.turn is not None:
+                found.add(each.turn)
+    return found
+
+
+def confine(outline: Outline, turns: Sequence[str]) -> Outline:
+    """Drop every link to a turn that is not one of ``turns``: the store never keeps a foreign turn.
+
+    Args:
+        outline: The list.
+        turns: The turns of this conversation.
+
+    Returns:
+        The list, with each foreign link set to ``None``. The same list when none was foreign.
+    """
+    known = set(turns)
+    if turns_of(outline) <= known:
+        return outline
+
+    def clean(item: Item) -> Item:
+        return replace(
+            item,
+            turn=item.turn if item.turn in known else None,
+            sub=tuple(clean(s) for s in item.sub),
+        )
+
+    return tuple(clean(item) for item in outline)
+
+
+def normalize(raw: str) -> str:
+    """Make a text comparable: one line, no case. The first words of a question are matched this way."""
+    return " ".join(raw.split()).casefold()
 
 
 # -- the operations --------------------------------------------------------------------------------------
@@ -316,7 +439,7 @@ def _limit(outline: Outline, extra: int) -> None:
         )
 
 
-def build(outline: Outline | None, items: object) -> Change:
+def build(outline: Outline | None, items: object, talk: Talk | None = None) -> Change:
     """Make the outline from a list of texts.
 
     A text that starts with ``- `` is a sub item of the item before it.
@@ -324,6 +447,7 @@ def build(outline: Outline | None, items: object) -> Change:
     Args:
         outline: The present outline, or ``None``.
         items: The texts.
+        talk: The turns of the conversation. The build is the first point of the links (FRE-2024).
 
     Returns:
         The new list.
@@ -346,7 +470,9 @@ def build(outline: Outline | None, items: object) -> Change:
             tops.append(Item(text))
     result = tuple(tops)
     _limit((), count(result))
-    return Change(result, ("Outline made.",))
+    current = talk.current if talk else None
+    cursor = None if current is None else Cursor(last=current, since=current)
+    return Change(result, ("Outline made.",), cursor=cursor)
 
 
 def add(outline: Outline | None, items: object, under: object = None, at: object = None) -> Change:
@@ -452,13 +578,69 @@ def change(outline: Outline | None, n: object, text: object) -> Change:
     return Change(result, (f"Changed {number_of(path[0])}: {new}",))
 
 
-def mark(outline: Outline | None, n: object, done: object = True) -> Change:
+def _begin_of_subject(talk: Talk) -> str | None:
+    """Return the turn where the subject of a covering mark began (FRE-2024), by the rule.
+
+    It is the first turn after the latest earlier build or covering mark. A mark in the same turn as
+    that point leads to the same place as the first one. With no earlier point, it is this turn.
+
+    Returns:
+        The ``trace_id``, or ``None`` when the question of this turn is not stored.
+    """
+    current, cursor = talk.current, talk.cursor
+    if current is None:
+        return None
+    if cursor is None:
+        return current
+    if cursor.last == current:
+        return cursor.since
+    if cursor.last not in talk.turns:
+        return current
+    after = talk.turns.index(cursor.last) + 1
+    return talk.turns[after] if after < len(talk.turns) else current
+
+
+def _begin_by_words(talk: Talk, start: object) -> str | None:
+    """Find the one turn whose question starts with the words of ``start``, or ``None``.
+
+    No match, or several matches, give ``None``: the rule decides then. A wrong link is worse than
+    the rule, so a doubt is never settled by a guess.
+    """
+    if not isinstance(start, str):
+        return None
+    words = normalize(start)[:MAX_START_CHARS]
+    if not words:
+        return None
+    found = [
+        t for t, opening in zip(talk.turns, talk.openings, strict=True) if opening.startswith(words)
+    ]
+    return found[0] if len(found) == 1 else None
+
+
+def _covered(item: Item, *, done: bool, turn: str | None) -> Item:
+    return replace(item, done=done, turn=turn)
+
+
+def mark(
+    outline: Outline | None,
+    n: object,
+    done: object = True,
+    talk: Talk | None = None,
+    start: object = None,
+) -> Change:
     """Mark items as covered, or as open again.
+
+    A covered item gets a link to the turn where its subject began (FRE-2024): the turn of the first
+    words in ``start`` when exactly one question matches them, else the first turn after the latest
+    earlier build or covering mark, else this turn. An item that is covered and linked already keeps
+    its link, unless ``start`` names a turn. An item that is open again loses its link.
 
     Args:
         outline: The present outline.
         n: One or several numbers.
         done: ``True`` (covered) or ``False`` (open).
+        talk: The turns of the conversation. Without it no link is set.
+        start: The first words of the message of the person where the subject began.
 
     Returns:
         The new list and one line for each item.
@@ -468,12 +650,27 @@ def mark(outline: Outline | None, n: object, done: object = True) -> Change:
     """
     result = _need(outline)
     flag = done if isinstance(done, bool) else str(done).strip().lower() not in ("false", "0", "no")
+    begin: str | None = None
+    by_rule: str | None = None
+    if flag and talk is not None:
+        by_rule = _begin_of_subject(talk)
+        begin = _begin_by_words(talk, start)
     lines: list[str] = []
     for path in parse_numbers(n):
         item = _get(result, path)
-        result = _put(result, path, lambda it: replace(it, done=flag))
+        link: str | None
+        if not flag:
+            link = None
+        elif begin is not None:
+            link = begin
+        else:
+            link = item.turn if item.done and item.turn is not None else by_rule
+        result = _put(result, path, partial(_covered, done=flag, turn=link))
         lines.append(f"{'Covered' if flag else 'Open again'} {number_of(path)}: {item.text}")
-    return Change(result, tuple(lines))
+    cursor = None
+    if flag and talk is not None and talk.current is not None and by_rule is not None:
+        cursor = Cursor(last=talk.current, since=by_rule)
+    return Change(result, tuple(lines), cursor=cursor)
 
 
 def remove(outline: Outline | None, n: object) -> Change:

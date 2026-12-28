@@ -38,6 +38,17 @@ export default defineConfig({
       name: 'chromium',
       use: { ...devices['Desktop Chrome'] },
     },
+    // FRE-2024: WebKit, for the outline jump only. The owner uses an iPhone. CI installs Chromium
+    // only, so this project exists only when E2E_WEBKIT is set (`npx playwright install webkit`).
+    ...(process.env.E2E_WEBKIT
+      ? [
+          {
+            name: 'webkit',
+            use: { ...devices['iPhone 13'] },
+            testMatch: /outline-jump\.spec\.ts/,
+          },
+        ]
+      : []),
   ],
 
   webServer: {

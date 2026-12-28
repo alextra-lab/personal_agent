@@ -20,6 +20,7 @@ metadata:
 - After a change, tell the person the lines of the result, as they are. Do not show the whole list again.
 - Item texts are short, in the words of the person: at most 120 characters. At most two levels and 60 items.
 - When the talk clearly covered an item, mark it with `op=mark` and say so in a few words ("Marked 2 as covered."). If the person says no, mark it open again.
+- A covered item is linked by the program to the place in the talk where its subject began. You do nothing for it. If you are sure which message of the person opened the subject, give its first words as `start` with `op=mark` (copied from the talk, a few words). If you are not sure, leave `start` out: a wrong start is worse than none. `start` counts for every item of that call.
 - Several items: one call (`items` for build and add, `n` as "1, 2.1" for mark and remove).
 
 ## Success

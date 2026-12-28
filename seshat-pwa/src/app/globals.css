@@ -159,3 +159,20 @@ body {
   color: rgb(var(--ok));
   font-weight: 650;
 }
+
+/* FRE-2024: the soft highlight of the question that a tap on the outline went to. It fades out. A
+   person who asks for less motion gets the same tint with no fade, and it goes after the same time. */
+@keyframes outline-flash {
+  from { background-color: rgb(var(--accent) / 0.2); }
+  to { background-color: rgb(var(--accent) / 0); }
+}
+.outline-flash {
+  animation: outline-flash 1.6s ease-out;
+  outline: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .outline-flash {
+    animation: none;
+    background-color: rgb(var(--accent) / 0.12);
+  }
+}

@@ -231,12 +231,15 @@ class LLMServerError(LLMClientError):
     pass
 
 
-class LLMModelNotServed(LLMClientError):
+class LLMModelNotServed(LLMServerError):
     """Raised when the model server answers HTTP 404 ``model_not_found`` for the requested id (FRE-2020).
 
     The local server picks a model by id. A model that it does not hold, because it was never
     loaded or was unloaded, gets this answer. It is not a fault of the request, so a retry of the
     same call cannot succeed until the server loads the model or the owner picks another one.
+
+    It is a kind of ``LLMServerError``, so that a failed helper stops its queued siblings
+    (``origin_error``, FRE-1501): each of them would ask for the same missing model.
 
     Args:
         model_id: The id that the server did not find.

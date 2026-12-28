@@ -577,6 +577,41 @@ class TestModelNotServed:
 
         assert isinstance(_map_local_dispatch_error(self._not_found()), LLMModelNotServed)
 
+    @staticmethod
+    def _unavailable(detail: str) -> Exception:
+        import httpx
+        from litellm.exceptions import ServiceUnavailableError
+
+        request = httpx.Request("POST", "https://slm.test.example/v1/chat/completions")
+        return ServiceUnavailableError(
+            message=f"OpenAIException - Error code: 503 - {{'detail': \"{detail}\"}}",
+            model="meta-models/muse-glimmer-1.5",
+            llm_provider="openai",
+            response=httpx.Response(503, request=request, json={"detail": detail}),
+        )
+
+    def test_a_disabled_model_maps_to_the_same_error(self) -> None:
+        """The router on the Mac answers 503 for a configured model that is switched off (live, 2026-12-28)."""
+        from personal_agent.llm_client.litellm_client import _map_local_dispatch_error
+        from personal_agent.llm_client.types import LLMModelNotServed
+
+        mapped = _map_local_dispatch_error(
+            self._unavailable(
+                "Model 'meta-models/muse-glimmer-1.5' is configured but currently disabled."
+            ),
+            "meta-models/muse-glimmer-1.5",
+        )
+        assert isinstance(mapped, LLMModelNotServed)
+        assert mapped.model_id == "meta-models/muse-glimmer-1.5"
+
+    def test_another_503_stays_a_server_error(self) -> None:
+        from personal_agent.llm_client.litellm_client import _map_local_dispatch_error
+        from personal_agent.llm_client.types import LLMServerError
+
+        assert isinstance(
+            _map_local_dispatch_error(self._unavailable("backend is starting")), LLMServerError
+        )
+
     def test_another_404_stays_the_generic_error(self) -> None:
         from personal_agent.llm_client.litellm_client import _map_local_dispatch_error
         from personal_agent.llm_client.types import LLMClientError, LLMModelNotServed

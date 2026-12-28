@@ -680,6 +680,11 @@ def _map_local_dispatch_error(exc: Exception, model_id: str = "") -> Exception:
     if any(isinstance(link, (openai.APIConnectionError, httpx.RequestError)) for link in chain):
         return LLMConnectionError(f"Failed to reach the local model server: {exc}")
 
+    if status == 503 and any("is configured but currently disabled" in str(link) for link in chain):
+        # FRE-2020: the router in front of the model servers answers 503 with this text for a model
+        # that is in its list and switched off. To the owner it is the same case as the 404 below.
+        return LLMModelNotServed(model_id)
+
     if isinstance(status, int) and status >= 500:
         return LLMServerError(f"Local model server error {status}: {exc}")
 

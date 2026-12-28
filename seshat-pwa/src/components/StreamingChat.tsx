@@ -44,7 +44,7 @@ import { LocationConsent } from './LocationConsent';
 import { ObserveLink } from './ObserveLink';
 import { OutlineTab } from './OutlineTab';
 import { PullSign, RefreshNotice, type RefreshNoticeData } from './PullSign';
-import { usePullToRefresh } from '@/hooks/usePullToRefresh';
+import { atLeastVisible, usePullToRefresh } from '@/hooks/usePullToRefresh';
 import { PhaseIndicator } from './PhaseIndicator';
 import { QueuedMessages } from './QueuedMessages';
 import { itemsNotInConversation } from '@/lib/queued-messages';
@@ -525,14 +525,14 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
   const showNotice = useCallback((next: RefreshNoticeData) => {
     setNotice(next);
     window.clearTimeout(noticeTimerRef.current);
-    noticeTimerRef.current = window.setTimeout(() => setNotice(null), 2000);
+    noticeTimerRef.current = window.setTimeout(() => setNotice(null), 3000);
   }, []);
   useEffect(() => () => window.clearTimeout(noticeTimerRef.current), []);
   const { refresh: refreshMessages } = load;
   const { refresh: refreshOutline } = outline;
   const doRefresh = useCallback(
-    async (quiet = false) => {
-      const outcome = await refreshMessages();
+    async (quiet = false, pulled = false) => {
+      const outcome = await (pulled ? atLeastVisible(refreshMessages()) : refreshMessages());
       if (outcome.kind === 'ok') {
         if (sessionIdRef.current) void loadInfo(sessionIdRef.current);
         refreshOutline();
@@ -546,7 +546,10 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
             },
           });
         } else if (!quiet) {
-          showNotice({ text: 'Up to date' });
+          // The time shows that a second pull did something too.
+          const now = new Date();
+          const time = [now.getHours(), now.getMinutes()].map((n) => String(n).padStart(2, '0')).join(':');
+          showNotice({ text: `Up to date, ${time}` });
         }
       } else if (outcome.kind === 'failed' && !quiet) {
         showNotice({ text: outcome.error === 'login' ? 'Signed out. Sign in again.' : 'Offline.' });
@@ -579,7 +582,7 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
   usePullToRefresh({
     containerRef: listRef,
     indicatorRef: pullSignRef,
-    onRefresh: () => doRefreshRef.current(),
+    onRefresh: () => doRefreshRef.current(false, true),
     disabled: isDrawerOpen || loadPhaseRef.current !== 'ready',
   });
 
@@ -886,6 +889,9 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
         </p>
       )}
 
+      {/* FRE-2025: the line after a refresh, for three seconds. */}
+      <RefreshNotice notice={notice} />
+
       {/* Message list */}
       {/* relative: without it, this scroll container is `position: static` while
           its direct parent (this component's root div) is `position: relative` —
@@ -1133,8 +1139,6 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
         <div ref={bottomRef} />
         {/* FRE-1995: space below the content, so that a sent message can reach the top. */}
         <div ref={spacerRef} aria-hidden="true" />
-        {/* FRE-2025: the line after a refresh, for two seconds. */}
-        <RefreshNotice notice={notice} />
         {/* FRE-1995: the way back to the end. It sticks to the bottom edge of the list, with no
             height of its own, so it never covers the composer and takes no room. It shows only
             while the end is out of the view. */}

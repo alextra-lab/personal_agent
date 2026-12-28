@@ -14,7 +14,7 @@ import { getSessionSeenAt, markSessionSeen, sessionStateOf } from '@/lib/session
 import type { SessionState } from '@/lib/session-seen';
 import { FactsNavLink } from './FactsNavLink';
 import { PullSign } from './PullSign';
-import { usePullToRefresh } from '@/hooks/usePullToRefresh';
+import { atLeastVisible, usePullToRefresh } from '@/hooks/usePullToRefresh';
 import { WarnGlyph } from './FactIcons';
 import { getOpenFacts } from '@/lib/facts';
 import type { OpenFacts } from '@/lib/facts';
@@ -115,12 +115,12 @@ export function SessionList({ currentSessionId, onSelect }: SessionListProps) {
   const pullRefresh = async () => {
     lastFetchAt.current = Date.now();
     try {
-      const data = await (term ? listSessions(SEARCH_LIMIT, term) : listSessions(RECENT_LIMIT));
+      const data = await atLeastVisible(term ? listSessions(SEARCH_LIMIT, term) : listSessions(RECENT_LIMIT));
       setSessions(data);
       setStored(null);
       if (!term) void keepList(data);
       setUpToDate(true);
-      window.setTimeout(() => setUpToDate(false), 2000);
+      window.setTimeout(() => setUpToDate(false), 3000);
     } catch {
       // The list that the owner sees stays, and so does the line that says why.
     }

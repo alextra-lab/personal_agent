@@ -14,7 +14,7 @@
  * activate handler evicts the previous version.
  */
 
-const CACHE_NAME = 'seshat-v95-fre-2025-offline-copy';
+const CACHE_NAME = 'seshat-v96-fre-2025-pull-feedback';
 
 const PRECACHE_URLS = [
   '/',

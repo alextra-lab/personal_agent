@@ -35,7 +35,10 @@ tokens:
       - sessions:write  # ADR-0079: PATCH session execution profile
       - observations:read
       - feedback:write  # FRE-407: per-turn user value rating
-    rate_limit: 200
+    # One token for every signed-in browser of every user, so the limit is shared. An opened
+    # conversation costs about five requests, and an open tab polls. 200 blocked the owner's list of
+    # conversations on 2026-12-28 after 30 minutes of reading.
+    rate_limit: 5000
 
   - name: external-agent
     secret: "${GATEWAY_TOKEN_EXTERNAL_AGENT}"

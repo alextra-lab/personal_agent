@@ -231,6 +231,23 @@ class LLMServerError(LLMClientError):
     pass
 
 
+class LLMModelNotServed(LLMClientError):
+    """Raised when the model server answers HTTP 404 ``model_not_found`` for the requested id (FRE-2020).
+
+    The local server picks a model by id. A model that it does not hold, because it was never
+    loaded or was unloaded, gets this answer. It is not a fault of the request, so a retry of the
+    same call cannot succeed until the server loads the model or the owner picks another one.
+
+    Args:
+        model_id: The id that the server did not find.
+    """
+
+    def __init__(self, model_id: str) -> None:
+        """Name the id that the server did not find."""
+        super().__init__(f"The model server does not serve {model_id!r}")
+        self.model_id = model_id
+
+
 class LLMInvalidResponse(LLMClientError):
     """Raised when LLM server returns invalid or unexpected response format."""
 

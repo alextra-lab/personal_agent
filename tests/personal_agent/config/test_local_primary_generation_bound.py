@@ -42,6 +42,7 @@ OBSERVED_NORMAL_MAX_ALL_TIME = 10263
 _LOCAL_LLM_KEYS = (
     "qwen4-35b-a3b",  # FRE-1804
     "nemochonk",  # FRE-1909, a study entry that no role binds
+    "muse-glimmer-1.5",  # FRE-2020, selectable, no role binds it
 )
 
 #: ``max_tokens`` of the cloud ``kind: llm`` entries before FRE-1562 (AC-4: they do not change).
@@ -82,6 +83,8 @@ def test_each_local_entry_has_its_measured_bound(catalog) -> None:  # type: igno
         "qwen4-35b-a3b": 16384,
         # FRE-1909: not measured. The Qwen4 cap, for a like-for-like study; no role binds it.
         "nemochonk": 16384,
+        # FRE-2020: the cap of the measured Glimmer body; no role binds it.
+        "muse-glimmer-1.5": 16384,
     }
 
 

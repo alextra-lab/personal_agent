@@ -226,6 +226,41 @@ it. The model has no off form, so the `worker` mode is effort `low`, not thinkin
 `nemochonk` entry in `config/models.yaml` is a study entry for FRE-1903. The Mac router serves
 the id `nemochonk` behind the same base URL as Qwen4, and no role binds it.
 
+**The third exception is `splash_glimmer` (FRE-2020).** Muse Glimmer 1.5 (INT4-Q4_K) runs on the
+Splash server (1.9.2) of the owner's Mac, beside Qwen4, behind the same base URL. The server picks
+the model by id. The wire form that was measured: `reasoning_effort` at the TOP level of the body
+(`low`, `medium`, `high`), `temperature` 1.0, `top_p` 0.95, `top_k` 64, streaming, and every tool
+definition with `"strict": true` (FRE-1971). The dialect sends none of the llama.cpp keys:
+no `chat_template_kwargs`, `cache_prompt` (Splash caches by itself and ignores it), `return_progress`,
+`min_p`, penalty or `preserve_thinking`. It accepts no penalty and no `min_p`, because Splash
+documents that a penalty can make Glimmer write stray call tags and drop tool calls. The catalog
+modes are `default` medium, `fast` low, `deep` high and `worker` low. The `muse-glimmer-1.5` entry
+is selectable for the primary and no role binds it; `sub_agent` binds `inherit`, so it follows the
+choice in `worker` mode. The picker offers the entry only while `/v1/models` of the server lists
+`meta-models/muse-glimmer-1.5`. A call for a model that the server does not serve gets an HTTP 404,
+which the client reports as "the model is not loaded on the model server".
+
+*What Seshat must send back, from the chat template.* The Glimmer template renders the
+`reasoning_content` (or `reasoning`) of EVERY assistant message, at every position, as a message
+to `self`. It has no `preserve_thinking`, and no rule about the last user turn, so a new user
+message never drops the reasoning of the earlier rounds (unlike the Qwen templates with
+`preserve_thinking` off). The prompt of a later request is therefore byte-equal to the earlier one
+when each assistant message carries the same `reasoning_content`, `content` and `tool_calls` in
+every later request. The orchestrator keeps the `reasoning_content` of each round in the turn,
+and the sent form of the stored exchanges (FRE-1990) keeps it across turns, with no key that
+depends on the dialect. `tests/personal_agent/llm_client/test_glimmer_dialect.py` sends the messages of two real
+orchestrator turns through the real client and compares the serialized wire messages. Three
+things still move the prefix, and none is a defect of the replay:
+
+* The template writes `Reasoning strength: N` (low 8, medium 32, high 256) into the system
+  block, after the tools. A request in another mode, so another effort, prefills the whole history
+  again (about 40 s for 15,000 tokens). Keep one effort for one conversation. A change of the
+  Seshat effort level (Fast, Deep) is such a change, and `wire_start_hash` covers it.
+* The system block holds `Current date` from the server clock at render time. The first request
+  after midnight on the Mac misses the cache once, for every conversation.
+* A result that the history evicts loses the reasoning of its call (FRE-1990); the bytes change
+  once, at the eviction, and stay the same after it.
+
 **The client builds this block from the dialect, not from placement (ADR-0145 D3a,
 FRE-1440).** `_dialect_params` in `llm_client/litellm_client.py` is the single builder for
 both dispatch branches. The two branches keep their transport differences — streaming, the

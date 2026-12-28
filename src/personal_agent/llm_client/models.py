@@ -74,11 +74,16 @@ class Dialect(str, Enum):
     ``chat_template_kwargs`` and answers HTTP 500 for a combination that it does not accept.
     ``llamacpp_nemochonk`` (FRE-1909) is an eighth: llama.cpp serving a model whose only control
     is ``chat_template_kwargs.reasoning_effort`` (low, high, max), with no ``enable_thinking``.
+    ``splash_glimmer`` (FRE-2020) is a ninth: the Splash server on the owner's Mac serving Muse Glimmer,
+    whose only control is a top-level ``reasoning_effort`` (low, medium, high). It sends none of the
+    llama.cpp keys (``cache_prompt``, ``return_progress``, ``chat_template_kwargs``, ``min_p`` and the
+    penalties).
     """
 
     LLAMACPP_QWEN = "llamacpp_qwen"
     LLAMACPP_QWEN4 = "llamacpp_qwen4"
     LLAMACPP_NEMOCHONK = "llamacpp_nemochonk"
+    SPLASH_GLIMMER = "splash_glimmer"
     OVH_QWEN = "ovh_qwen"
     OPENAI_GPT5 = "openai_gpt5"
     ANTHROPIC_ADAPTIVE = "anthropic_adaptive"
@@ -209,6 +214,13 @@ DIALECT_FIELDS: dict[Dialect, frozenset[str]] = {
             "seed",
         }
     ),
+    # FRE-2020: the measured body of Muse Glimmer on Splash 1.9.2 holds the effort (top level),
+    # temperature, top_p and top_k. No min_p and no penalty: Splash documents that a penalty can make
+    # Glimmer write stray call tags and drop tool calls (docs/api.md, Sampling), and its defaults
+    # for min_p (0) and the penalties (neutral) are what the tests ran on.
+    Dialect.SPLASH_GLIMMER: frozenset(
+        {"reasoning_effort", "temperature", "top_p", "top_k", "seed"}
+    ),
     Dialect.OVH_QWEN: frozenset(
         {
             "reasoning_effort",
@@ -245,6 +257,9 @@ DIALECT_VALUE_DOMAINS: dict[Dialect, dict[str, frozenset[str]]] = {
     # FRE-1909: `max` exists in this dialect only. Every other dialect keeps its own domain, so
     # `max` stays refused there. There is no off value: the model cannot turn reasoning off.
     Dialect.LLAMACPP_NEMOCHONK: {"reasoning_effort": frozenset({"low", "high", "max"})},
+    # FRE-2020: the three efforts that were measured. The template also takes xhigh, and Splash takes
+    # none (off); neither was measured in Seshat, so neither is declarable.
+    Dialect.SPLASH_GLIMMER: {"reasoning_effort": frozenset({"low", "medium", "high"})},
     Dialect.OVH_QWEN: {"reasoning_effort": frozenset({"none", "low", "medium"})},
     Dialect.OPENAI_GPT5: {
         "reasoning_effort": frozenset({"none", "low", "medium", "high", "xhigh"})
@@ -301,6 +316,9 @@ SYNTHESIS_RETAINS_TOOLS: Mapping[Dialect, bool] = {
     Dialect.LLAMACPP_QWEN: True,
     Dialect.LLAMACPP_QWEN4: True,  # FRE-1804: inherited from llamacpp_qwen, not re-measured
     Dialect.LLAMACPP_NEMOCHONK: True,  # FRE-1909: not measured; the same as llamacpp_qwen4
+    # FRE-2020: not measured. Splash documents that `tool_choice: "none"` renders the tools like any
+    # other choice (docs/api.md, Tool calls), so the prefix keeps.
+    Dialect.SPLASH_GLIMMER: True,
     Dialect.OVH_QWEN: True,
     Dialect.OPENAI_GPT5: True,
     Dialect.ANTHROPIC_ADAPTIVE: True,
@@ -362,6 +380,9 @@ LANDING_ACCEPTS_JSON_SCHEMA: Mapping[Dialect, bool] = {
     Dialect.LLAMACPP_QWEN: True,
     Dialect.LLAMACPP_QWEN4: True,  # FRE-1804: inherited from llamacpp_qwen, not re-measured
     Dialect.LLAMACPP_NEMOCHONK: False,  # FRE-1909: not probed; the prose landing until it is
+    # FRE-2020: not probed. The Glimmer template writes a `response_format` schema into the system
+    # block, ahead of the history, so a schema landing would prefill the whole turn again.
+    Dialect.SPLASH_GLIMMER: False,
     Dialect.OVH_QWEN: True,
     Dialect.OPENAI_GPT5: True,
     Dialect.ANTHROPIC_ADAPTIVE: False,
@@ -417,6 +438,7 @@ LANDING_SCHEMA_BREAKS_PREFIX_CACHE: Mapping[Dialect, bool] = {
     Dialect.LLAMACPP_QWEN: False,
     Dialect.LLAMACPP_QWEN4: False,  # FRE-1804: inherited from llamacpp_qwen, not re-measured
     Dialect.LLAMACPP_NEMOCHONK: False,  # FRE-1909: the prose landing, so no schema is sent
+    Dialect.SPLASH_GLIMMER: False,  # FRE-2020: the prose landing, so no schema is sent
     Dialect.OVH_QWEN: False,
     Dialect.OPENAI_GPT5: True,
     Dialect.ANTHROPIC_ADAPTIVE: False,
@@ -1233,6 +1255,13 @@ class ModelConfig(BaseModel):
                     raise ValueError(
                         f"{where} must set reasoning_effort: it is the only control of this "
                         "dialect and it has no off form (FRE-1909)"
+                    )
+                if dialect is Dialect.SPLASH_GLIMMER and spec.reasoning_effort is None:
+                    # FRE-2020: the effort is the only control of this dialect. A mode without it
+                    # would send none, and Splash would run the template default (xhigh), unnamed.
+                    raise ValueError(
+                        f"{where} must set reasoning_effort: without it the Glimmer template "
+                        "runs at its own default, xhigh, which was not measured (FRE-2020)"
                     )
                 if (
                     dialect is Dialect.OPENAI_GPT5

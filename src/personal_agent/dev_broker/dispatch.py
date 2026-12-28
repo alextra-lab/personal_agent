@@ -84,9 +84,9 @@ def refuses_temperature(client: LiteLLMClient) -> bool:
     drops it for these models: a refusal would fail every call. The catalog mode owns the sampler.
 
     - ``anthropic_adaptive`` (Sonnet 5) has no sampler at all.
-    - ``llamacpp_qwen``, ``llamacpp_qwen4`` and ``llamacpp_nemochonk`` accept a temperature, but
-      the mode's sampler is the one that the model card names (Qwen4 thinking: temperature 1.0, top_p 0.95), and the gateway
-      sends that. OpenCode 2.2.5 and 2.6.6 send no temperature for a model id with ``qwen`` in it (measured
+    - ``llamacpp_qwen``, ``llamacpp_qwen4``, ``llamacpp_nemochonk`` and ``splash_glimmer`` accept
+      a temperature, but the mode's sampler is the one that the model card names (Qwen4 thinking:
+      temperature 1.0, top_p 0.95), and the gateway sends that. OpenCode 2.2.5 and 2.6.6 send no temperature for a model id with ``qwen`` in it (measured
       on the pinned image, FRE-1864; again on 2.6.6, FRE-1934). The drop keeps it that way if a later OpenCode sends one,
       which would replace the card's value.
     - ``openai_gpt5`` accepts one only at reasoning effort ``none``. The decision follows the
@@ -104,6 +104,7 @@ def refuses_temperature(client: LiteLLMClient) -> bool:
         Dialect.LLAMACPP_QWEN,
         Dialect.LLAMACPP_QWEN4,
         Dialect.LLAMACPP_NEMOCHONK,
+        Dialect.SPLASH_GLIMMER,
     ):
         return True
     if dialect is not Dialect.OPENAI_GPT5:

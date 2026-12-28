@@ -1,7 +1,7 @@
 """FRE-1622 (ADR-0157 D5): the answering model runs the level's mode, else ``default`` (AC-4).
 
 Both client paths: the session's primary through ``get_llm_client``, and the vision escalation
-through ``get_llm_client_for_key``. The thirteen pickable deployments (twelve, plus the nemochonk study entry of FRE-1909)
+through ``get_llm_client_for_key``. The thirteen pickable deployments (twelve, plus the Glimmer entry of FRE-2020)
 are every ``kind: llm`` entry of the shipped catalog (``is_selectable_binding`` for the open ``primary`` role).
 """
 
@@ -46,9 +46,17 @@ _FAST = {
     "qwen4-35b-a3b",
     # FRE-1909: the NemoChonk study entry declares fast (effort low) and deep (effort max).
     "nemochonk",
+    # FRE-2020: Glimmer declares fast (effort low) and deep (effort high).
+    "muse-glimmer-1.5",
 }
 # FRE-1628: the first entry to declare a deep mode (ADR-0157 D5, effort high).
-_DEEP = {"claude_haiku_5_5", "claude_sonnet_5_5", "qwen4-35b-a3b", "nemochonk"}
+_DEEP = {
+    "claude_haiku_5_5",
+    "claude_sonnet_5_5",
+    "qwen4-35b-a3b",
+    "nemochonk",
+    "muse-glimmer-1.5",
+}
 _DECLARED = {"fast": _FAST, "deep": _DEEP}
 
 
@@ -69,8 +77,8 @@ def _expected(level: str, key: str) -> str:
     return _declared_mode(level, key) or "default"
 
 
-def test_there_are_twelve_pickable_deployments() -> None:
-    assert len(_PICKABLE) == 12
+def test_there_are_thirteen_pickable_deployments() -> None:
+    assert len(_PICKABLE) == 13
     assert _FAST <= set(_PICKABLE)
 
 

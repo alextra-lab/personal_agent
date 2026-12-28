@@ -1,6 +1,6 @@
 """FRE-2020: the ``splash_glimmer`` dialect and the ``muse-glimmer-1.5`` catalog entry.
 
-Muse Glimmer 1.5 (INT4) runs on the Splash server of the owner's Mac, beside Qwen4, behind the
+Muse Glimmer 1.5 (UD-IQ4_XS) runs on the Splash server of the owner's Mac, beside Qwen4, behind the
 same base URL. The wire form that was measured has the effort at the TOP level of the body
 (low, medium, high), temperature 1.0, top_p 0.95 and top_k 64, with streaming and strict tool
 definitions. It has no ``chat_template_kwargs``, ``min_p``, penalty, ``cache_prompt`` or
@@ -59,7 +59,7 @@ EXPECTED_EFFORT = {"default": "medium", "fast": "low", "deep": "high", "worker":
 #: The whole request body without messages, for each mode, as canonical JSON (sorted keys).
 GOLDEN: dict[str, str] = {
     mode: (
-        '{"max_tokens": 16384, "model": "meta-models/muse-glimmer-1.5", '
+        '{"max_tokens": 16384, "model": "unsloth/muse-glimmer-1.5-ud-iq4-xs", '
         f'"reasoning_effort": "{effort}", "stream": true, "stream_options": {{"include_usage": true}}, '
         '"temperature": 1.0, "top_k": 64, "top_p": 0.95}'
     )
@@ -142,7 +142,7 @@ class TestEntry:
         self, real_catalog: ModelConfig
     ) -> None:
         entry = real_catalog.models[KEY]
-        assert entry.id == "meta-models/muse-glimmer-1.5"
+        assert entry.id == "unsloth/muse-glimmer-1.5-ud-iq4-xs"
         assert entry.provider == real_catalog.models["qwen4-35b-a3b"].provider == "slm_local"
         assert entry.dialect is Dialect.SPLASH_GLIMMER
         assert real_catalog.placement_of(KEY) is Placement.LOCAL
@@ -151,7 +151,7 @@ class TestEntry:
     def test_limits(self, real_catalog: ModelConfig) -> None:
         entry = real_catalog.models[KEY]
         assert entry.context_length == 131072
-        assert entry.quantization == "INT4-Q4_K"
+        assert entry.quantization == "UD-IQ4_XS"
         assert entry.default_mode == "default"
         assert entry.max_concurrency <= real_catalog.providers["slm_local"].max_concurrency
 
@@ -561,12 +561,15 @@ class TestModelNotServed:
             404,
             request=request,
             json={
-                "error": {"message": "model meta-models/muse-glimmer-1.5 not found", "code": code}
+                "error": {
+                    "message": "model unsloth/muse-glimmer-1.5-ud-iq4-xs not found",
+                    "code": code,
+                }
             },
         )
         return NotFoundError(
             message=f'{{"error": {{"message": "model not found", "code": "{code}"}}}}',
-            model="meta-models/muse-glimmer-1.5",
+            model="unsloth/muse-glimmer-1.5-ud-iq4-xs",
             llm_provider="openai",
             response=response,
         )
@@ -585,7 +588,7 @@ class TestModelNotServed:
         request = httpx.Request("POST", "https://slm.test.example/v1/chat/completions")
         return ServiceUnavailableError(
             message=f"OpenAIException - Error code: 503 - {{'detail': \"{detail}\"}}",
-            model="meta-models/muse-glimmer-1.5",
+            model="unsloth/muse-glimmer-1.5-ud-iq4-xs",
             llm_provider="openai",
             response=httpx.Response(503, request=request, json={"detail": detail}),
         )
@@ -597,12 +600,12 @@ class TestModelNotServed:
 
         mapped = _map_local_dispatch_error(
             self._unavailable(
-                "Model 'meta-models/muse-glimmer-1.5' is configured but currently disabled."
+                "Model 'unsloth/muse-glimmer-1.5-ud-iq4-xs' is configured but currently disabled."
             ),
-            "meta-models/muse-glimmer-1.5",
+            "unsloth/muse-glimmer-1.5-ud-iq4-xs",
         )
         assert isinstance(mapped, LLMModelNotServed)
-        assert mapped.model_id == "meta-models/muse-glimmer-1.5"
+        assert mapped.model_id == "unsloth/muse-glimmer-1.5-ud-iq4-xs"
         # A failed helper stops its siblings only for a server error (sub_agent.py, FRE-1501).
         assert isinstance(mapped, LLMServerError)
 
@@ -625,10 +628,10 @@ class TestModelNotServed:
         from personal_agent.error_classification import classify_error
         from personal_agent.llm_client.types import LLMModelNotServed
 
-        classified = classify_error(LLMModelNotServed("meta-models/muse-glimmer-1.5"))
+        classified = classify_error(LLMModelNotServed("unsloth/muse-glimmer-1.5-ud-iq4-xs"))
         assert classified.category == "model_server"
         assert "not loaded" in classified.reason
-        assert "meta-models/muse-glimmer-1.5" in classified.reason
+        assert "unsloth/muse-glimmer-1.5-ud-iq4-xs" in classified.reason
         assert "another model" in classified.next_step
         assert "retry" in classified.actions
 
@@ -657,7 +660,7 @@ class TestModelNotServed:
                 404,
                 json={
                     "error": {
-                        "message": "model meta-models/muse-glimmer-1.5 not found",
+                        "message": "model unsloth/muse-glimmer-1.5-ud-iq4-xs not found",
                         "type": "invalid_request_error",
                         "code": "model_not_found",
                     }

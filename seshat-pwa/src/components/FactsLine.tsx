@@ -1,7 +1,8 @@
 /**
  * The line under an answer (FRE-2011): "3 facts · 1 to review · 21:27", "3 facts · all confirmed"
  * or "3 facts · 2 confirmed · 1 unclear". One short line that never wraps on a phone. It opens the
- * Facts view of the conversation. Plain text, no box. Nothing shows while the check runs or when it found nothing to check.
+ * Facts view of the conversation. Plain text, no box. During the rounds (FRE-2031) it says "3 of 9 facts". Nothing shows
+ * when the check found nothing to check.
  */
 
 'use client';
@@ -10,7 +11,7 @@ import Link from 'next/link';
 
 import { useFacts } from '@/hooks/useSessionFacts';
 import { checkedAt, checkForMessage, needsReview, shortTime, summaryLine } from '@/lib/facts';
-import { OkGlyph, UnclearGlyph, WarnGlyph } from './FactIcons';
+import { OkGlyph, RunningGlyph, UnclearGlyph, WarnGlyph } from './FactIcons';
 
 export function FactsLine({ traceId }: { traceId: string | undefined }) {
   const facts = useFacts();
@@ -22,7 +23,8 @@ export function FactsLine({ traceId }: { traceId: string | undefined }) {
 
   const at = check.state === 'running' ? null : checkedAt(check);
   const open = check.items.some(needsReview);
-  const confirmed = !open && check.items.every((i) => i.verdict === 'confirmed');
+  const inRounds = check.pending > 0 && check.state === 'running';
+  const confirmed = !open && !inRounds && check.items.every((i) => i.verdict === 'confirmed');
 
   // One plain line, in the style of "Completed · 2 phases · 12s" (small, muted), with a 14 px sign in colour.
   // The 44 px touch area is padding with an equal negative margin: it overlaps the free space around the
@@ -36,6 +38,10 @@ export function FactsLine({ traceId }: { traceId: string | undefined }) {
       {open ? (
         <span className="text-bad">
           <WarnGlyph size={14} />
+        </span>
+      ) : inRounds ? (
+        <span className="text-ink-muted">
+          <RunningGlyph size={14} />
         </span>
       ) : confirmed ? (
         <span className="text-ok">

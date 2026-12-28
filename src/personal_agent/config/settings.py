@@ -175,7 +175,8 @@ class AppConfig(BaseSettings):
         default=False,
         description=(
             "True turns on the facts check (FRE-2011): after an answer, in the background, the local "
-            "model picks up to 3 checkable statements, one web search each finds sources, and the "
+            "model lists the checkable statements, the most relevant first, and checks them in rounds "
+            "of three (FRE-2031): one web search each finds sources, and the "
             "judge marks each statement confirmed, wrong, unclear, values differ or no source. It "
             "serves the routes under /api/facts and sends the state event fact_check. It is an aid, "
             "not a verdict. False: no route works, no check starts and no search is paid. It needs "
@@ -183,11 +184,25 @@ class AppConfig(BaseSettings):
         ),
     )
     fact_check_searches_per_answer: int = Field(
-        default=3,
+        default=12,
         ge=1,
-        le=10,
+        le=12,
         description=(
-            "At most this many web searches for the automatic check of one answer (FRE-2011)."
+            "The most web searches, and so the most checked statements, for the automatic check of one "
+            "answer (FRE-2011, FRE-2031). The answer gets 3 when it is short and one more for about each "
+            "1,000 characters, never more than this number. The cost of one answer never passes this "
+            "number times the price of one search."
+        ),
+    )
+    fact_check_min_relevance: Literal["core", "act", "detail"] = Field(
+        default="act",
+        description=(
+            "The least relevance of a statement that the automatic check searches (FRE-2031). The "
+            "local model gives each statement one of three levels: core (the main point depends on it), "
+            "act (the person would act on it or repeat it) or detail. core: only the main points. act: "
+            "main points and statements to act on (the default: the test of the list showed that a "
+            "detail is rarely worth a search). detail: all of them, still within the cap of the "
+            "answer. The main claim is always checked."
         ),
     )
     fact_check_second_judge_model_key: str = Field(
@@ -231,13 +246,15 @@ class AppConfig(BaseSettings):
             "(FRE-2011)."
         ),
     )
-    fact_check_daily_usd_per_user: float = Field(
-        default=1.0,
+    fact_check_daily_usd_per_user: float | None = Field(
+        default=None,
         ge=0.0,
         description=(
             "The searches of the facts check cost at most this many USD for one user and one UTC "
             "day. Then the checks of that user end with the reason daily_limit until the next day "
-            "(FRE-2011)."
+            "(FRE-2011). Empty or unset: no daily limit, the default during the trial (owner, "
+            "2026-12-28, FRE-2031): the cap of one answer and the setting of the user still apply, "
+            "and the spend of each day is still counted."
         ),
     )
     fact_check_model_key: str = Field(
@@ -319,6 +336,19 @@ class AppConfig(BaseSettings):
     log_format: str = Field(
         default="json", alias="APP_LOG_FORMAT", description="Log format (json or console)"
     )
+
+    @field_validator("fact_check_daily_usd_per_user", mode="before")
+    @classmethod
+    def blank_daily_limit_is_none(cls, v: object) -> object:
+        """Read a blank ``AGENT_FACT_CHECK_DAILY_USD_PER_USER`` as no limit (FRE-2031).
+
+        Args:
+            v: The raw value from the environment.
+
+        Returns:
+            ``None`` for an empty or blank text, else the value unchanged.
+        """
+        return None if isinstance(v, str) and not v.strip() else v
 
     @field_validator("log_level")
     @classmethod

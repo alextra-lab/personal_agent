@@ -57,6 +57,8 @@ type Load =
       run: RunProgress | null;
       /** The status of the last check of the conversation and its time. Null in the list of all. */
       last: { text: string; at: number | null } | null;
+      /** FRE-2031: "3 of 9 facts" while the rounds go, or after a stop in the middle. Null when no round waits. */
+      progress: { text: string; running: boolean } | null;
     };
 
 /** How often the page asks again while a run of "Check this conversation" goes, in milliseconds. */
@@ -67,6 +69,15 @@ function lastStatus(checks: readonly FactCheck[]): { text: string; at: number | 
   const last = lastCheck(checks);
   const text = state.kind === 'open' ? 'Facts checked' : STATUS_TEXT[state.kind];
   return { text, at: last === undefined ? null : checkedAt(last) };
+}
+
+function progressOf(checks: readonly FactCheck[]): { text: string; running: boolean } | null {
+  const waiting = checks.filter((c) => c.pending > 0 && (c.state === 'running' || c.state === 'failed'));
+  if (waiting.length === 0) return null;
+  const done = waiting.reduce((n, c) => n + c.items.length, 0);
+  const total = waiting.reduce((n, c) => n + c.items.length + c.pending, 0);
+  const running = waiting.some((c) => c.state === 'running');
+  return { text: `${done} of ${total} facts checked${running ? '' : '. The check stopped before the end'}.`, running };
 }
 
 function loadedFrom(facts: SessionFacts, sessionId: string): Load {
@@ -80,6 +91,7 @@ function loadedFrom(facts: SessionFacts, sessionId: string): Load {
     unchecked: facts.unchecked,
     run: facts.run,
     last: lastStatus(facts.checks),
+    progress: progressOf(facts.checks),
   };
 }
 
@@ -140,7 +152,7 @@ export function FactsView() {
               })),
             ),
           );
-          setLoad({ phase: 'loaded', rows, paused: null, lookup: null, neverChecked: false, unchecked: null, run: null, last: null });
+          setLoad({ phase: 'loaded', rows, paused: null, lookup: null, neverChecked: false, unchecked: null, run: null, last: null, progress: null });
         })
         .catch(fail);
     }
@@ -150,7 +162,7 @@ export function FactsView() {
   }, [sessionId]);
 
   // While a run goes, ask again every few seconds: the progress and the new results appear without a reload.
-  const running = load.phase === 'loaded' && load.run?.active === true;
+  const running = load.phase === 'loaded' && (load.run?.active === true || load.progress?.running === true);
   const refresh = useCallback(() => {
     if (!sessionId) return Promise.resolve();
     return getSessionFacts(sessionId)
@@ -217,6 +229,11 @@ export function FactsView() {
               <p data-testid="facts-last" className="text-xs text-ink-muted">
                 {load.last.text}
                 {load.last.at !== null && `. Last check ${formatSavedAt(load.last.at)}.`}
+              </p>
+            )}
+            {load.progress !== null && (
+              <p data-testid="facts-progress" className="text-sm text-ink-muted">
+                {load.progress.text}
               </p>
             )}
             {load.neverChecked && load.lookup === 'on_demand' && <AutoCheckOffer />}

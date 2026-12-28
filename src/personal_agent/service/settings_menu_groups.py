@@ -431,6 +431,7 @@ _BY_GROUP: Mapping[str, tuple[str, ...]] = {
         "fact_check_second_judge_model_key",
         "fact_check_judge_model_key",
         "fact_check_model_key",
+        "fact_check_min_relevance",
         "fact_check_ask_searches_per_day",
         "fact_check_searches_per_answer",
         "linear_agent_rate_limit_per_day",

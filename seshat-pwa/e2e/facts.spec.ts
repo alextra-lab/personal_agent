@@ -71,6 +71,8 @@ function item(id: string, quote: string, fields: Partial<Item> = {}): Item {
 interface Fake {
   items: Item[];
   checkState: 'running' | 'done';
+  /** FRE-2031: statements that wait for a round. With a number above 0 the running check shows its items. */
+  pending?: number;
   lookup: string;
   /** `off`: the server answers enabled false (the switch is off). `404`: every route answers 404. */
   switch: 'on' | 'off' | '404';
@@ -113,12 +115,12 @@ async function setup(page: Page, fake: Fake, opts: { title?: string } = {}): Pro
   );
   await page.route(`${BACKEND}/chat/stream`, (route) => route.fulfill({ status: 200, body: '' }));
   let polls = 0;
-  const wire = (state: string, items: Item[]) => ({ id: 'c1', session_id: TEST_SESSION, message_id: 'trace-1', state, reason: '', searches: 1, created_at: now, finished_at: state === 'done' ? now : null, items });
+  const wire = (state: string, items: Item[]) => ({ id: 'c1', session_id: TEST_SESSION, message_id: 'trace-1', state, reason: '', searches: 1, created_at: now, finished_at: state === 'done' ? now : null, items, pending: state === 'running' ? (fake.pending ?? 0) : 0, listed: 0, rounds: 0 });
   await page.route(`${BACKEND}/api/facts**`, async (route) => {
     const req = route.request();
     const url = new URL(req.url());
     const path = url.pathname.slice('/api/facts'.length);
-    const limits = { searches_per_answer: 3, daily_usd: 1, spent_usd: 0, paused: fake.paused };
+    const limits = { searches_per_answer: 12, daily_usd: null, spent_usd: 0, paused: fake.paused };
     if (fake.switch === '404') return route.fulfill({ status: 404, json: { detail: 'not found' } });
     if (fake.switch === 'off') {
       if (req.method() === 'GET' && path === '/settings') return route.fulfill({ json: { enabled: false, lookup: 'off', options: [] } });
@@ -143,7 +145,7 @@ async function setup(page: Page, fake: Fake, opts: { title?: string } = {}): Pro
           enabled: true,
           lookup: fake.lookup,
           limits,
-          checks: fake.items.length || state === 'running' ? [wire(state, state === 'done' ? fake.items : [])] : [],
+          checks: fake.items.length || state === 'running' ? [wire(state, state === 'done' || (fake.pending ?? 0) > 0 ? fake.items : [])] : [],
           unchecked: fake.unchecked,
           run: fake.run,
         },
@@ -522,6 +524,38 @@ test('the sign stays when the main fact is not clear, and the page says when the
   await icon.click();
   await expect(page.getByTestId('facts-last')).toHaveText(/^Facts checked, the main one is not clear\. Last check .+ at \d\d:\d\d\.$/);
   await shot(page, 'sign-view');
+});
+
+test('FRE-2031: during the rounds the line says "3 of 9 facts" and is one line on a 360 px phone, with the longest texts', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 780 });
+  const fake = makeFake([
+    item('a', '10 years', { verdict: 'wrong', main: true }),
+    item('b', '1931', { verdict: 'confirmed', found: null }),
+    item('c', 'World Fair of 1889', { verdict: 'unclear', found: null }),
+  ]);
+  fake.checkState = 'running';
+  fake.pending = 9;
+  await setup(page, fake);
+  await page.goto(CHAT_URL);
+  const line = page.getByTestId('facts-line');
+  // The longest rounds line: two digits for each number and the red count.
+  await expect(line).toHaveText(/^3 of 12 facts · 1 to review$/);
+  const oneLine = async () => {
+    const span = line.locator('span').last();
+    expect((await span.boundingBox())!.height).toBeLessThan(20);
+    expect((await line.boundingBox())!.width).toBeLessThan(330);
+  };
+  await oneLine();
+  // The longest final line: two digits, confirmed, unclear and the time.
+  fake.items = [
+    ...Array.from({ length: 7 }, (_, i) => item(`k${i}`, '1931', { verdict: 'confirmed', found: null })),
+    ...Array.from({ length: 5 }, (_, i) => item(`u${i}`, '1889', { verdict: 'unclear', found: null })),
+  ];
+  fake.checkState = 'done';
+  fake.pending = 0;
+  await page.reload();
+  await expect(line).toHaveText(/^12 facts · 7 confirmed · 5 unclear · \d\d:\d\d$/);
+  await oneLine();
 });
 
 test('the sign is there before any check, in grey', async ({ page }) => {

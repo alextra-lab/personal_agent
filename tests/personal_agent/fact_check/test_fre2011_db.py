@@ -72,6 +72,7 @@ async def maker(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[async_sessionm
             "0063_living_outline.sql",
             "0064_fact_checks.sql",
             "0065_fact_item_judges.sql",
+            "0068_fact_rounds.sql",
         ):
             for statement in _sql_statements(name):
                 await conn.execute(text(statement))
@@ -205,7 +206,11 @@ async def test_the_app_role_can_write_but_not_delete_and_a_session_delete_cascad
 async def test_the_migration_can_run_twice(maker: async_sessionmaker[AsyncSession]) -> None:
     admin = create_async_engine(settings.database_admin_url, poolclass=NullPool)
     async with admin.begin() as conn:
-        for name in ("0064_fact_checks.sql", "0065_fact_item_judges.sql"):
+        for name in (
+            "0064_fact_checks.sql",
+            "0065_fact_item_judges.sql",
+            "0068_fact_rounds.sql",
+        ):
             for statement in _sql_statements(name):
                 await conn.execute(text(statement))
     await admin.dispose()

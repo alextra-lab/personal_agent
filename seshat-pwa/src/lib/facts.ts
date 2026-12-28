@@ -33,6 +33,7 @@ export type FactVerdict = 'confirmed' | 'wrong' | 'unclear' | 'values_differ' | 
 export type FactDecision = 'open' | 'corrected' | 'kept' | 'unimportant';
 export type CheckState = 'running' | 'done' | 'failed';
 export type Origin = 'auto' | 'ask';
+export type Relevance = 'core' | 'act' | 'detail';
 /** On: every answer. on_demand: only "Check this". off: never. */
 export type Lookup = 'on' | 'on_demand' | 'off';
 
@@ -71,6 +72,10 @@ export interface FactItem {
   correction: string | null;
   /** True for the main statement (the one that answers the question). */
   main: boolean;
+  /** How much the statement matters (FRE-2031): the main point, a thing to act on, or a detail. Null when unknown. */
+  relevance: Relevance | null;
+  /** The round (of three statements) that checked it. Null for an item of before the rounds. */
+  round: number | null;
   /** `ask` for an item of "Check this". */
   origin: Origin;
 }
@@ -85,6 +90,12 @@ export interface FactCheck {
   created_at: string | null;
   finished_at?: string | null;
   items: FactItem[];
+  /** Statements that wait for a round (FRE-2031). 0 when the list is done or the check is old. */
+  pending: number;
+  /** The count of the statements that the list found. 0 for a check of before the rounds. */
+  listed: number;
+  /** The rounds that ended. */
+  rounds: number;
 }
 
 /** The answers of a conversation without a finished check. `maxUsd` is the server's highest possible cost. */
@@ -174,6 +185,8 @@ export function parseItem(raw: unknown): FactItem | null {
     decided_at: typeof raw.decided_at === 'string' ? raw.decided_at : null,
     correction,
     main: raw.main === true,
+    relevance: (['core', 'act', 'detail'] as const).find((r) => r === raw.relevance) ?? null,
+    round: typeof raw.round === 'number' && Number.isInteger(raw.round) && raw.round > 0 ? raw.round : null,
     origin: raw.origin === 'ask' ? 'ask' : 'auto',
   };
 }
@@ -200,6 +213,9 @@ export function parseCheck(raw: unknown): FactCheck | null {
     created_at: typeof raw.created_at === 'string' ? raw.created_at : null,
     finished_at: typeof raw.finished_at === 'string' ? raw.finished_at : null,
     items,
+    pending: count(raw.pending),
+    listed: count(raw.listed),
+    rounds: count(raw.rounds),
   };
 }
 
@@ -504,6 +520,13 @@ export function mainItem(check: FactCheck): FactItem {
  */
 export function summaryLine(check: FactCheck): string | null {
   const n = check.items.length;
+  // During the rounds, and after a stop in the middle (FRE-2031): "3 of 9 facts", short, one line on a phone.
+  if (check.pending > 0 && (check.state === 'running' || check.state === 'failed')) {
+    const progress = `${n} of ${n + check.pending} facts`;
+    const waiting = check.items.filter(needsReview).length;
+    if (waiting > 0) return `${progress} · ${waiting} to review`;
+    return check.state === 'failed' ? `${progress} · stopped` : progress;
+  }
   if (n === 0) return null;
   const facts = `${n} ${n === 1 ? 'fact' : 'facts'}`;
   const open = check.items.filter(needsReview).length;

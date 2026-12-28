@@ -66,5 +66,11 @@ def check_json(check: CheckRow, items: Sequence[ItemRow]) -> dict[str, Any]:
         "finished_at": check.finished_at.isoformat() if check.finished_at else None,
         "icon": icon(check, items),
         "open_count": open_count(items),
+        # The rounds (FRE-2031): the statements still to check, how many were listed, how many rounds ran, and
+        # the listed ones that were not checked (counts by reason and relevance, no text).
+        "pending": check.pending,
+        "listed": check.listed,
+        "rounds": check.rounds,
+        "not_checked": check.not_checked,
         "items": [i.as_json() for i in items],
     }

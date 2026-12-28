@@ -17,11 +17,12 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from importlib import resources
-from typing import Protocol
+from typing import Literal, Protocol
 
 from personal_agent.fact_check import passages as passage_tools
 from personal_agent.fact_check.passages import Passage
@@ -30,8 +31,18 @@ from personal_agent.fact_check.quote import locate
 from personal_agent.fact_check.rule import Limits, Reading, Verdict, needs_loop, supports, verdict
 from personal_agent.fact_check.slm import ModelUnavailableError
 
-#: At most this many statements for one answer (the main claim and two more).
+#: At most this many statements for a selection ("Check this") and for the old split (the main claim and two more).
 MAX_STATEMENTS = 3
+#: The number of statements that one round checks (FRE-2031).
+ROUND_SIZE = 3
+#: The cap of a short answer, and how many more an answer gets for each ``CHARS_PER_EXTRA`` characters.
+MIN_CAP = 3
+CHARS_PER_EXTRA = 1_000
+#: An answer up to this long is listed in one call. A longer one is cut into sections of at most ``SECTION_CHARS``.
+SHORT_CHARS = 3_500
+SECTION_CHARS = 3_000
+#: Two statements with at least this share of the same words (and the same numbers) are one statement.
+DUPLICATE_SHARE = 0.85
 #: The longest text that the model reads (the answer and the question), in characters.
 MAX_ANSWER_CHARS = 16_000
 MAX_QUESTION_CHARS = 2_000
@@ -137,6 +148,17 @@ class SearchUnavailableError(Exception):
     """Both search providers failed for a query."""
 
 
+#: How much the answer depends on a statement, most relevant first (FRE-2031). ``core``: the main point depends
+#: on it. ``act``: the person would act on it or repeat it. ``detail``: it changes little.
+Relevance = Literal["core", "act", "detail"]
+RELEVANCE_LEVELS: tuple[Relevance, ...] = ("core", "act", "detail")
+
+
+def relevance_rank(level: Relevance) -> int:
+    """Return the place of a level in the order of relevance: 0 for ``core``, the most relevant."""
+    return RELEVANCE_LEVELS.index(level)
+
+
 @dataclass(frozen=True)
 class Statement:
     """One checkable statement of an answer.
@@ -145,11 +167,13 @@ class Statement:
         statement: One short sentence with one fact.
         quote: The words of the answer that make the claim.
         main: Whether it is the main claim (the answer to the question itself).
+        relevance: How much the answer depends on it, or ``None`` for a selection and for the old split.
     """
 
     statement: str
     quote: str
     main: bool
+    relevance: Relevance | None = None
 
 
 @dataclass(frozen=True)
@@ -242,6 +266,9 @@ class ItemResult:
         found: The deciding sentence of a source (``wrong`` and ``values_differ`` only), or ``None``.
         sources: The links.
         judges: What each judge read and decided alone, the first judge first.
+        relevance: The relevance of the statement, or ``None``.
+        cost_usd: The cost of the search of this statement.
+        seconds: The time that this statement took (query, search, judges, deciding sentence).
     """
 
     statement: str
@@ -252,6 +279,9 @@ class ItemResult:
     found: str | None
     sources: tuple[Source, ...]
     judges: tuple[JudgeRun, ...] = ()
+    relevance: Relevance | None = None
+    cost_usd: float = 0.0
+    seconds: float = 0.0
 
 
 @dataclass
@@ -267,17 +297,28 @@ class Counts:
     verdicts: dict[str, int] = field(default_factory=dict)
     reason: str = ""
     private: int = 0
+    dropped: list[Statement] = field(default_factory=list)
     second_calls: int = 0
     second_items: int = 0
     second_down: str = ""
 
 
-def parse_split(raw: str, *, limit: int = MAX_STATEMENTS) -> list[Statement]:
-    """Read the answer of the split prompt.
+def _level(value: object) -> Relevance:
+    """Read the relevance of a model entry. A missing or unknown word reads ``act``."""
+    text = str(value or "").strip().lower()
+    return next((level for level in RELEVANCE_LEVELS if level == text), "act")
+
+
+def parse_split(
+    raw: str, *, limit: int = MAX_STATEMENTS, relevance: bool = False, main: bool = True
+) -> list[Statement]:
+    """Read the answer of the split prompt or of the list prompt.
 
     Args:
         raw: The text of the model: a JSON object with ``main`` and ``facts``.
         limit: The most statements. The main claim comes first, then the facts in order.
+        relevance: Read ``relevance`` of each entry (the list prompt). The split prompt has none.
+        main: ``False`` for a later part of a long answer: an entry under ``main`` counts as a plain fact.
 
     Returns:
         The statements. Empty when the text is not JSON or holds nothing to check.
@@ -291,7 +332,7 @@ def parse_split(raw: str, *, limit: int = MAX_STATEMENTS) -> list[Statement]:
         return []
     if not isinstance(data, dict):
         return []
-    entries: list[tuple[object, bool]] = [(data.get("main"), True)]
+    entries: list[tuple[object, bool]] = [(data.get("main"), main)]
     facts = data.get("facts")
     entries += [(f, False) for f in facts] if isinstance(facts, list) else []
     out: list[Statement] = []
@@ -306,7 +347,12 @@ def parse_split(raw: str, *, limit: int = MAX_STATEMENTS) -> list[Statement]:
             continue
         seen.add(key)
         out.append(
-            Statement(text[:MAX_STATEMENT_CHARS], quote[:MAX_QUOTE_CHARS], is_main and not out)
+            Statement(
+                text[:MAX_STATEMENT_CHARS],
+                quote[:MAX_QUOTE_CHARS],
+                is_main and not out,
+                _level(entry.get("relevance")) if relevance else None,
+            )
         )
         if len(out) >= limit:
             break
@@ -315,6 +361,8 @@ def parse_split(raw: str, *, limit: int = MAX_STATEMENTS) -> list[Statement]:
 
 async def split_answer(model: Model, question: str, answer: str) -> list[Statement]:
     """Pick the statements of an answer (step 1).
+
+    Used for a selection ("Check this"). The check of a whole answer uses :func:`list_statements`.
 
     Args:
         model: The local model.
@@ -330,6 +378,229 @@ async def split_answer(model: Model, question: str, answer: str) -> list[Stateme
     )
     raw = await model.chat(_prompt("split.txt"), user, max_tokens=1200)
     return parse_split(raw)
+
+
+def statement_cap(chars: int, ceiling: int) -> int:
+    """Return how many statements (and so searches) one answer gets (FRE-2031).
+
+    3 for a short answer, one more for about each 1,000 characters, and never more than ``ceiling``
+    (the setting ``fact_check_searches_per_answer``, at most 12). The cost of one answer never passes
+    this number times the price of one search.
+
+    Args:
+        chars: The length of the stored answer in characters.
+        ceiling: The most statements for one answer.
+
+    Returns:
+        The cap, at least 1.
+    """
+    return max(1, min(ceiling, MIN_CAP + chars // CHARS_PER_EXTRA))
+
+
+def split_sections(answer: str) -> list[str]:
+    """Cut a long answer into sections of at most ``SECTION_CHARS`` characters, for the list of statements.
+
+    A short answer is one section. A longer one is cut at blank lines, so that a paragraph and its heading stay
+    whole; a paragraph that is longer than a section is cut after a sentence. Every section is a piece of the
+    answer as it is stored, so that a quote is found in it.
+
+    Args:
+        answer: The stored answer. Only its first ``MAX_ANSWER_CHARS`` characters are read.
+
+    Returns:
+        The sections, in order. Empty only for an empty answer.
+    """
+    text = answer[:MAX_ANSWER_CHARS]
+    if len(text) <= SHORT_CHARS:
+        return [text] if text.strip() else []
+    pieces: list[tuple[int, int]] = []
+    start = 0
+    for gap in re.finditer(r"\n{2,}", text):
+        pieces.append((start, gap.start()))
+        start = gap.end()
+    pieces.append((start, len(text)))
+    cut: list[tuple[int, int]] = []
+    for lo, hi in pieces:
+        while hi - lo > SECTION_CHARS:
+            window = text[lo : lo + SECTION_CHARS]
+            stop = max(window.rfind(". "), window.rfind(".\n"), window.rfind("\n"))
+            at = lo + (stop + 1 if stop > SECTION_CHARS // 2 else SECTION_CHARS)
+            cut.append((lo, at))
+            lo = at
+        if hi > lo:
+            cut.append((lo, hi))
+    sections: list[str] = []
+    first = last = None
+    for lo, hi in cut:
+        if first is not None and hi - first > SECTION_CHARS:
+            sections.append(text[first:last])
+            first = None
+        if first is None:
+            first = lo
+        last = hi
+    if first is not None:
+        sections.append(text[first:last])
+    return [section for section in sections if section.strip()]
+
+
+_NUMBER_WORDS = {
+    word: str(n)
+    for n, word in enumerate(
+        "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen "
+        "sixteen seventeen eighteen nineteen twenty".split()
+    )
+}
+
+
+_STOP_WORDS = frozenset(
+    "the and was were that with for from has have are its this these those which who into about than".split()
+)
+
+
+def _words(text: str) -> frozenset[str]:
+    """The words of a statement without stop words, with the number words as digits ("sixteen" is "16")."""
+    found = (_NUMBER_WORDS.get(w, w) for w in re.findall(r"\w+", text.casefold()))
+    return frozenset(w for w in found if (len(w) > 2 and w not in _STOP_WORDS) or w.isdigit())
+
+
+def _same(a: Statement, b: Statement) -> bool:
+    """Tell in code whether two statements say the same fact: the same quote, or the same words and numbers.
+
+    It is strict on purpose: "the first claim stands" and "the second claim stands" are two statements. A fact
+    in other words is found by the dedupe call of :func:`list_statements`.
+    """
+    if _norm(a.quote) == _norm(b.quote):
+        return True
+    wa, wb = _words(a.statement), _words(b.statement)
+    if not wa or not wb or {w for w in wa if w.isdigit()} != {w for w in wb if w.isdigit()}:
+        return False
+    return len(wa & wb) / len(wa | wb) >= DUPLICATE_SHARE
+
+
+def _merge(kept: list[Statement], twin: int, other: Statement) -> None:
+    """Fold ``other`` into ``kept[twin]``: the text of the first stays, the higher relevance and the main flag win."""
+    first = kept[twin]
+    best = min((x.relevance or "act" for x in (first, other)), key=relevance_rank)
+    kept[twin] = Statement(first.statement, first.quote, first.main or other.main, best)
+
+
+def unique_statements(parts: Sequence[Sequence[Statement]]) -> list[Statement]:
+    """Put the statements of the sections in one list and drop the ones that say the same (words and figures)."""
+    kept: list[Statement] = []
+    for part in parts:
+        for statement in part:
+            twin = next((i for i, k in enumerate(kept) if _same(k, statement)), None)
+            if twin is None:
+                kept.append(statement)
+            else:
+                _merge(kept, twin, statement)
+    return kept
+
+
+def parse_same(raw: str, count: int) -> list[list[int]]:
+    """Read the groups of the dedupe prompt: lists of 1-based numbers of statements that are the same fact.
+
+    Args:
+        raw: The text of the model: a JSON object with ``same``.
+        count: How many statements the list holds. A number out of range ends its group.
+
+    Returns:
+        The groups of at least two valid numbers, each in order, with no number twice. Empty when the text is
+        not JSON.
+    """
+    match = re.search(r"\{.*\}", raw, re.DOTALL)
+    if match is None:
+        return []
+    try:
+        data = json.loads(match.group(0))
+    except ValueError:
+        return []
+    groups = data.get("same") if isinstance(data, dict) else None
+    out: list[list[int]] = []
+    used: set[int] = set()
+    for group in groups if isinstance(groups, list) else []:
+        numbers = sorted(
+            {n for n in group if isinstance(n, int) and 1 <= n <= count and n not in used}
+            if isinstance(group, list)
+            else set()
+        )
+        if len(numbers) >= 2:
+            out.append(numbers)
+            used.update(numbers)
+    return out
+
+
+def apply_same(statements: Sequence[Statement], groups: Sequence[Sequence[int]]) -> list[Statement]:
+    """Drop the statements that the model found to say the same as an earlier one.
+
+    The first of a group stays and takes the highest relevance of the group. A group of more than half of
+    the list is not believed and changes nothing.
+    """
+    kept = list(statements)
+    gone: set[int] = set()
+    for group in groups:
+        indexes = [n - 1 for n in group]
+        if len(indexes) > len(kept) // 2:
+            continue
+        for other in indexes[1:]:
+            _merge(kept, indexes[0], kept[other])
+            gone.add(other)
+    return [s for i, s in enumerate(kept) if i not in gone]
+
+
+def order_statements(statements: Sequence[Statement], answer: str) -> list[Statement]:
+    """Order a list for the rounds: the main claim first, then by relevance, then by place in the answer.
+
+    A statement with no relevance reads ``act``. Only one statement keeps the main flag.
+    """
+    head = [s for s in statements if s.main][:1]
+    rest = [s for s in statements if s not in head]
+
+    def place(s: Statement) -> int:
+        found = locate(answer, s.quote)
+        return found[0] if found is not None else len(answer)
+
+    rest.sort(key=lambda s: (relevance_rank(s.relevance or "act"), place(s)))
+    return [*head, *(Statement(s.statement, s.quote, False, s.relevance or "act") for s in rest)]
+
+
+def merge_lists(parts: Sequence[Sequence[Statement]], answer: str) -> list[Statement]:
+    """Make one list from the lists of the sections: no duplicate of words, the most relevant first."""
+    return order_statements(unique_statements(parts), answer)
+
+
+async def list_statements(model: Model, question: str, answer: str) -> list[Statement]:
+    """List the statements of a whole answer, the most relevant first (FRE-2031).
+
+    One call for a short answer. For a long one, one call for each section, and then one list without
+    duplicates: the same words are found in code, and one more call finds the same fact in other words. The
+    model has no thinking and every call waits while a chat turn runs.
+
+    Args:
+        model: The local model.
+        question: The question of the person.
+        answer: The stored answer.
+
+    Returns:
+        The statements: the main claim first when there is one, then by relevance. Empty when the answer holds
+        nothing to check.
+    """
+    sections = split_sections(answer)
+    parts: list[list[Statement]] = []
+    for index, section in enumerate(sections, start=1):
+        note = f"<part>{index} of {len(sections)}</part>\n\n" if len(sections) > 1 else ""
+        user = (
+            f"<question>\n{question[:MAX_QUESTION_CHARS]}\n</question>\n\n"
+            f"{note}<answer>\n{section}\n</answer>"
+        )
+        raw = await model.chat(_prompt("list.txt"), user, max_tokens=2000)
+        parts.append(parse_split(raw, limit=9, relevance=True, main=index == 1))
+    merged = unique_statements(parts)
+    if len(sections) > 1 and len(merged) > 1:
+        numbered = "\n".join(f"{n}. {s.statement}" for n, s in enumerate(merged, start=1))
+        raw = await model.chat(_prompt("dedupe.txt"), numbered, max_tokens=300)
+        merged = apply_same(merged, parse_same(raw, len(merged)))
+    return order_statements(merged, answer)
 
 
 async def write_query(model: Model, statement: str) -> str:
@@ -452,6 +723,8 @@ class _Draft:
     span: tuple[int, int] | None
     chosen: Sequence[Passage]
     runs: list[JudgeRun]
+    cost_usd: float = 0.0
+    seconds: float = 0.0
 
 
 async def _draft(
@@ -466,6 +739,7 @@ async def _draft(
     judge_name: str,
 ) -> _Draft:
     """Steps 3 and 4 for the first judge: the query, the search, the passages and the readings."""
+    started = time.monotonic()
     span = locate(answer, statement.quote)
     query = await write_query(model, statement.statement)
     found = await search(query)
@@ -475,11 +749,12 @@ async def _draft(
         raise SearchUnavailableError("both providers failed")
     chosen = passage_tools.pick(found.hits, statement.statement, query, limit=6, today=today)
     run = await _read(model, judge_name, statement.statement, chosen, limits, counts)
-    return _Draft(statement, span, chosen, [run])
+    return _Draft(statement, span, chosen, [run], found.cost_usd, time.monotonic() - started)
 
 
 async def _item(model: Model, draft: _Draft, counts: Counts) -> ItemResult:
     """Step 5: the verdict of the item, its links and the deciding sentence of a red verdict."""
+    started = time.monotonic()
     deciding = combine(draft.runs)
     result = deciding.verdict
     first_passages = draft.chosen[:3]
@@ -503,6 +778,9 @@ async def _item(model: Model, draft: _Draft, counts: Counts) -> ItemResult:
         found=sentence,
         sources=_chosen_sources(result, first_passages, deciding.first, deciding.limits),
         judges=tuple(draft.runs),
+        relevance=draft.statement.relevance,
+        cost_usd=draft.cost_usd,
+        seconds=round(draft.seconds + time.monotonic() - started, 3),
     )
 
 
@@ -558,6 +836,7 @@ async def _second_pass(second: SecondJudge, drafts: Sequence[_Draft], counts: Co
     for draft in drafts:
         if not draft.chosen:
             continue
+        started = time.monotonic()
         try:
             run = await _read(
                 second.judge,
@@ -572,7 +851,53 @@ async def _second_pass(second: SecondJudge, drafts: Sequence[_Draft], counts: Co
             counts.second_down = (str(exc) or "unavailable")[:64]
             return
         draft.runs.append(run)
+        draft.seconds += time.monotonic() - started
         counts.second_items += 1
+
+
+@dataclass(frozen=True)
+class Guarded:
+    """The result of the privacy guard on a list of statements.
+
+    Attributes:
+        kept: The statements that passed, in order. At most ``want``.
+        private: The statements that the guard dropped.
+        rest: The statements that were not asked, because ``want`` had passed already.
+    """
+
+    kept: list[Statement]
+    private: list[Statement]
+    rest: list[Statement]
+
+
+async def guard_statements(
+    model: Model, statements: Sequence[Statement], private_at: float, want: int
+) -> Guarded:
+    """Run the privacy guard on each statement, in order, until ``want`` of them passed.
+
+    Every statement goes through the guard before any query or any search. A statement at ``private_at`` or
+    more is dropped: it is counted by the caller and its text is never stored. The guard fails closed: a model
+    that gives no valid answer raises, so no search follows.
+
+    Args:
+        model: The local model.
+        statements: The listed statements, the most relevant first.
+        private_at: The probability of yes at which a statement is dropped.
+        want: How many statements the caller can check (the cap of the answer).
+
+    Returns:
+        The statements that passed, the dropped ones and the ones that were not asked.
+    """
+    kept: list[Statement] = []
+    private: list[Statement] = []
+    for index, statement in enumerate(statements):
+        if len(kept) >= want:
+            return Guarded(kept, private, list(statements[index:]))
+        if await model.private(statement.statement) >= private_at:
+            private.append(statement)
+        else:
+            kept.append(statement)
+    return Guarded(kept, private, [])
 
 
 async def check_answer(
@@ -623,7 +948,7 @@ async def check_answer(
     day = today or datetime.now(UTC).date()
     items: list[ItemResult] = []
     drafts: list[_Draft] = []
-    counts.statements = len(statements)
+    counts.statements += len(statements)
 
     async def finish(draft: _Draft) -> None:
         item = await _item(model, draft, counts)
@@ -635,6 +960,7 @@ async def check_answer(
         for statement in statements:
             if private_at is not None and await model.private(statement.statement) >= private_at:
                 counts.private += 1
+                counts.dropped.append(statement)
                 continue
             refused = await budget.reserve()
             if refused is not None:

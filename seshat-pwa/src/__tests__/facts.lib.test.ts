@@ -7,7 +7,7 @@ import type { FactCheck } from '@/lib/facts';
 import { item } from './facts-fake-server';
 
 function check(items: ReturnType<typeof item>[], state: FactCheck['state'] = 'done', id = 'c1'): FactCheck {
-  return { id, message_id: `t-${id}`, state, reason: '', created_at: null, items };
+  return { id, message_id: `t-${id}`, state, reason: '', created_at: null, items, pending: 0, listed: 0, rounds: 0 };
 }
 
 describe('safeHref', () => {
@@ -88,6 +88,50 @@ describe('summaryLine', () => {
     expect(summaryLine(check([], 'running'))).toBeNull();
     expect(summaryLine(check([item('a')], 'running'))).toBe('1 fact · 1 to review');
     expect(summaryLine(check([item('a', { verdict: 'confirmed' })], 'failed'))).toBe('1 fact · confirmed');
+  });
+});
+
+describe('the rounds (FRE-2031)', () => {
+  const rounds = (items: ReturnType<typeof item>[], pending: number, state: FactCheck['state'] = 'running'): FactCheck => ({
+    ...check(items, state),
+    pending,
+  });
+  const three = [item('a', { verdict: 'confirmed' }), item('b', { verdict: 'confirmed' }), item('c', { verdict: 'unclear' })];
+
+  it('says "3 of 9 facts" while the rounds go, also before the first round ends', () => {
+    expect(summaryLine(rounds(three, 6))).toBe('3 of 9 facts');
+    expect(summaryLine(rounds([], 12))).toBe('0 of 12 facts');
+  });
+  it('names the red items during the rounds, and a stop in the middle', () => {
+    expect(summaryLine(rounds([item('a'), item('b', { verdict: 'confirmed' })], 7))).toBe('2 of 9 facts · 1 to review');
+    expect(summaryLine(rounds(three, 6, 'failed'))).toBe('3 of 9 facts · stopped');
+  });
+  it('goes back to the final line when no statement waits', () => {
+    expect(summaryLine(rounds(three, 0))).toBe('3 facts · 2 confirmed · 1 unclear');
+    expect(summaryLine(rounds(three, 0, 'done'))).toBe('3 facts · 2 confirmed · 1 unclear');
+  });
+  it('reads pending, listed, rounds, relevance and round, and never trusts a wrong shape', () => {
+    const parsed = parseSessionFacts({
+      enabled: true,
+      lookup: 'on',
+      limits: { daily_usd: null, paused: null },
+      checks: [
+        {
+          id: 'c1',
+          message_id: 't1',
+          state: 'running',
+          pending: 6,
+          listed: 9,
+          rounds: 1,
+          items: [{ id: 'i1', verdict: 'wrong', relevance: 'core', round: 1 }, { id: 'i2', verdict: 'wrong', relevance: 'huge', round: -2 }],
+        },
+        { id: 'c2', message_id: 't2', state: 'done', pending: 'many', items: [] },
+      ],
+    });
+    expect(parsed.paused).toBeNull();
+    expect(parsed.checks[0]).toMatchObject({ pending: 6, listed: 9, rounds: 1 });
+    expect(parsed.checks[0].items.map((i) => [i.relevance, i.round])).toEqual([['core', 1], [null, null]]);
+    expect(parsed.checks[1]).toMatchObject({ pending: 0, listed: 0, rounds: 0 });
   });
 });
 

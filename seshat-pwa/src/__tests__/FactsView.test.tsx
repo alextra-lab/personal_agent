@@ -55,6 +55,17 @@ describe('FactsView — one conversation', () => {
     expect(within(unsure).getByText(/No page found/)).toBeInTheDocument();
   });
 
+  it('says how far the rounds are, and that a stopped check did not reach the end (FRE-2031)', async () => {
+    fake.checks = [{ id: 'c1', message_id: 't1', state: 'running', pending: 6, items: [item('a', { verdict: 'confirmed' }), item('b'), item('c', { verdict: 'unclear' })] }];
+    const { unmount } = render(<FactsView />);
+    expect(await screen.findByTestId('facts-progress')).toHaveTextContent('3 of 9 facts checked.');
+    expect(screen.getAllByTestId('fact-card')).toHaveLength(1);
+    unmount();
+    fake.checks = [{ ...fake.checks[0], state: 'failed' }];
+    render(<FactsView />);
+    expect(await screen.findByTestId('facts-progress')).toHaveTextContent('3 of 9 facts checked. The check stopped before the end.');
+  });
+
   it('Correct it writes the decision with the found value, shows the result, and Undo reopens the card', async () => {
     seed();
     render(<FactsView />);

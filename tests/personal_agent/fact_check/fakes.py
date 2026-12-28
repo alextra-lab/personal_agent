@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from importlib import resources
 from typing import Any
@@ -26,6 +26,9 @@ class FakeModel:
 
     Attributes:
         split: The JSON text that the split call returns (or a function of the answer).
+        listing: The JSON text that the list call returns, or a function of the user message. ``None``: the
+            text of ``split`` (it has no relevance, so each statement reads ``act``).
+        dedupe: The JSON text that the dedupe call returns.
         query: The query that the query call returns.
         probs: ``{(case_id, passage_number): (supported, contradicted, not_settled)}`` for the judge. A passage
             with no entry reads ``not_settled``.
@@ -35,6 +38,8 @@ class FakeModel:
     """
 
     split: str = '{"main": null, "facts": []}'
+    listing: str | Callable[[str], str] | None = None
+    dedupe: str = '{"same": []}'
     query: str = "invented query words"
     probs: Mapping[tuple[str, int], tuple[float, float, float]] = field(default_factory=dict)
     chat_verdict: str = "contradicted"
@@ -53,6 +58,11 @@ class FakeModel:
         self.chats.append((system, user))
         if system == prompt_text("split.txt"):
             return self.split
+        if system == prompt_text("list.txt"):
+            listing = self.split if self.listing is None else self.listing
+            return listing(user) if callable(listing) else listing
+        if system == prompt_text("dedupe.txt"):
+            return self.dedupe
         if system == prompt_text("query.txt"):
             return self.query
         quote = self.chat_quote

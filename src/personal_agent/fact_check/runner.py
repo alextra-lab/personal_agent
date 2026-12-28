@@ -11,8 +11,17 @@ Rules, decided on the server:
   ``on_demand``. ``off`` runs none.
 * A probe turn, an eval conversation and a conversation of another user are never checked. The check looks
   again when the job starts.
-* The split runs before any row is made. An answer with nothing to check gets a ``done`` row with no item, so
-  that the app can say that the check ran, and when.
+* The list of statements is made before any row is made (FRE-2031): the local model reads the whole answer,
+  section by section when it is long, and lists the statements that can be checked, the most relevant first.
+  The privacy guard then asks about each statement, before any query. An answer with nothing to check gets a
+  ``done`` row with no item, so that the app can say that the check ran, and when.
+* **Rounds of three.** The statements that passed (at most the cap of the answer: 3, one more for about each
+  1,000 characters, at most ``fact_check_searches_per_answer``) are checked three at a time. After each round
+  the items, the list that waits and the round number are stored and the state event goes out. Before the next
+  round the job waits while a chat turn runs (the chat comes first). The list that waits is in the row
+  (``fact_checks.plan``), so a check that a restart, the day limit or a long turn stopped is ``failed`` and goes
+  on at its next statement when "Check this conversation" runs again. It never starts at statement 1 again,
+  and the searches that it made still count against the cap of the answer.
 * A turn that starts first goes first: every model call waits while a chat turn is live, and takes a
   ``BACKGROUND`` slot of the deployment (see :mod:`~personal_agent.fact_check.slm`).
 * A crash or a restart never leaves ``running``: the task sets ``failed`` in its own ``except`` and the start of
@@ -20,8 +29,9 @@ Rules, decided on the server:
 * "Check this conversation" (FRE-2017) queues the old answers of one conversation as jobs of a :class:`Run`.
   They go behind every new answer and every "Check this" (priority), newest first. A waiting answer has no
   row: a restart or the daily limit leaves it unchecked, and the next tap continues. The run checks like the
-  automatic check (privacy guard, 3 statements, judges, daily limit), but the setting ``on_demand`` permits it.
-  It stops for a reason outside the answer (the day is spent, the setting turned off, a service is down).
+  automatic check (the list, the privacy guard, the rounds, the judges, the daily limit when there is one), but
+  the setting ``on_demand`` permits it. It stops for a reason outside the answer (the day is spent, the setting
+  turned off, a service is down).
 * Telemetry: one log line for each check, with counts, seconds and cost. No text of a statement or a source.
 """
 
@@ -31,7 +41,7 @@ import asyncio
 import contextvars
 import itertools
 import time
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -42,6 +52,7 @@ import structlog
 from personal_agent.config import settings
 from personal_agent.fact_check import store
 from personal_agent.fact_check.pipeline import (
+    ROUND_SIZE,
     Counts,
     ItemResult,
     Model,
@@ -49,10 +60,19 @@ from personal_agent.fact_check.pipeline import (
     SecondJudge,
     Statement,
     check_answer,
+    guard_statements,
+    list_statements,
+    relevance_rank,
     split_answer,
+    statement_cap,
 )
 from personal_agent.fact_check.rule import Limits
-from personal_agent.fact_check.slm import ModelUnavailableError, SecondJudgeClient, SlmClient
+from personal_agent.fact_check.slm import (
+    ModelUnavailableError,
+    SecondJudgeClient,
+    SlmClient,
+    wait_for_idle,
+)
 from personal_agent.fact_check.views import check_json
 from personal_agent.telemetry.trace import SystemTraceContext
 
@@ -213,12 +233,16 @@ class DbBudget:
         session_id: UUID,
         trigger: store.Origin = "auto",
         permit: store.Origin | None = None,
+        per_answer: int | None = None,
     ) -> None:
         """Bind the budget to a check row, its owner, its conversation and the kind of check.
 
         ``permit`` is the kind of check that the setting of the user must allow. It is the trigger, unless a
         run of "Check this conversation" checks like the automatic check and the person asked for it.
+        ``per_answer`` is the cap of the answer (see :func:`~personal_agent.fact_check.pipeline.statement_cap`);
+        the setting is the default.
         """
+        self._per_answer = per_answer
         self._check_id = check_id
         self._user_id = user_id
         self._session_id = session_id
@@ -248,7 +272,7 @@ class DbBudget:
             self._check_id,
             self._user_id,
             datetime.now(UTC).date(),
-            per_answer=settings.fact_check_searches_per_answer,
+            per_answer=self._per_answer or settings.fact_check_searches_per_answer,
             daily_usd=settings.fact_check_daily_usd_per_user,
         )
 
@@ -306,13 +330,76 @@ async def _allowed(job: Job) -> bool:
     return await _may_search(job.user_id, _permit(job))
 
 
+def _key(statement: str) -> str:
+    """The form of a statement that two reads of it share: lower case, one space."""
+    return " ".join(statement.split()).casefold()
+
+
+def _keeper(
+    check_id: UUID, user_id: UUID, origin: store.Origin, round_no: int | None
+) -> Callable[[ItemResult], Awaitable[None]]:
+    """Return the function that stores one finished item with the number of its round."""
+
+    async def keep(item: ItemResult) -> None:
+        await store.add_items(check_id, user_id, [item], origin=origin, round_no=round_no)
+
+    return keep
+
+
+async def _make_plan(
+    client: Model, listed: Sequence[Statement], cap: int
+) -> tuple[list[Statement], store.NotChecked]:
+    """Choose the statements to check from the list: the relevance limit, the privacy guard, the cap.
+
+    The list is in order, the main claim first. A statement below the relevance limit
+    (``fact_check_min_relevance``) is left out, but never the main claim. The privacy guard asks about each of
+    the others in order, before any query, until ``cap`` of them passed. The text of a statement that was
+    left out or dropped is not stored: only a count for each reason and relevance.
+
+    Args:
+        client: The local model (the privacy guard).
+        listed: The listed statements.
+        cap: The most statements to check for this answer.
+
+    Returns:
+        The statements to check, and the counts of the others by reason (``cap``, ``private``,
+        ``below_limit``) and relevance. Reasons with no statement are not in the counts.
+    """
+    floor = relevance_rank(settings.fact_check_min_relevance)
+    wanted = [s for s in listed if s.main or relevance_rank(s.relevance or "act") <= floor]
+    below = [s for s in listed if s not in wanted]
+    guarded = await guard_statements(client, wanted, settings.fact_check_private_at, cap)
+    others = {"cap": guarded.rest, "private": guarded.private, "below_limit": below}
+    return guarded.kept, {
+        reason: store.count_by_level(found) for reason, found in others.items() if found
+    }
+
+
+def _add_not_checked(
+    counts: store.NotChecked, reason: str, statements: Sequence[Statement]
+) -> store.NotChecked:
+    """Return ``counts`` with ``statements`` added under ``reason``, by relevance."""
+    merged = {r: dict(levels) for r, levels in counts.items()}
+    levels = merged.setdefault(reason, {})
+    for level, number in store.count_by_level(statements).items():
+        levels[level] = levels.get(level, 0) + number
+    return merged
+
+
 async def run_job(
     job: Job,
     model: Model | None = None,
     search: Any = None,
     second: SecondJudge | None = None,
+    idle: Callable[[], Awaitable[None]] | None = None,
 ) -> str:
     """Run one check from the first read to the last event. It never raises.
+
+    The check of an answer lists its statements once (a selection has one), guards them, stores the list that
+    waits, and then checks it in rounds of three. After each round it stores the items and the list that is
+    left, announces the check and waits for an idle model (a chat turn first). A job for a row that has a list
+    that waits (a check that was stopped) goes on with that list: it lists nothing again and checks no
+    statement twice.
 
     Args:
         job: The job.
@@ -320,6 +407,9 @@ async def run_job(
         search: The search function. Defaults to the web search code.
         second: The second judge. Defaults to the one that the setting names (none when it is empty). It is
             read only when ``model`` is not given.
+        idle: Waits until no chat turn runs. It runs before each round after the first. Defaults to
+            :func:`~personal_agent.fact_check.slm.wait_for_idle`, which gives up after 15 minutes: the job then
+            ends ``failed`` with a ``model_busy`` reason and its list stays, so that a run can go on.
 
     Returns:
         The reason code that ended the job as ``failed``, or an empty string (done, or left alone).
@@ -329,6 +419,10 @@ async def run_job(
     row: store.CheckRow | None = None
     state, reason = "failed", "error"
     announced = job.row_id is not None
+    round_no = 0
+    nothing = False
+    listed: list[Statement] = []
+    plan: list[Statement] = []
     try:
         if job.row_id is not None:
             row = await store.get_check(job.user_id, job.row_id)
@@ -337,12 +431,12 @@ async def run_job(
         answer = await _wait_for_answer(job)
         if answer is None or (answer.channel or "").upper() == "EVAL":
             raise _Stop("no_answer")
+        today = datetime.now(UTC).date()
+        limit = settings.fact_check_daily_usd_per_user
         if job.run is not None:
             # An old answer of a run: no row before it starts. At the limit the day is spent: no row at all,
             # so that a later run can start it. The claim is one statement, so a second tap starts nothing twice.
-            if await store.spent_today(job.user_id, datetime.now(UTC).date()) >= (
-                settings.fact_check_daily_usd_per_user
-            ):
+            if await store.day_is_spent(job.user_id, today, limit):
                 raise _Stop("daily_limit")
             row = await store.begin_run_check(
                 job.session_id, job.message_id, job.user_id, **judge_fields()
@@ -350,10 +444,27 @@ async def run_job(
             if row is None:
                 return ""  # it has a check already, or one runs
         client: Model = model or SlmClient()
-        if job.trigger == "ask":
-            statements = await _selection_statements(client, answer, job)
-        else:
-            statements = await split_answer(client, answer.question, answer.answer)
+        persist = job.trigger != "ask"
+        resumed = job.run is not None and row is not None and row.pending > 0
+        spent = await store.day_is_spent(job.user_id, today, limit)
+        not_checked: store.NotChecked = {}
+        cap = statement_cap(len(answer.answer), settings.fact_check_searches_per_answer)
+        if not persist:
+            plan = await _selection_statements(client, answer, job)
+        elif resumed and row is not None:
+            # A check that was stopped goes on with the list that waits, minus what it checked.
+            have = await store.checked_statements(row.id, job.user_id)
+            plan = [
+                s
+                for s in await store.read_plan(row.id, job.user_id)
+                if _key(s.statement) not in have
+            ]
+            round_no = row.rounds
+            not_checked = row.not_checked or {}
+        elif not spent:
+            listed = await list_statements(client, answer.question, answer.answer)
+            plan, not_checked = await _make_plan(client, listed, cap)
+            counts.private = sum(not_checked.get("private", {}).values())
         if row is None:
             # Also with no statement: the app shows that the check ran, and when (owner, 2026-12-28).
             row = await store.begin_check(
@@ -361,40 +472,90 @@ async def run_job(
             )
         if row is None:
             return ""  # an answer already checked is left alone
-        if statements or job.row_id is not None:
+        check_id = row.id
+        if persist and not resumed and listed:
+            await store.save_plan(
+                check_id, job.user_id, plan, rounds=0, listed=len(listed), not_checked=not_checked
+            )
+        elif resumed and not plan:
+            await store.save_plan(
+                check_id, job.user_id, [], rounds=round_no
+            )  # all of it was checked
+        if listed or plan or spent or job.row_id is not None:
             announced = True
             await _snapshot(job.session_id, job.user_id, job.message_id)
-        if not statements:
+        if spent:
+            counts.reason = "daily_limit"
+        elif not (plan or listed or resumed):
             # The row stays (done, ``nothing_to_check``), and only the end is announced.
             announced = True
-            state, reason = "done", "nothing_to_check"
-        else:
-            spent = await store.spent_today(job.user_id, datetime.now(UTC).date())
-            if spent >= settings.fact_check_daily_usd_per_user:
-                counts.reason = "daily_limit"
-            else:
-                check_id = row.id
-                if second is None and model is None:
-                    second = second_judge(job.session_id)
-
-                async def keep(item: ItemResult) -> None:
-                    await store.add_items(check_id, job.user_id, [item], origin=job.trigger)
-
-                await check_answer(
+            nothing = True
+        elif plan:
+            if second is None and model is None:
+                second = second_judge(job.session_id)
+            search_fn = search or _web_search(job.session_id, job.user_id)
+            budget = DbBudget(
+                check_id,
+                job.user_id,
+                job.session_id,
+                job.trigger,
+                _permit(job),
+                per_answer=cap if persist else None,
+            )
+            wait = idle or wait_for_idle
+            first_round = True
+            while plan:
+                if not first_round:
+                    await wait()  # the chat comes first: no round starts while a turn runs
+                first_round = False
+                batch, rest = plan[:ROUND_SIZE], plan[ROUND_SIZE:]
+                round_no += 1
+                items = await check_answer(
                     client,
-                    search or _web_search(job.session_id, job.user_id),
-                    DbBudget(row.id, job.user_id, job.session_id, job.trigger, _permit(job)),
-                    statements,
+                    search_fn,
+                    budget,
+                    batch,
                     answer.answer,
                     counts,
                     current_limits(),
-                    on_item=keep,
-                    # A selection is the person's own decision (the route asked the guard and the person
-                    # may have confirmed): only the automatic check guards each statement.
-                    private_at=settings.fact_check_private_at if job.trigger == "auto" else None,
+                    on_item=_keeper(
+                        check_id, job.user_id, job.trigger, round_no if persist else None
+                    ),
+                    # The statements passed the privacy guard when the list was made (a selection is the
+                    # person's own decision: the route asked the guard and the person may have confirmed).
+                    private_at=None,
                     judge_name=settings.fact_check_judge_model_key,
                     second=second,
                 )
+                checked = {_key(i.statement) for i in items}
+                plan = [*(s for s in batch if _key(s.statement) not in checked), *rest]
+                if persist:
+                    await store.save_plan(check_id, job.user_id, plan, rounds=round_no)
+                if plan and not counts.reason:
+                    # Another round follows: send what this one found now. The end sends the last state.
+                    await _snapshot(job.session_id, job.user_id, job.message_id)
+                log.info(
+                    "fact_check_round",
+                    session_id=str(job.session_id),
+                    round=round_no,
+                    checked=len(items),
+                    pending=len(plan),
+                    reason=counts.reason,
+                    cost_usd=round(counts.cost_usd, 6),
+                )
+                if counts.reason:
+                    break
+            if counts.reason == "search_limit":
+                # The cap of the answer is used: the statements that wait are counted and not checked.
+                not_checked = _add_not_checked(not_checked, "cap", plan)
+                plan, counts.reason = [], ""
+                if persist:
+                    await store.save_plan(
+                        check_id, job.user_id, plan, rounds=round_no, not_checked=not_checked
+                    )
+        if nothing:
+            state, reason = "done", "nothing_to_check"
+        else:
             state, reason = ("failed", counts.reason) if counts.reason else ("done", "")
     except _Stop as stop:
         state, reason = "failed", stop.reason
@@ -426,6 +587,9 @@ async def run_job(
             judge=settings.fact_check_judge_model_key,
             state=state,
             reason=reason,
+            listed=len(listed),
+            rounds=round_no,
+            pending=len(plan),
             statements=counts.statements,
             searches=counts.searches,
             judge_calls=counts.judge_calls,

@@ -28,7 +28,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from personal_agent.config import settings
 from personal_agent.fact_check import corrections, runner, store
-from personal_agent.fact_check.pipeline import MAX_STATEMENTS
+from personal_agent.fact_check.pipeline import statement_cap
 from personal_agent.fact_check.plain import clean_plain
 from personal_agent.fact_check.quote import spans
 from personal_agent.fact_check.slm import SlmClient
@@ -117,26 +117,35 @@ async def _limits(user_id: UUID) -> dict[str, Any]:
     return {
         "searches_per_answer": settings.fact_check_searches_per_answer,
         "ask_searches_per_day": settings.fact_check_ask_searches_per_day,
+        # ``None``: no daily limit (the trial, FRE-2031). The spend of the day is still counted.
         "daily_usd": cap,
         "spent_usd": round(spent, 6),
-        "paused": "daily_limit" if spent >= cap else None,
+        "paused": "daily_limit" if cap is not None and spent >= cap else None,
     }
 
 
 async def _unchecked(user_id: UUID, session_id: UUID) -> dict[str, Any] | None:
     """The answers of a conversation without a finished check, and the most that checking them can cost.
 
-    The highest cost is the count, times the searches of one answer (at most ``MAX_STATEMENTS`` statements are
-    picked, so no more searches are made), times the price of one search at both providers.
-    ``None`` when the conversation is not the caller's.
+    The highest cost is the sum, over the answers, of the searches that the cap of the answer still allows
+    (3, one more for about each 1,000 characters, at most ``fact_check_searches_per_answer``; an answer that a
+    stop left half checked keeps the searches that it made), times the price of one search at both providers.
+    No more searches are made, because one search checks one statement. ``None`` when the conversation is not
+    the caller's.
     """
-    ids = await store.unchecked_message_ids(session_id, user_id)
-    if ids is None:
+    answers = await store.unchecked_answers(session_id, user_id)
+    if answers is None:
         return None
-    searches = min(settings.fact_check_searches_per_answer, MAX_STATEMENTS)
+    searches = sum(
+        max(
+            statement_cap(a.chars, settings.fact_check_searches_per_answer) - a.searches,
+            0,
+        )
+        for a in answers
+    )
     return {
-        "count": len(ids),
-        "max_usd": round(len(ids) * searches * fact_check_search_price_usd(), 6),
+        "count": len(answers),
+        "max_usd": round(searches * fact_check_search_price_usd(), 6),
     }
 
 

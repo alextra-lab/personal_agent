@@ -28,6 +28,8 @@ from personal_agent.llm_client import (
 )
 from personal_agent.llm_client.concurrency import InferencePriority
 from personal_agent.llm_client.models import Placement
+from personal_agent.llm_client.role_failure_alerts import describe_failure
+from personal_agent.llm_client.types import LLMModelNotServed
 from personal_agent.memory.weight import AssertedBy
 from personal_agent.telemetry import get_logger
 from personal_agent.telemetry.spans import close_root_span, open_root_span
@@ -52,9 +54,25 @@ class ExtractionUnavailable(Exception):
     """
 
 
+#: HTTP statuses of a tunnel or router with no origin behind it (bad gateway, service unavailable,
+#: gateway timeout, and the 52x family of the tunnel). A plain 500 is not among them: a request that
+#: crashes the server is a fault of the capture, and it must reach the counted fallback.
+_NO_ORIGIN_STATUSES = frozenset({502, 503, 504, *range(520, 530)})
+
+
 def _is_server_unavailable(exc: Exception) -> bool:
-    """Return whether ``exc`` means "the local server did not take the call"."""
-    return isinstance(exc, (LLMConnectionError, LLMServerError, InferenceSlotTimeout))
+    """Return whether ``exc`` means "the local server did not take the call".
+
+    A refused connection, a model that the server does not hold, a wait for a slot that ran out,
+    and a 5xx answer of the kind that a tunnel without an origin gives. Any other server error
+    (a plain 500) and a generation timeout are not: they can follow from this capture.
+    """
+    if isinstance(exc, (LLMConnectionError, LLMModelNotServed, InferenceSlotTimeout)):
+        return True
+    if isinstance(exc, LLMServerError):
+        _, status = describe_failure(exc)
+        return status in _NO_ORIGIN_STATUSES
+    return False
 
 
 @dataclass(frozen=True)
@@ -1667,6 +1685,15 @@ async def extract_entities_and_relationships(
         # FRE-2030: a local server that did not take the call is not a fault of the capture. The
         # consolidator keeps the capture open and does not count the attempt.
         if local_placement and _is_server_unavailable(e):
+            if call_stats_sink is not None:
+                call_stats_sink.append(
+                    {
+                        "usage": {},
+                        "reasoning_tokens": None,
+                        "cost_usd": None,
+                        "error_class": type(e).__name__,
+                    }
+                )
             log.warning(
                 "entity_extraction_unavailable",
                 error_type=type(e).__name__,

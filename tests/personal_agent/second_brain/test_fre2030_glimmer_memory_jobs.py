@@ -8,9 +8,11 @@ request leaves the process (``tests/personal_agent/llm_client/wire_harness.py``)
 
 The wire that FRE-2019 measured: reasoning effort low, temperature 1.0, top_p 0.95, top_k 64, a
 system message and a user message, no tools, no response format, the output cap of the deployment
-(16,384), streaming. The runner of that study put the effort in ``chat_template_kwargs`` and used
-the id ``meta-models/muse-glimmer-1.5``; the ``splash_glimmer`` dialect sends the effort at the top
-level, and the catalog id is the one of the Splash server. The two differences are on purpose.
+(16,384), streaming. The wire here is the one of the ``splash_glimmer`` dialect. The runner of that
+study differed in three ways that this test does not settle (the PR body lists them for master): it
+put the effort in ``chat_template_kwargs`` (the dialect sends it at the top level), it used the id
+``meta-models/muse-glimmer-1.5`` (the catalog id is ``unsloth/muse-glimmer-1.5-ud-iq4-xs``), and it
+also sent ``cache_prompt``, ``min_p`` 0.0, ``repetition_penalty`` 1.0 and ``return_progress``.
 """
 
 from __future__ import annotations
@@ -247,6 +249,36 @@ class TestAServerThatDoesNotAnswer:
         with wire_env(catalog, [], catalog.models[KEY].id), self._transport(handle):
             with pytest.raises(ExtractionUnavailable):
                 await extract_entities_and_relationships(_USER, _ASSISTANT)
+
+    @pytest.mark.asyncio
+    async def test_a_plain_500_is_a_counted_fallback(self, catalog: ModelConfig) -> None:
+        """A server that answers 500 to this one request is a fault of the capture, not of the Mac.
+
+        If it were "unavailable", a capture that crashes the server would never be counted and
+        never get its stub Turn, and every pass would stop in front of it for ever.
+        """
+
+        async def handle(_self: Any, request: httpx.Request) -> httpx.Response:
+            return httpx.Response(500, text="template error", request=request)
+
+        with wire_env(catalog, [], catalog.models[KEY].id), self._transport(handle):
+            result = await extract_entities_and_relationships(_USER, _ASSISTANT)
+
+        assert result["summary"] == default_extraction_summary(_USER)
+
+    @pytest.mark.asyncio
+    async def test_the_error_class_reaches_the_call_stats_sink(self, catalog: ModelConfig) -> None:
+        """The eval harnesses still learn the class of an error when they run on the local path."""
+
+        async def handle(_self: Any, request: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("the model server is off", request=request)
+
+        sink: list[dict[str, Any]] = []
+        with wire_env(catalog, [], catalog.models[KEY].id), self._transport(handle):
+            with pytest.raises(ExtractionUnavailable):
+                await extract_entities_and_relationships(_USER, _ASSISTANT, call_stats_sink=sink)
+
+        assert [row["error_class"] for row in sink] == ["LLMConnectionError"]
 
     @pytest.mark.asyncio
     async def test_no_free_slot_raises_extraction_unavailable(self, catalog: ModelConfig) -> None:

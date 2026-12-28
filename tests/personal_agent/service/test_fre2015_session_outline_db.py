@@ -508,3 +508,230 @@ async def test_no_log_line_holds_the_words_of_start_or_of_a_question(
         await outline_executor(ctx=_turn_ctx(TURNS[0]), op="build", items=["A"])
         await outline_executor(ctx=ctx, op="mark", n="1", start=SECRET)
     assert logs and "Wilma" not in json.dumps(logs, default=str)
+
+
+# -- FRE-2026: op=link links the covered items of an existing outline on request -------------------------
+
+
+def _row(turn: str, question: str, minute: int, *, mid_turn: bool = False) -> list[dict[str, Any]]:
+    """The stored rows of one turn: the question (time as the app writes it), and an answer."""
+    stamp = f"2026-12-20T10:{minute % 60:02d}:30.123456+00:00"
+    request = {"role": "user", "content": question, "trace_id": turn, "timestamp": stamp}
+    if mid_turn:
+        return [request]
+    return [request, {"role": "assistant", "content": "An answer.", "trace_id": turn}]
+
+
+async def _store(maker: async_sessionmaker[AsyncSession], session: UUID, rows: list[Any]) -> None:
+    async with maker() as db, db.begin():
+        await db.execute(
+            text("UPDATE sessions SET messages = CAST(:m AS jsonb) WHERE session_id = :s"),
+            {"m": json.dumps(rows), "s": session},
+        )
+
+
+async def _old_outline(
+    maker: async_sessionmaker[AsyncSession], session: UUID = ALICE_SESSION
+) -> None:
+    """An outline as it was before FRE-2024: a bare list, no link, no cursor. Items 1, 1.1 and 3 are covered."""
+    old = [
+        {"text": "Pyramids", "done": True, "sub": [{"text": "Blocks", "done": True}]},
+        {"text": "Nile", "done": False, "sub": []},
+        {"text": "Gods", "done": True, "sub": []},
+    ]
+    async with maker() as db, db.begin():
+        await db.execute(
+            text("UPDATE sessions SET outline = CAST(:o AS jsonb) WHERE session_id = :s"),
+            {"o": json.dumps(old), "s": session},
+        )
+
+
+def _linked_turn(stored: Any) -> list[str | None]:
+    flat: list[str | None] = []
+    for item in stored["items"] if isinstance(stored, dict) else stored:
+        flat.append(item.get("turn"))
+        flat.extend(sub.get("turn") for sub in item["sub"])
+    return flat
+
+
+async def test_step_one_lists_the_items_and_the_questions_of_this_conversation_only(
+    maker: async_sessionmaker[AsyncSession], events: list[dict[str, Any]]
+) -> None:
+    rows: list[Any] = []
+    for i, question in enumerate(
+        [
+            "Make me an outline of ancient Egypt",
+            "",  # a picture only
+            "Pasted text:\n\n" + "line of the paste  with   spaces\n" * 40,
+            "How were the pyramids built?",
+        ],
+        start=1,
+    ):
+        rows += _row(f"fre2026-turn-{i}", question, i)
+    # A message sent during the answer of turn 4: the same turn, so the same number.
+    rows += _row("fre2026-turn-4", "And who did the work", 5, mid_turn=True)
+    await _store(maker, ALICE_SESSION, rows)
+    await _store(maker, ALICE_GROUP, _row("fre2026-other", "A question of ANOTHER conversation", 1))
+    await _old_outline(maker)
+    before = await _stored(maker, ALICE_SESSION)
+
+    result = await outline_executor(ctx=_turn_ctx("fre2026-turn-4"), op="link")
+
+    assert result["items"] == ["1 Pyramids", "1.1 Blocks", "3 Gods"]
+    assert result["questions"][0] == "1 | 2026-12-20 10:01 | Make me an outline of ancient Egypt"
+    assert result["questions"][1] == "2 | 2026-12-20 10:02 | (picture or file only)"
+    pasted = result["questions"][2].split(" | ", 2)[2]
+    assert pasted.startswith("Pasted text: line of the paste with spaces line of the paste")
+    assert len(pasted) == 160 and "\n" not in pasted
+    assert result["questions"][3] == "4 | 2026-12-20 10:04 | How were the pyramids built?"
+    assert len(result["questions"]) == 4  # the message of the same turn is not a fifth question
+    assert (result["page"], result["pages"], result["questions_total"]) == (1, 1, 4)
+    assert "ANOTHER" not in json.dumps(result)
+    assert "Do not show" in result["next_action"]
+    # Step 1 changes nothing and sends no state event.
+    assert await _stored(maker, ALICE_SESSION) == before
+    assert events == []
+
+
+async def test_pages_of_sixty_questions_come_from_the_store(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    rows: list[Any] = []
+    for i in range(1, 131):
+        rows += _row(f"fre2026-p{i:03d}", f"Question {i} " + "z" * 300, i)
+    await _store(maker, ALICE_SESSION, rows)
+    await _old_outline(maker)
+    ctx = _turn_ctx("fre2026-p130")
+    first = await outline_executor(ctx=ctx, op="link")
+    third = await outline_executor(ctx=ctx, op="link", page=3)
+    assert (first["pages"], first["questions_total"], len(first["questions"])) == (3, 130, 60)
+    assert first["questions"][-1].startswith("60 | ") and third["questions"][0].startswith("121 | ")
+    assert len(third["questions"]) == 10 and "page 1 of 3" in first["next_action"]
+    assert max(len(q.split(" | ", 2)[2]) for q in first["questions"]) == 160
+    with pytest.raises(OutlineToolError) as info:
+        await outline_executor(ctx=ctx, op="link", page=4)
+    assert info.value.code == "invalid_arguments"
+
+
+async def test_step_two_stores_the_turns_and_changes_no_item_and_no_check_mark(
+    maker: async_sessionmaker[AsyncSession], events: list[dict[str, Any]]
+) -> None:
+    rows: list[Any] = []
+    for i in range(1, 5):
+        rows += _row(f"fre2026-turn-{i}", f"Question {i}", i)
+    await _store(maker, ALICE_SESSION, rows)
+    await _old_outline(maker)
+    ctx = _turn_ctx("fre2026-turn-4")
+    shown_before = (await outline_executor(ctx=ctx, op="show"))["list"]
+    block_before = await _load_outline_block(_ctx_for_turn(ALICE, ALICE_SESSION))
+    await outline_executor(ctx=ctx, op="link")  # step 1
+    # The conversation grows between the steps: the numbers of the earlier questions stay.
+    await _store(maker, ALICE_SESSION, rows + _row("fre2026-turn-5", "Question 5", 5))
+    done = await outline_executor(
+        ctx=_turn_ctx("fre2026-turn-5"),
+        op="link",
+        pairs=[{"n": "1", "question": 2}, {"n": "1.1", "question": 3}],
+    )
+    assert done["lines"] == ["Linked 1: Pyramids", "Linked 1.1: Blocks", "Not linked 3: Gods"]
+    stored = await _stored(maker, ALICE_SESSION)
+    assert _linked_turn(stored) == ["fre2026-turn-2", "fre2026-turn-3", None, None]
+    assert [(i["text"], i["done"]) for i in stored] == [
+        ("Pyramids", True),
+        ("Nile", False),
+        ("Gods", True),
+    ]
+    assert isinstance(stored, list)  # no cursor was made: the form of an old outline stays
+    assert (await outline_executor(ctx=ctx, op="show"))["list"] == shown_before
+    assert await _load_outline_block(_ctx_for_turn(ALICE, ALICE_SESSION)) == block_before
+    # The app is told with the same state event as for a mark: it shows the links with no reload.
+    assert len(events) == 1 and events[0]["session_id"] == str(ALICE_SESSION)
+    assert [i.get("turn") for i in events[0]["items"]] == ["fre2026-turn-2", None, None]
+    assert events[0]["items"][0]["sub"][0]["turn"] == "fre2026-turn-3"
+    # The next step 1 offers only what is still plain, and `all` offers the rest.
+    assert (await outline_executor(ctx=ctx, op="link"))["items"] == ["3 Gods"]
+    again = await outline_executor(ctx=ctx, op="link", all=True)
+    assert again["items"] == ["1 Pyramids [linked]", "1.1 Blocks [linked]", "3 Gods"]
+    await outline_executor(ctx=ctx, op="link", pairs=[{"n": "1", "question": 4}], all=True)
+    assert _linked_turn(await _stored(maker, ALICE_SESSION))[0] == "fre2026-turn-4"
+
+
+async def test_a_bad_number_is_refused_with_a_clear_text_and_nothing_is_written(
+    maker: async_sessionmaker[AsyncSession], events: list[dict[str, Any]]
+) -> None:
+    rows: list[Any] = []
+    for i in range(1, 4):
+        rows += _row(f"fre2026-turn-{i}", SECRET, i)
+    await _store(maker, ALICE_SESSION, rows)
+    await _store(
+        maker, ALICE_GROUP, [r for i in range(1, 8) for r in _row(f"fre2026-g{i}", "x", i)]
+    )
+    await _old_outline(maker)
+    before = await _stored(maker, ALICE_SESSION)
+    ctx = _turn_ctx("fre2026-turn-3")
+    for pairs, words in (
+        ([{"n": "1", "question": 1}, {"n": "3", "question": 7}], "3 questions"),  # a group number
+        ([{"n": "1", "question": 0}], "3 questions"),
+        ([{"n": "2", "question": 1}], "not covered"),
+        ([{"n": "9", "question": 1}], "no item 9"),
+        ([{"n": "1", "question": 1}, {"n": "1", "question": 2}], "twice"),
+    ):
+        with pytest.raises(OutlineToolError) as info:
+            await outline_executor(ctx=ctx, op="link", pairs=pairs)
+        assert info.value.code == "invalid_arguments" and words in info.value.message
+        assert SECRET not in info.value.message + info.value.next_action
+    assert await _stored(maker, ALICE_SESSION) == before and events == []
+
+
+async def test_a_foreign_conversation_is_never_readable_through_link(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    await _store(maker, ALICE_SESSION, _row("fre2026-a", SECRET, 1))
+    await _old_outline(maker)
+    await outline_executor(ctx=_ctx(BOB, BOB_SESSION), op="build", items=["Bob topic"])
+    for arguments in ({"op": "link"}, {"op": "link", "pairs": [{"n": "1", "question": 1}]}):
+        with pytest.raises(OutlineToolError) as info:
+            await outline_executor(ctx=_ctx(BOB, ALICE_SESSION), **arguments)
+        assert info.value.code == "no_conversation"
+        assert SECRET not in info.value.message + info.value.next_action
+    # Bob has no question of his own stored: his list is empty, and Alice's words are not in it.
+    bob = await outline_executor(ctx=_ctx(BOB, BOB_SESSION), op="link")
+    assert bob["questions"] == [] and SECRET not in json.dumps(bob)
+    assert _linked_turn(await _stored(maker, ALICE_SESSION)) == [None] * 4
+
+
+async def test_a_second_mark_of_a_covered_item_without_a_link_sets_no_link_in_the_store(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    rows: list[Any] = []
+    for i in range(1, 4):
+        rows += _row(f"fre2026-turn-{i}", f"Question {i}", i)
+    await _store(maker, ALICE_SESSION, rows)
+    await _old_outline(maker)
+    await outline_executor(ctx=_turn_ctx("fre2026-turn-3"), op="mark", n="1, 1.1")
+    assert _linked_turn(await _stored(maker, ALICE_SESSION)) == [None] * 4
+    # `start` still names a turn, and an open item still gets the rule.
+    await outline_executor(ctx=_turn_ctx("fre2026-turn-3"), op="mark", n="1, 2", start="question 2")
+    assert _linked_turn(await _stored(maker, ALICE_SESSION)) == [
+        "fre2026-turn-2",
+        None,
+        "fre2026-turn-2",
+        None,
+    ]
+
+
+async def test_no_log_line_holds_the_words_of_a_question_in_link(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    rows: list[Any] = []
+    for i in range(1, 4):
+        rows += _row(f"fre2026-turn-{i}", f"{SECRET} {i}", i)
+    await _store(maker, ALICE_SESSION, rows)
+    await _old_outline(maker)
+    ctx = _turn_ctx("fre2026-turn-3")
+    with structlog.testing.capture_logs() as logs:
+        first = await outline_executor(ctx=ctx, op="link")
+        await outline_executor(ctx=ctx, op="link", pairs=[{"n": "1", "question": 2}])
+        with pytest.raises(OutlineToolError):
+            await outline_executor(ctx=ctx, op="link", pairs=[{"n": "1", "question": 9}], all=True)
+    assert SECRET in json.dumps(first), "the model gets the words; the log does not"
+    assert logs and "Wilma" not in json.dumps(logs, default=str)

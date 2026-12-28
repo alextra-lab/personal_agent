@@ -14,7 +14,7 @@ living outline of FRE-2004. The list is simple on purpose.
 - The program renders the list (Markdown, with a check mark at covered items), not the model.
 - The app shows it in a small tab at the right edge, below the header, only when the conversation has
   an outline. The tab answers a tap, never a swipe.
-- A covered item links to the turn where its subject began (FRE-2024, below). A tap on it goes there.
+- A covered item links to the turn where its subject began (FRE-2024, below). A tap on it goes there. An outline from before gets its links on request, with `op=link` (FRE-2026, below).
 
 ## The link of an item (FRE-2024)
 
@@ -26,13 +26,15 @@ A covered item and a covered sub item can carry `turn`: the `trace_id` of the tu
   number: a model counts badly, and a wrong jump is worse than none.
 - **The rule.** The first turn after the latest earlier `build` or covering `mark` of this conversation.
   With no such point, the turn of the mark. A second mark in the same turn leads to the same place as
-  the first. An item that is covered and linked keeps its link when it is marked again.
+  the first. An item that is covered keeps its link, or its lack of one, when it is marked again.
 - **`start`.** The model may give, as the optional argument `start` of `mark`, the first words of the
   message of the person where the subject began. The program compares them (no case, one space) with
   the start of each question in THIS conversation. One match: that turn. No match or several: the rule.
   `start` is a private argument: no log line and no capture holds it. It counts for the whole call.
 - **`done=false`** removes the link. `change` and `move` keep it. `add` makes an item with none. A mark
   does not set a link when the question of this turn is not stored.
+  A covered item that has no link keeps none when it is marked again (FRE-2026): in an outline from before
+  the rule would name the present turn, which is wrong. Only `start`, or `op=link`, sets a link then.
 - **Where it is kept.** In `sessions.outline`, with no new column. Without a cursor the value is the
   bare list, as before. With one it is `{"items": [...], "cursor": {"last", "since"}}`: the turn of the
   latest build or covering mark, and where the subject of that turn began. `from_stored` reads both.
@@ -64,6 +66,37 @@ A covered item and a covered sub item can carry `turn`: the `trace_id` of the tu
 - A row that can be tapped is 40 px high or more. The whole row is the target. Tab goes from the tab into
   the list, Enter jumps, Escape closes.
 
+## Linking an outline from before, on request (FRE-2026)
+
+An outline that was made before FRE-2024 has covered items with no link. The person asks for the links
+("link my outline", "rebuild the outline with links"), and the model uses `op=link` in two calls. A model
+must read the conversation for it, so there is no script that repairs all outlines. The list does not
+change: no text, no order, no check mark.
+
+1. **`op=link` without `pairs`.** The result holds `items`: the covered items that have no link (all covered
+   items with `all`, marked `[linked]` when they have one). It holds `questions`: for each question of the
+   person in THIS conversation its number, its date and time (UTC) and its first 160 characters on one line
+   (`(picture or file only)` when there is no text). A page holds 60 questions (`page`, from 1). `pages` and
+   `questions_total` say how many there are. The program reads them from the stored messages, so the early part
+   of a long conversation need not be in the view of the model. Nothing is written and no state event is sent.
+2. **`op=link` with `pairs`** (`[{"n": "2.1", "question": 14}, ...]`). The program checks each pair against the
+   same lists (built again from the store) and stores the `trace_id` of that question as the link. An item that
+   the model leaves out stays plain, and the result says so (`Not linked 3: ...`). A bad pair refuses the whole
+   call and nothing is stored: a question outside the list, an item that does not exist, is open, is named twice,
+   or has a link already while `all` is not set. The state event of the outline follows, so the app shows the
+   links with no reload.
+
+- **One number, one turn.** A number counts the turns that have a stored question, oldest first. One turn can
+  hold several questions of the person (a message sent during the answer): only the first counts, as in
+  `session_outline._talk`. The earlier numbers stay the same when the conversation grows.
+- **Private.** The new arguments (`pairs`, `page`, `all`) are private, and so is the result: the log and the
+  capture hold type and length, never a question. No log line and no error text holds a word of a question. The
+  result is kept for the turn only (`result_retention="turn"`).
+- **Bound.** At most 60 questions of 160 characters for each page. The tool bound is 20,000 tokens, so that a full
+  page with accented text is not cut.
+- **The skill** tells the model when to use it, to choose the message where the subject **began**, to read every
+  page first, and to leave a doubtful item out: a wrong link is worse than none.
+
 ## Parts
 
 | Part | Where |
@@ -81,7 +114,7 @@ A covered item and a covered sub item can carry `turn`: the `trace_id` of the tu
 - The value goes with the conversation. A deleted conversation takes it. The retention sweep
   (`SessionRepository.prune_expired`) sets it to `NULL` with the messages.
 - Every statement names the session and its user. A foreign or missing session reads as "not found".
-- The tool masks `text` and `items` in logs and in the capture. No log line holds an item text.
+- The tool masks `text`, `items`, `start`, `pairs`, `page` and `all` in logs and in the capture, and its result in the capture. No log line holds an item text or a question of the person.
 - A worker never holds the tool (`config/governance/tools.yaml`).
 - The text of an item is data. It reaches the model only as the labelled block of the turn context,
   and the person (or the model in this conversation) is its only writer.

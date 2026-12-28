@@ -235,6 +235,11 @@ def _corpus() -> list[str]:
     cases += list(DETECTOR_SAMPLES.values())
     # The unlucky shapes of FRE-1419 and FRE-1799, at a size that the shipper meets in a long traceback.
     cases += [make(20_000) for _shape, make in sorted(records.UNLUCKY.items())]
+    # FRE-1800: the forms of the second review round (an address with no user name, a cut quote, a
+    # safe value before a key) and their unlucky shapes. The script must give the same text.
+    forms = _load("test_fre1800_redaction_forms")
+    cases += forms.PARITY_CASES
+    cases += [make(20_000) for _shape, make in sorted(forms.PARITY_SHAPES.items())]
     return cases
 
 

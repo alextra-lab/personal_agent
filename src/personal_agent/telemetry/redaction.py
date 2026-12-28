@@ -206,6 +206,44 @@ def _is_safe_value(value: str) -> bool:
     return lowered.startswith(_SAFE_VALUE_EXAMPLE_PREFIXES)
 
 
+#: Look-ahead for a value that `_is_safe_value` keeps because of its first characters: an
+#: indirection (`$A`, `${A}`, `<x>`, `%(x)s`, a marker) or a documentation example. It holds the
+#: prefixes that do not start with a letter, and the example words. The prefixes of a lookup in code
+#: (`os.environ`, `getenv(`) are left out on purpose: they are case-sensitive in `_is_safe_value`,
+#: the pattern is not, and the Filebeat port (a regular expression of `goja` with no inline
+#: flags) must give the same text (FRE-1800).
+_SAFE_PREFIX_AHEAD: Final = (
+    "(?:"
+    + "|".join(
+        re.escape(prefix)
+        for prefix in (
+            *(prefix for prefix in _SAFE_VALUE_PREFIXES if not prefix[0].isalpha()),
+            *_SAFE_VALUE_EXAMPLE_PREFIXES,
+        )
+    )
+    + ")"
+)
+
+
+def _is_a_password_not_an_address_part(value: str) -> bool:
+    """Decide whether the text between ``:`` and ``@`` of an address is a password.
+
+    The text may hold ``/`` only after an empty user name (``redis://:pa/ss@host``). What stands
+    before the first ``/`` must not be a port (``http://:8080/path@x``) or the end of an IPv6
+    address (``http://[::1]:9200/path@x``).
+
+    Args:
+        value: The text between the ``:`` and the ``@``.
+
+    Returns:
+        True when the text is read as a password.
+    """
+    head, slash, _tail = value.partition("/")
+    if not slash:
+        return True
+    return not head.isdigit() and not any(char in head for char in ":[]")
+
+
 def _replace_group(
     name: str,
     group: int,
@@ -375,7 +413,7 @@ def _replace_pair(match: re.Match[str]) -> str:
     Returns:
         The match with its value replaced, or the match as it is.
     """
-    group = 4 if match.group(4) is not None else 6
+    group = next(index for index in (4, 6, 8, 10) if match.group(index) is not None)
     value = match.group(group)
     if _ends_in_a_skip_word(match.group(2)):
         return match.group(0)
@@ -470,15 +508,24 @@ _DETECTORS: Final[Detectors] = (
         "connection_string",
         # `{0,31}`, not `*`: an unbounded run was rescanned from every position, which took
         # seconds on a 50 KiB run of name characters (FRE-1419). A scheme is shorter.
-        re.compile(r"\b[a-zA-Z][a-zA-Z0-9+.-]{0,31}://[^\s:/@]+:([^\s@/]+)@"),
-        _replace_group("connection_string", 1),
+        # FRE-1800: the user name may be empty (`redis://:PASSWORD@host`, the usual Redis form).
+        # Only then the password may hold `/` (at most 256 characters after the first one, so a
+        # scan from a `://` stays short): `http://host:8080/path@x` and `ssh://host:org/repo@v1`
+        # have a user name and stay. Group 2 is the password; `_is_a_password_not_an_address_part`
+        # keeps a port or an IPv6 end before the `/`. The loops are possessive.
+        re.compile(
+            r"\b[a-zA-Z][a-zA-Z0-9+.-]{0,31}://([^\s:/@]*+):"
+            r"((?:(?<=://:)[^\s@/]++(?:/[^\s@]{0,256}+)?+|[^\s@/]++))@"
+        ),
+        _replace_group("connection_string", 2, _is_a_password_not_an_address_part),
     ),
     (
         "credential_flag",
         re.compile(
             # `{0,40}`, not `*`: see the note on `connection_string`.
             r"(?i)--[a-z-]{0,40}(?:password|passwd|secret|api-?key|token|access-?key)[=\s]+"
-            r"(['\"]?)([^\s'\"]{4,})\1"
+            # FRE-1800: the closing quote may be missing at the end of the text (a cut value).
+            r"(['\"]?)([^\s'\"]{4,})(?:\1|\s*\Z)"
         ),
         _replace_group("credential_flag", 2),
     ),
@@ -495,7 +542,12 @@ _DETECTORS: Final[Detectors] = (
             # `PASSWORD_FILE`, `token_prefix`): see `_SUFFIX_RUN`. `file` stands for the path
             # rule: a path is not in `_SAFE_VALUE_PREFIXES`.
             r"(" + _SUFFIX_RUN + r")"
-            r"\s*[:=]\s*(['\"]?)([^\s'\",;)}\]]{4,})\2"
+            # FRE-1800: (1) The closing quote may be missing at the end of the text (a cut value).
+            # (2) A value that starts like a safe one (`$A`, `${A}`, `<x>`) ends at `&`, so
+            # `?token=$A&password=x` does not hide the second key: the safe match used to run on to
+            # the next space, and `re.sub` does not read a match again. Other values keep `&`.
+            r"\s*[:=]\s*(['\"]?)((?=" + _SAFE_PREFIX_AHEAD + r")[^\s'\",;)}\]&]*+"
+            r"|[^\s'\",;)}\]]{4,})(?:\2|\s*\Z)"
         ),
         _replace_group("credential_assignment", 3, suffix_group=1),
     ),
@@ -535,7 +587,12 @@ _DETECTORS: Final[Detectors] = (
             # the plain form are then 3 (quote) and 4 (value), those of the escaped form 5 and 6.
             r"(" + _SUFFIX_RUN + r")"
             r"(?:(?:['\"]\]?)?\s*[:=]\s*(['\"])((?:\\.|(?!\3)[^\\\n]){4,}+)\3"
-            r"|\\['\"]\]?\s*[:=]\s*\\(['\"])((?:(?!\\\5)[^\n]){4,}+)\\\5)"
+            r"|\\['\"]\]?\s*[:=]\s*\\(['\"])((?:(?!\\\5)[^\n]){4,}+)\\\5"
+            # FRE-1800: a value cut before its closing quote at the end of the text, plain (groups
+            # 7, 8) and escaped (groups 9, 10). One run without a space or the quote of its own
+            # kind, so a cut sentence after a key word stays: `the "password": "is on the note`.
+            r"|(?:['\"]\]?)?\s*[:=]\s*(['\"])((?:(?!\7)\S){4,}+)\s*\Z"
+            r"|\\['\"]\]?\s*[:=]\s*\\(['\"])((?:(?!\\\9)\S){4,}+)\s*\Z)"
         ),
         _replace_pair,
     ),
@@ -653,7 +710,12 @@ def _redact_value(key: str | None, value: object, keep_email: bool) -> object:
     if isinstance(value, Mapping):
         return {k: _redact_value(k, v, keep_email) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
-        return [_redact_value(None, item, keep_email) for item in value]
+        # FRE-1800: a string item directly under a credential key takes the key (`{"password":
+        # ["x"]}`). A nested list or mapping does not: its own keys decide.
+        return [
+            _redact_value(key if isinstance(item, str) else None, item, keep_email)
+            for item in value
+        ]
     if not isinstance(value, str):
         return value
     if key is not None and _is_credential_key(key) and not _is_safe_value(value):

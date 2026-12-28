@@ -27,6 +27,23 @@ var SAFE_WORDS = {
 var SAFE_PREFIXES = ["os.environ", "os.getenv", "environ[", "getenv(", "process.env", "$", "{", "<",
   "[REDACTED:", "%("];
 var SAFE_EXAMPLE_PREFIXES = ["example", "your", "placeholder", "dummy", "sample", "xxx"];
+// The look-ahead for a value that starts like a safe one, as `_SAFE_PREFIX_AHEAD` in redaction.py:
+// the prefixes that do not start with a letter, and the example words. FRE-1800.
+function escapeRegExp(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+var SAFE_PREFIX_AHEAD = (function () {
+  var parts = [];
+  for (var i = 0; i < SAFE_PREFIXES.length; i++) {
+    if (!/^[A-Za-z]/.test(SAFE_PREFIXES[i])) {
+      parts.push(escapeRegExp(SAFE_PREFIXES[i]));
+    }
+  }
+  for (var j = 0; j < SAFE_EXAMPLE_PREFIXES.length; j++) {
+    parts.push(escapeRegExp(SAFE_EXAMPLE_PREFIXES[j]));
+  }
+  return "(?:" + parts.join("|") + ")";
+})();
 var SCHEMA_WORDS = {
   string: 1, text: 1, str: 1, int: 1, integer: 1, "float": 1, number: 1, "boolean": 1, bool: 1,
   object: 1, array: 1, any: 1, type: 1, value: 1, input: 1, hidden: 1, required: 1, optional: 1
@@ -95,6 +112,27 @@ function groupDetector(name, index, accept, suffixIndex) {
   };
 }
 
+// connection_string (FRE-1800): group 1 is the password after an empty user name (it may hold a `/`),
+// group 2 the password after a user name (it holds none). A value with a `/` is not a password when
+// what stands before the first `/` is a port or the end of an IPv6 address (`http://:8080/path@x`,
+// `http://[::1]:9200/path@x`): the same rule as `_is_a_password_not_an_address_part`.
+function connectionString() {
+  var a = arguments;
+  var whole = a[0];
+  var secret = a[1] !== undefined ? a[1] : a[2];
+  var slash = secret.indexOf("/");
+  if (slash !== -1) {
+    var head = secret.substring(0, slash);
+    if (/^[0-9]+$/.test(head) || /[:\[\]]/.test(head)) {
+      return whole;
+    }
+  }
+  if (isSafeValue(secret)) {
+    return whole;
+  }
+  return replaceGroup("connection_string", whole, secret, whole.lastIndexOf(secret));
+}
+
 function looksLikeBase64Credential(value) {
   return /[0-9+\/=]/.test(value);
 }
@@ -129,7 +167,7 @@ function pairValueIsSecret(keyword, value) {
 function credentialPair() {
   var a = arguments;
   var whole = a[0];
-  var value = a[4] !== undefined ? a[4] : a[6];
+  var value = a[4] !== undefined ? a[4] : (a[6] !== undefined ? a[6] : (a[8] !== undefined ? a[8] : a[10]));
   if (endsInSkipWord(a[2])) {
     return whole;
   }
@@ -404,17 +442,23 @@ var DETECTORS = [
   ["github_pat", /\bgh[pousr]_[A-Za-z0-9]{20,}\b/g, replaceAll("github_pat")],
   ["slack_token", /\bxox[abposr]-[A-Za-z0-9-]{10,}\b/g, replaceAll("slack_token")],
   ["api_key", /\b(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}\b/g, replaceAll("api_key")],
-  ["connection_string", /\b[a-zA-Z][a-zA-Z0-9+.-]{0,31}:\/\/[^\s:\/@]+:([^\s@\/]+)@/g,
-    groupDetector("connection_string", 1)],
+  ["connection_string",
+    // FRE-1800: an empty user name (`redis://:PASSWORD@host`) may be followed by a password with `/`
+    // (at most 256 characters after the first one). With a user name the password holds no `/`.
+    /\b[a-zA-Z][a-zA-Z0-9+.-]{0,31}:\/\/(?::([^\s@\/]+(?:\/[^\s@]{0,256})?)|[^\s:\/@]+:([^\s@\/]+))@/g,
+    connectionString],
   ["credential_flag",
-    /--[a-z-]{0,40}(?:password|passwd|secret|api-?key|token|access-?key)[=\s]+(['"]?)([^\s'"]{4,})\1/gi,
+    /--[a-z-]{0,40}(?:password|passwd|secret|api-?key|token|access-?key)[=\s]+(['"]?)([^\s'"]{4,})(?:\1|\s*$)/gi,
     groupDetector("credential_flag", 2)],
   ["credential_assignment",
     // The suffix run is group 1, the quote group 2 and the value group 3 (FRE-1855).
     new RegExp(
       "(?:password|passwd|pwd|secret|api[_-]?key|apikey|token|access[_-]?key)" +
       "(" + SUFFIX_RUN + ")" +
-      "\\s*[:=]\\s*(['\"]?)([^\\s'\",;)}\\]]{4,})\\2", "gi"),
+      // FRE-1800: the closing quote may be missing at the end of the text, and a value that starts like
+      // a safe one ends at `&` (the same look-ahead as `_SAFE_PREFIX_AHEAD`).
+      "\\s*[:=]\\s*(['\"]?)((?=" + SAFE_PREFIX_AHEAD + ")[^\\s'\",;)}\\]&]*" +
+      "|[^\\s'\",;)}\\]]{4,})(?:\\2|\\s*$)", "gi"),
     groupDetector("credential_assignment", 3, null, 1)],
   ["bearer_token", /\bbearer\s+(?=[^\s'",;)}\[\]]*\d)([^\s'",;)}\[\]]{16,})/gi,
     groupDetector("bearer_token", 1)],
@@ -426,7 +470,11 @@ var DETECTORS = [
       "(password|passwd|pwd|secret_?key|secret|api[_-]?key|apikey|access[_-]?key|token)" +
       "(" + SUFFIX_RUN + ")" +
       "(?:(?:['\"]\\]?)?\\s*[:=]\\s*(['\"])((?:\\\\.|(?!\\3)[^\\\\\\n]){4,})\\3" +
-      "|\\\\['\"]\\]?\\s*[:=]\\s*\\\\(['\"])((?:(?!\\\\\\5)[^\\n]){4,})\\\\\\5)", "gi"),
+      "|\\\\['\"]\\]?\\s*[:=]\\s*\\\\(['\"])((?:(?!\\\\\\5)[^\\n]){4,})\\\\\\5" +
+      // FRE-1800: a value cut before its closing quote at the end of the text: a run with no space
+      // and no quote of its own kind. Plain (groups 7, 8) and escaped (groups 9, 10).
+      "|(?:['\"]\\]?)?\\s*[:=]\\s*(['\"])((?:(?!\\7)\\S){4,})\\s*$" +
+      "|\\\\['\"]\\]?\\s*[:=]\\s*\\\\(['\"])((?:(?!\\\\\\9)\\S){4,})\\s*$)", "gi"),
     credentialPair],
   ["email", /[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, replaceAll("email")]
 ];

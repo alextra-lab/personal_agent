@@ -503,17 +503,26 @@ export function mainItem(check: FactCheck): FactItem {
  * its old items, so the line stays while it runs.
  */
 export function summaryLine(check: FactCheck): string | null {
-  if (check.items.length === 0) return null;
   const n = check.items.length;
-  const noun = n === 1 ? 'fact' : 'facts';
+  if (n === 0) return null;
+  const facts = `${n} ${n === 1 ? 'fact' : 'facts'}`;
   const open = check.items.filter(needsReview).length;
-  if (open > 0) return `${n} ${noun} checked, ${open} to review`;
-  if (check.items.every((i) => i.verdict === 'confirmed')) return `${n} ${noun} checked, all confirmed`;
+  if (open > 0) return `${facts} · ${open} to review`;
+  const confirmed = check.items.filter((i) => i.verdict === 'confirmed').length;
+  if (confirmed === n) return `${facts} · ${n === 1 ? 'confirmed' : 'all confirmed'}`;
   // An item that the person decided is not "unclear" any more: then the plain line stays.
   const unclear = check.items.filter((i) => i.verdict === 'unclear' || i.verdict === 'no_source').length;
-  const confirmed = check.items.filter((i) => i.verdict === 'confirmed').length;
-  if (unclear + confirmed < n) return `${n} ${noun} checked, none to review`;
-  return `${n} ${noun} checked: ${confirmed > 0 ? `${confirmed} confirmed, ` : ''}${unclear} unclear`;
+  if (unclear + confirmed < n) return `${facts} · none to review`;
+  return `${facts}${confirmed > 0 ? ` · ${confirmed} confirmed` : ''} · ${unclear} unclear`;
+}
+
+/** The time of a check, as short as it can be: "21:27" today, "3 Dec" before. */
+export function shortTime(at: number, now: number = Date.now()): string {
+  const d = new Date(at);
+  if (d.toDateString() === new Date(now).toDateString()) {
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  }
+  return `${d.getDate()} ${d.toLocaleString('en-GB', { month: 'short' })}`;
 }
 
 /** The check of one assistant turn. */

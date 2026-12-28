@@ -1,6 +1,6 @@
 /**
- * The line under an answer (FRE-2011): "3 facts checked, 1 to review", "... all confirmed" or
- * "3 facts checked: 2 confirmed, 1 unclear", and when the check ran. It opens the
+ * The line under an answer (FRE-2011): "3 facts · 1 to review · 21:27", "3 facts · all confirmed"
+ * or "3 facts · 2 confirmed · 1 unclear". One short line that never wraps on a phone. It opens the
  * Facts view of the conversation. Plain text, no box. Nothing shows while the check runs or when it found nothing to check.
  */
 
@@ -9,8 +9,7 @@
 import Link from 'next/link';
 
 import { useFacts } from '@/hooks/useSessionFacts';
-import { formatSavedAt } from '@/lib/copy-session';
-import { checkedAt, checkForMessage, needsReview, summaryLine } from '@/lib/facts';
+import { checkedAt, checkForMessage, needsReview, shortTime, summaryLine } from '@/lib/facts';
 import { OkGlyph, UnclearGlyph, WarnGlyph } from './FactIcons';
 
 export function FactsLine({ traceId }: { traceId: string | undefined }) {
@@ -32,7 +31,7 @@ export function FactsLine({ traceId }: { traceId: string | undefined }) {
     <Link
       href={`/facts?session=${encodeURIComponent(facts.sessionId)}`}
       data-testid="facts-line"
-      className="mt-[-6px] -mb-3.5 flex w-fit items-center gap-1.5 py-3.5 text-xs text-ink-muted hover:text-ink"
+      className="mt-[-6px] -mb-3.5 flex w-fit max-w-full items-center gap-1.5 whitespace-nowrap py-3.5 text-xs text-ink-muted hover:text-ink"
     >
       {open ? (
         <span className="text-bad">
@@ -49,7 +48,7 @@ export function FactsLine({ traceId }: { traceId: string | undefined }) {
       )}
       <span>
         {line}
-        {at !== null && ` · ${formatSavedAt(at)}`}
+        {at !== null && ` · ${shortTime(at)}`}
       </span>
     </Link>
   );

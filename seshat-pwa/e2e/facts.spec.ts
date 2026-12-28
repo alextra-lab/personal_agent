@@ -309,7 +309,7 @@ for (const scheme of ['light', 'dark'] as const) {
       await page.goto(CHAT_URL);
       const icon = page.getByTestId('facts-icon');
       await expect(icon).toHaveAttribute('data-state', 'confirmed');
-      await expect(page.getByTestId('facts-line')).toHaveText(/^1 fact checked, all confirmed/);
+      await expect(page.getByTestId('facts-line')).toHaveText(/^1 fact · confirmed/);
       expect((await icon.boundingBox())!.width).toBeGreaterThanOrEqual(44);
       await expect(page.locator('mark.fact-mark')).toHaveCount(0);
       const pageBg = await pageBackground(page);
@@ -345,7 +345,7 @@ for (const scheme of ['light', 'dark'] as const) {
       const link = page.getByRole('link', { name: 'source 1' });
       await expect(link).toHaveAttribute('href', 'https://example.org/tower');
       // The mark of a quote that is inside a link is never placed: the confirmed item has none anyway.
-      await expect(page.getByTestId('facts-line')).toHaveText('3 facts checked, 2 to review');
+      await expect(page.getByTestId('facts-line')).toHaveText(/^3 facts · 2 to review · \d\d:\d\d$/);
       // The touch area of the line is 44 px, and the line does not move the lines around it.
       expect((await page.getByTestId('facts-line').boundingBox())!.height).toBeGreaterThanOrEqual(44);
       const text = (await page.getByTestId('facts-line').locator('span').last().boundingBox())!;
@@ -510,9 +510,14 @@ test('the sign stays when the main fact is not clear, and the page says when the
   await page.goto(CHAT_URL);
   const icon = page.getByTestId('facts-icon');
   await expect(icon).toHaveAttribute('data-state', 'unclear');
-  await expect(page.getByTestId('facts-line')).toHaveText(/^3 facts checked: 2 confirmed, 1 unclear · .+ at \d\d:\d\d$/);
+  await expect(page.getByTestId('facts-line')).toHaveText(/^3 facts · 2 confirmed · 1 unclear · \d\d:\d\d$/);
   const colour = await icon.evaluate((n) => getComputedStyle(n).color);
   expect(contrastRatio(colour, await pageBackground(page))).toBeGreaterThanOrEqual(4.5);
+  // One line, also on a narrow phone.
+  await page.setViewportSize({ width: 360, height: 780 });
+  const row = page.getByTestId('facts-line').locator('span').last();
+  expect((await row.boundingBox())!.height).toBeLessThan(20);
+  expect((await page.getByTestId('facts-line').boundingBox())!.width).toBeLessThan(330);
   await shot(page, 'sign-unclear');
   await icon.click();
   await expect(page.getByTestId('facts-last')).toHaveText(/^Facts checked, the main one is not clear\. Last check .+ at \d\d:\d\d\.$/);

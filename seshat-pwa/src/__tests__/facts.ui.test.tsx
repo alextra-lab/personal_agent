@@ -110,14 +110,14 @@ describe('answer with a check', () => {
   it('marks the statement and shows the line under the answer', () => {
     const { container } = answer(msg(), [doneCheck([wrong, item('b', { verdict: 'confirmed' }), item('c', { verdict: 'confirmed' })])]);
     expect(container.querySelector('mark.fact-mark')!.textContent).toBe('10 years');
-    expect(screen.getByTestId('facts-line')).toHaveTextContent('3 facts checked, 1 to review');
+    expect(screen.getByTestId('facts-line')).toHaveTextContent('3 facts · 1 to review');
     expect(screen.getByTestId('facts-line')).toHaveAttribute('href', '/facts?session=s1');
   });
 
   it('says all confirmed with no mark', () => {
     const { container } = answer(msg(), [doneCheck([item('a', { verdict: 'confirmed' })])]);
     expect(container.querySelector('mark')).toBeNull();
-    expect(screen.getByTestId('facts-line')).toHaveTextContent('1 fact checked, all confirmed');
+    expect(screen.getByTestId('facts-line')).toHaveTextContent('1 fact · confirmed');
   });
 
   it('shows no marks and no line while the answer streams (not complete)', () => {

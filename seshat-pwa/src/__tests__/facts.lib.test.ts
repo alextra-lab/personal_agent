@@ -75,19 +75,19 @@ describe('the sign is always there and says the status of the last check', () =>
 describe('summaryLine', () => {
   it('counts the facts and the open ones', () => {
     const c = check([item('a'), item('b', { verdict: 'confirmed' }), item('c', { verdict: 'confirmed' })]);
-    expect(summaryLine(c)).toBe('3 facts checked, 1 to review');
+    expect(summaryLine(c)).toBe('3 facts · 1 to review');
   });
   it('says all confirmed only when every item is confirmed', () => {
-    expect(summaryLine(check([item('a', { verdict: 'confirmed' })]))).toBe('1 fact checked, all confirmed');
+    expect(summaryLine(check([item('a', { verdict: 'confirmed' })]))).toBe('1 fact · confirmed');
     expect(summaryLine(check([item('a', { verdict: 'confirmed' }), item('b', { verdict: 'unclear' })]))).toBe(
-      '2 facts checked: 1 confirmed, 1 unclear',
+      '2 facts · 1 confirmed · 1 unclear',
     );
   });
   it('says nothing when there are no items, and keeps the line while a check on demand runs again', () => {
     expect(summaryLine(check([]))).toBeNull();
     expect(summaryLine(check([], 'running'))).toBeNull();
-    expect(summaryLine(check([item('a')], 'running'))).toBe('1 fact checked, 1 to review');
-    expect(summaryLine(check([item('a', { verdict: 'confirmed' })], 'failed'))).toBe('1 fact checked, all confirmed');
+    expect(summaryLine(check([item('a')], 'running'))).toBe('1 fact · 1 to review');
+    expect(summaryLine(check([item('a', { verdict: 'confirmed' })], 'failed'))).toBe('1 fact · confirmed');
   });
 });
 

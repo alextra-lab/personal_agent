@@ -593,7 +593,7 @@ class TestModelNotServed:
     def test_a_disabled_model_maps_to_the_same_error(self) -> None:
         """The router on the Mac answers 503 for a configured model that is switched off (live, 2026-12-28)."""
         from personal_agent.llm_client.litellm_client import _map_local_dispatch_error
-        from personal_agent.llm_client.types import LLMModelNotServed
+        from personal_agent.llm_client.types import LLMModelNotServed, LLMServerError
 
         mapped = _map_local_dispatch_error(
             self._unavailable(
@@ -603,6 +603,8 @@ class TestModelNotServed:
         )
         assert isinstance(mapped, LLMModelNotServed)
         assert mapped.model_id == "meta-models/muse-glimmer-1.5"
+        # A failed helper stops its siblings only for a server error (sub_agent.py, FRE-1501).
+        assert isinstance(mapped, LLMServerError)
 
     def test_another_503_stays_a_server_error(self) -> None:
         from personal_agent.llm_client.litellm_client import _map_local_dispatch_error

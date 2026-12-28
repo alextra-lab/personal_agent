@@ -38,7 +38,7 @@ from personal_agent.orchestrator.within_session_compression import compact_turn_
 from tests.personal_agent.llm_client.wire_harness import _sse_reply, wire_env
 
 KEY = "muse-glimmer-1.5"
-#: Simulated seconds per real second in the timeout tests: a 90 s answer takes 0.9 s.
+#: Simulated seconds per real second in the timeout tests: a 65 s answer takes 0.65 s.
 _CLOCK_SCALE = 100.0
 
 _MIDDLE: list[dict[str, Any]] = [
@@ -230,11 +230,11 @@ class TestTheTimeLimits:
         yield patch.object(httpx.AsyncHTTPTransport, "handle_async_request", handle)
 
     @pytest.mark.asyncio
-    async def test_an_answer_after_90_seconds_is_used(self, catalog: ModelConfig) -> None:
-        """The real client waits long enough: a summary after 90 s is used."""
+    async def test_an_answer_after_65_seconds_is_used(self, catalog: ModelConfig) -> None:
+        """The real client waits long enough: a summary after 65 s is used."""
         bodies: list[dict[str, Any]] = []
         with wire_env(catalog, bodies, catalog.models[KEY].id):
-            patches = list(self._slow_transport(90.0))
+            patches = list(self._slow_transport(65.0))
             with patches[0], patches[1]:
                 summary = await compress_turns(
                     _MIDDLE, trace_id="t", max_output_tokens=WITHIN_TURN_SUMMARY_MAX_TOKENS
@@ -285,6 +285,31 @@ class TestAModelThatIsNotServed:
         assert len(failed) == 1
         assert failed[0]["cause"] == "llm_error"
         assert failed[0]["trace_id"] == "t-down"
+
+    @pytest.mark.asyncio
+    async def test_a_model_that_the_server_does_not_serve_gives_the_same_fallback(
+        self, catalog: ModelConfig
+    ) -> None:
+        """The server is up and answers HTTP 404 for the model id: the marker and the cause."""
+
+        async def handle(_self: Any, request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                404, json={"error": {"message": "model not found"}}, request=request
+            )
+
+        bodies: list[dict[str, Any]] = []
+        with wire_env(catalog, bodies, catalog.models[KEY].id):
+            with (
+                structlog.testing.capture_logs() as logs,
+                patch.object(httpx.AsyncHTTPTransport, "handle_async_request", handle),
+            ):
+                summary = await compress_turns(_MIDDLE, trace_id="t-404")
+
+        assert summary == FALLBACK_MARKER
+        failed = [e for e in logs if e["event"] == "context_compression_failed"]
+        assert len(failed) == 1
+        assert failed[0]["cause"] == "llm_error"
+        assert failed[0]["trace_id"] == "t-404"
 
     @pytest.mark.asyncio
     async def test_the_turn_goes_on_with_shortened_results_and_no_summary(

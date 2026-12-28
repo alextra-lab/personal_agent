@@ -514,7 +514,7 @@ class TestNoPaidLimitSetting:
 
 
 # ---------------------------------------------------------------------------
-# 8. The paid compressor reads the history of today
+# 8. The compressor reads the history of today
 # ---------------------------------------------------------------------------
 
 
@@ -585,7 +585,7 @@ class TestPaidCompressorReadsTheHistoryOfToday:
 
 
 class TestThePiecesAreNotReadByThePaidCompressor:
-    """The pieces of earlier results are stored text. The paid compressor never reads them."""
+    """The pieces of earlier results are stored text. The compressor never reads them."""
 
     @pytest.mark.asyncio
     async def test_the_pieces_stay_verbatim_and_out_of_the_compressor_call(

@@ -353,7 +353,7 @@ class TestAcceptedCallSitesStillWork:
     ) -> None:
         """A call-site temperature on an openai_gpt5 deployment (0.0 and 0.2) still travels.
 
-        entity_extraction binds gpt-5.4-mini. The compressor sent 0.2 until FRE-2029.
+        entity_extraction binds gpt-5.4-mini. The compressor sends 0.2 too (FRE-2029).
         """
         captured = await _capture_from_key("gpt-5.4-mini", temperature=temperature)
 

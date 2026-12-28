@@ -588,6 +588,256 @@ def _apply_detectors(value: str, detectors: Detectors = _DETECTORS) -> str:
     return value
 
 
+#: White space of the extra passes: the union of what Python `\s` and ECMAScript `\s` read (Python
+#: holds U+001C to U+001F and U+0085, ECMAScript holds U+FEFF), so that this file and
+#: `config/filebeat/hermes-redact.js` read the same text (FRE-1800).
+_WS: Final = r"\t\n\v\f\r \x1c-\x1f\x85\xa0  -     　﻿"
+
+#: Characters that end the password of an address: white space, `@`, a quote, a comma, `;`, a bracket
+#: or a brace (FRE-1800). `[` and `]` also keep a pass away from a marker.
+_NOT_PASSWORD: Final = _WS + r"@'\"`,;(){}<>\[\]"
+
+#: `scheme://:PASSWORD@host`: an address with an empty user name (the usual Redis form). The password
+#: may hold `/` (at most 256 characters after the first one), and the run is bounded, so a scan from
+#: a `://:` stays short. With a user name the password is read by `connection_string` and holds no
+#: `/`: `ssh://host:org/repo.git@v1` has the same shape as a password with `/`.
+_EMPTY_USER_ADDRESS: Final = re.compile(
+    r"\b[a-zA-Z][a-zA-Z0-9+.-]{0,31}://:"
+    r"([^" + _NOT_PASSWORD + r"/]{1,512}(?:/[^" + _NOT_PASSWORD + r"]{0,256})?)@",
+    re.ASCII,
+)
+
+_ASCII_DIGITS: Final = re.compile(r"[0-9]+")
+
+#: Whole value of a port: up to five digits (`:8080`). A longer number can be a password.
+_PORT: Final = re.compile(r"[0-9]{1,5}")
+
+#: The cut passes read a value cut before its closing quote at the end of the text: the quote, then
+#: a run with no white space and no quote of its own kind (four characters at least), then the end
+#: of the text. One run: a cut sentence after a key word stays (`the "password": "is on the note`).
+_CUT_ASSIGNMENT: Final = re.compile(
+    r"(password|passwd|pwd|secret|api[_-]?key|apikey|token|access[_-]?key)"
+    r"(" + _SUFFIX_RUN + r")"
+    r"[" + _WS + r"]*[:=][" + _WS + r"]*(['\"])((?:(?!\3)[^" + _WS + r"]){4,}+)[" + _WS + r"]*\Z",
+    re.ASCII | re.IGNORECASE,
+)
+
+_CUT_FLAG: Final = re.compile(
+    r"--[a-z-]{0,40}(?:password|passwd|secret|api-?key|token|access-?key)[=" + _WS + r"]+"
+    r"(['\"])((?:(?!\1)[^" + _WS + r"]){4,}+)[" + _WS + r"]*\Z",
+    re.ASCII | re.IGNORECASE,
+)
+
+#: A quoted pair (`"password": "x`, `os.environ["API_KEY"] = "x`) cut before its closing quote.
+#: Plain form: quote in group 3, value in group 4. Escaped form: groups 5 and 6.
+_CUT_PAIR: Final = re.compile(
+    r"(password|passwd|pwd|secret_?key|secret|api[_-]?key|apikey|access[_-]?key|token)"
+    r"(" + _SUFFIX_RUN + r")"
+    r"(?:(?:['\"]\]?)?[" + _WS + r"]*[:=][" + _WS + r"]*(['\"])((?:(?!\3)[^" + _WS + r"]){4,}+)"
+    r"|\\['\"]\]?[" + _WS + r"]*[:=][" + _WS + r"]*\\(['\"])((?:(?!\\\5)[^" + _WS + r"]){4,}+))"
+    r"[" + _WS + r"]*\Z",
+    re.ASCII | re.IGNORECASE,
+)
+
+#: The head of an assignment value: what stands after the key word and the separator, up to `&`, a
+#: quote or a terminator. A value that starts like a safe one (`$A`,
+#: `process.env.T`) or a key that holds no secret (`token_count`) hides the assignment after it,
+#: because `credential_assignment` reads the whole value up to the next white space and keeps it.
+#: This pattern reads only the head, so a kept head never hides the next key.
+_VALUE_HEAD: Final = re.compile(
+    r"(password|passwd|pwd|secret|api[_-]?key|apikey|token|access[_-]?key)"
+    r"(" + _SUFFIX_RUN + r")"
+    r"[" + _WS + r"]*[:=][" + _WS + r"]*(['\"]?)([^" + _WS + r"'\",;)}\]&]*)",
+    re.ASCII | re.IGNORECASE,
+)
+
+#: A decision of an extra pass: the replacement of a span, and where the span ends. None: the match
+#: stays as it is.
+Decision = tuple[str, int] | None
+
+
+def _resume_at(*groups: int) -> Callable[[re.Match[str]], int]:
+    """Build the resume position of a pass: the start of the first of these groups that matched."""
+
+    def resume(match: re.Match[str]) -> int:
+        return next(match.start(group) for group in groups if match.start(group) != -1)
+
+    return resume
+
+
+def _extra_pass(
+    pattern: re.Pattern[str],
+    text: str,
+    decide: Callable[[re.Match[str]], Decision],
+    resume: Callable[[re.Match[str]], int],
+) -> str:
+    """Run one extra pass over a text.
+
+    The pass reads every match. When ``decide`` keeps a match (a safe value, a skip word, a port),
+    the search goes on at ``resume(match)``, inside the match or at the end of a narrow one, so a
+    kept match never hides a secret that stands inside it. Every pattern is bounded, or ends at the
+    end of the text, so a restart costs a bounded run.
+
+    Args:
+        pattern: The pattern of the pass.
+        text: The text, already read by the detectors of ``_DETECTORS``.
+        decide: Returns the replacement text of the span and the end of the span, or None.
+        resume: Gives the position at which the search goes on after a kept match. It is the start
+            of the value, or the end of a head that is read up to `&`.
+
+    Returns:
+        The text with each decided span replaced.
+    """
+    parts: list[str] = []
+    copied = 0
+    position = 0
+    while True:
+        match = pattern.search(text, position)
+        if match is None:
+            break
+        decision = decide(match)
+        if decision is None:
+            position = resume(match)
+            continue
+        replacement, end = decision
+        parts.append(text[copied : match.start()])
+        parts.append(replacement)
+        copied = end
+        position = end
+    parts.append(text[copied:])
+    return "".join(parts)
+
+
+def _marked(match: re.Match[str], group: int, name: str, tail: str = "") -> str:
+    """Return the matched text with one group replaced by a marker.
+
+    Args:
+        match: The match.
+        group: The group that holds the secret.
+        name: The detector name for the marker.
+        tail: Text that stays after the marker, at the end of the replaced span.
+
+    Returns:
+        The text of the match up to the group, the marker, and ``tail``.
+    """
+    return match.string[match.start() : match.start(group)] + _MARKER.format(name=name) + tail
+
+
+def _decide_empty_user_address(match: re.Match[str]) -> Decision:
+    """Redact the password of ``scheme://:PASSWORD@host``, or keep the match."""
+    password = match.group(1)
+    head, slash, _tail = password.partition("/")
+    if slash and (_ASCII_DIGITS.fullmatch(head) or any(char in head for char in ":[]")):
+        return None  # a port or the end of an IPv6 address before the `/`
+    if _PORT.fullmatch(password) or _is_safe_value(password):
+        return None
+    return _marked(match, 1, "connection_string", "@"), match.end()
+
+
+def _decide_cut_assignment(match: re.Match[str]) -> Decision:
+    """Redact a cut ``key="value`` assignment, or keep the match."""
+    if _ends_in_a_skip_word(match.group(2)) or _is_safe_value(match.group(4)):
+        return None
+    return _marked(match, 4, "credential_assignment"), match.end(4)
+
+
+def _decide_cut_flag(match: re.Match[str]) -> Decision:
+    """Redact a cut ``--password 'value`` flag, or keep the match."""
+    if _is_safe_value(match.group(2)):
+        return None
+    return _marked(match, 2, "credential_flag"), match.end(2)
+
+
+def _decide_cut_pair(match: re.Match[str]) -> Decision:
+    """Redact a cut quoted pair, or keep the match."""
+    group = 4 if match.group(4) is not None else 6
+    value = match.group(group)
+    if _ends_in_a_skip_word(match.group(2)) or _is_safe_value(value):
+        return None
+    if not _pair_value_is_secret(match.group(1), value):
+        return None
+    return _marked(match, group, "credential_pair"), match.end(group)
+
+
+_ASSIGNMENT_DETECTOR: Final = next(row for row in _DETECTORS if row[0] == "credential_assignment")
+
+
+def _redact_value_heads(text: str) -> str:
+    """Redact an assignment that a kept assignment before it hides.
+
+    ``token=$A&password=x`` is one value up to the next white space for ``credential_assignment``,
+    and its first character keeps the value. So does a key that holds no secret
+    (``token_count=5&password=x``). This pass reads the head of each value (see ``_VALUE_HEAD``).
+    A head that is kept lets the search go on inside the value. Any other head is read by
+    ``credential_assignment`` itself from the start of the key, as ``main`` reads it.
+
+    Args:
+        text: The text, already read by the detectors of ``_DETECTORS``.
+
+    Returns:
+        The text with each hidden assignment redacted.
+    """
+    _name, assignment, replacer = _ASSIGNMENT_DETECTOR
+
+    def decide(match: re.Match[str]) -> Decision:
+        if _ends_in_a_skip_word(match.group(2)) or _is_safe_value(match.group(4)):
+            return None
+        whole = assignment.match(text, match.start())
+        if whole is None:
+            return None
+        replaced = replacer(whole)
+        if replaced == whole.group(0):
+            return None
+        return replaced, whole.end()
+
+    return _extra_pass(_VALUE_HEAD, text, decide, re.Match.end)
+
+
+def _pass_empty_user_address(value: str) -> str:
+    return _extra_pass(_EMPTY_USER_ADDRESS, value, _decide_empty_user_address, _resume_at(1))
+
+
+def _pass_cut_flag(value: str) -> str:
+    return _extra_pass(_CUT_FLAG, value, _decide_cut_flag, _resume_at(2))
+
+
+def _pass_cut_assignment(value: str) -> str:
+    return _extra_pass(_CUT_ASSIGNMENT, value, _decide_cut_assignment, _resume_at(4))
+
+
+def _pass_cut_pair(value: str) -> str:
+    return _extra_pass(_CUT_PAIR, value, _decide_cut_pair, _resume_at(4, 6))
+
+
+#: The extra passes of FRE-1800: (marker name, pass). They stand after the detectors of
+#: `_DETECTORS` and give the same marker names. What those detectors remove is gone before an extra
+#: pass reads the text, so an extra pass cannot keep a secret that they remove. The list is not part
+#: of the detector table that the Filebeat script mirrors by name (FRE-1854): the script has its own
+#: `EXTRA_PASSES`, in the same order.
+_EXTRA_PASSES: Final[tuple[tuple[str, Callable[[str], str]], ...]] = (
+    ("connection_string", _pass_empty_user_address),
+    ("credential_flag", _pass_cut_flag),
+    ("credential_assignment", _pass_cut_assignment),
+    ("credential_assignment", _redact_value_heads),
+    ("credential_pair", _pass_cut_pair),
+)
+
+
+def _apply_extra_passes(value: str) -> str:
+    """Run the extra passes of FRE-1800 over a text that the detectors of ``_DETECTORS`` read.
+
+    Args:
+        value: The text after ``_apply_detectors``.
+
+    Returns:
+        The text with the four forms redacted: an address with an empty user name, a value cut
+        before its closing quote, and an assignment that a kept value before it hid.
+    """
+    for _name, extra_pass in _EXTRA_PASSES:
+        value = extra_pass(value)
+    return value
+
+
 def detect_secrets(value: str, *, keep_email: bool = False) -> tuple[str, ...]:
     """Return the names of every detector that fires on a string.
 
@@ -611,9 +861,17 @@ def detect_secrets(value: str, *, keep_email: bool = False) -> tuple[str, ...]:
     if len(value) < _MIN_SCAN_LENGTH:
         return ()
     fired: list[str] = []
-    for name, pattern, replacer in _detectors_for(keep_email):
+    detectors = _detectors_for(keep_email)
+    for name, pattern, replacer in detectors:
         if pattern.sub(replacer, value) != value:
             fired.append(name)
+    # The extra passes read the text that the detectors leave (FRE-1800).
+    rest = _apply_detectors(value, detectors)
+    for name, extra_pass in _EXTRA_PASSES:
+        after = extra_pass(rest)
+        if after != rest and name not in fired:
+            fired.append(name)
+        rest = after
     return tuple(fired)
 
 
@@ -634,7 +892,7 @@ def redact_text(value: str, *, keep_email: bool = False) -> str:
     if len(value) < _MIN_SCAN_LENGTH:
         return value
     try:
-        return _apply_detectors(value, _detectors_for(keep_email))
+        return _apply_extra_passes(_apply_detectors(value, _detectors_for(keep_email)))
     except Exception:
         return _ERROR_MARKER
 
@@ -653,7 +911,12 @@ def _redact_value(key: str | None, value: object, keep_email: bool) -> object:
     if isinstance(value, Mapping):
         return {k: _redact_value(k, v, keep_email) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
-        return [_redact_value(None, item, keep_email) for item in value]
+        # FRE-1800: a string item directly under a credential key takes the key (`{"password":
+        # ["x"]}`). A nested list or mapping does not: its own keys decide.
+        return [
+            _redact_value(key if isinstance(item, str) else None, item, keep_email)
+            for item in value
+        ]
     if not isinstance(value, str):
         return value
     if key is not None and _is_credential_key(key) and not _is_safe_value(value):

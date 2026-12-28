@@ -251,6 +251,29 @@ Rules of the wider patterns, and their known limits (FRE-1799):
   follows the body after white space (it reads as one more line).
 - A JWT is found in one pass over a run of token characters and dots, so a long header or
   signature does not lose its tail.
+- **Four more forms (FRE-1800).** The detectors of `_DETECTORS` are unchanged. The forms are
+  extra passes (`_EXTRA_PASSES`) that run after them and give the same marker names, so what the
+  detectors remove is gone before an extra pass reads the text, and a match that an extra pass
+  keeps (a safe value, a skip word, a port) cannot hide a secret that main removes. A kept match
+  does not hide a later one either: the search goes on at the start of the value, or at the end of
+  a head that stops at `&`. The pass list is not in the table that the Filebeat script mirrors by
+  name; the script has the same passes in `EXTRA_PASSES` order (`applyExtraPasses`).
+  (1) `scheme://:PASSWORD@host`, an address with an empty user name (the usual Redis form), loses
+  the password. The password may hold `/` (256 characters after the first one at most) and stops at
+  white space, `@`, a quote, a comma, `;`, a bracket or a brace. A value of up to five digits is a
+  port and stays, and so does a port or an IPv6 end before the `/`. After a user name the password
+  still holds no `/`, because `ssh://host:org/repo.git@v1` has the same shape. (2) A quoted value
+  cut before its closing quote at the end of the text (`password="hunter2hunt`,
+  `{"password": "hunter2hunt`, `--password 'x`) loses the value when it is one run with no space;
+  a cut sentence after a key word stays. (3) String items of a list directly under a credential key
+  (`{"password": ["x"]}`) take the key, as a string does; nested lists and mappings do not (this
+  form has no part in the script, which reads text). (4) A value that starts like a safe one (`$A`,
+  `${A}`, `process.env.T`) or a key that holds no secret (`token_count`) ends at `&`, so
+  `?token=$A&password=x` and `token_count=5&password=x` still lose the second value; a key word
+  inside a kept head (`${X_PASSWORD:-y}`) is not read. The new passes use explicit white space
+  and ASCII digits, because Python and ECMAScript read `\s` and `isdigit()` differently.
+  **Open:** the keys `passwords`, `tokens` and `db.password` are not credential keys; a password
+  with `/` after a user name; a cut value with a space; `token=$A?password=x` (no `&`).
 - **False positive that stays:** a normal sentence such as "The secret: patience" can lose the
   word after the colon. The master's count over 2,270 turns found none.
 

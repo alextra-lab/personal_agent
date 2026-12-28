@@ -226,7 +226,7 @@ it. The model has no off form, so the `worker` mode is effort `low`, not thinkin
 `nemochonk` entry in `config/models.yaml` is a study entry for FRE-1903. The Mac router serves
 the id `nemochonk` behind the same base URL as Qwen4, and no role binds it.
 
-**The third exception is `splash_glimmer` (FRE-2020).** Muse Glimmer 1.5 (INT4-Q4_K) runs on the
+**The third exception is `splash_glimmer` (FRE-2020).** Muse Glimmer 1.5 (UD-IQ4_XS) runs on the
 Splash server (1.9.2) of the owner's Mac, beside Qwen4, behind the same base URL. The server picks
 the model by id. The wire form that was measured: `reasoning_effort` at the TOP level of the body
 (`low`, `medium`, `high`), `temperature` 1.0, `top_p` 0.95, `top_k` 64, streaming, and every tool
@@ -237,7 +237,7 @@ documents that a penalty can make Glimmer write stray call tags and drop tool ca
 modes are `default` medium, `fast` low, `deep` high and `worker` low. The `muse-glimmer-1.5` entry
 is selectable for the primary and no role binds it; `sub_agent` binds `inherit`, so it follows the
 choice in `worker` mode. The picker offers the entry only while `/v1/models` of the server lists
-`meta-models/muse-glimmer-1.5`. A call for a model that the server does not serve gets an HTTP 404,
+`unsloth/muse-glimmer-1.5-ud-iq4-xs`. A call for a model that the server does not serve gets an HTTP 404,
 which the client reports as "the model is not loaded on the model server".
 
 *What Seshat must send back, from the chat template.* The Glimmer template renders the

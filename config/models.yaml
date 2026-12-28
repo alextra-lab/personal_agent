@@ -329,11 +329,11 @@ models:
   muse-glimmer-1.5:
     provider: slm_local
     dialect: splash_glimmer
-    id: "meta-models/muse-glimmer-1.5"
+    id: "unsloth/muse-glimmer-1.5-ud-iq4-xs"
     status: preview
-    summary: "Muse Glimmer 1.5 (INT4), trial as the primary, selectable, no role binds it"
+    summary: "Muse Glimmer 1.5 (UD-IQ4_XS), trial as the primary, selectable, no role binds it"
     context_length: 131072       # the window that the Mac server serves for it
-    quantization: "INT4-Q4_K"
+    quantization: "UD-IQ4_XS"
     min_concurrency: 1
     max_concurrency: 3           # the provider's own cap; Glimmer reads new text about 4x slower
     default_timeout: 600

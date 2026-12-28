@@ -1,6 +1,6 @@
 # SLM server — client semantics for Qwen3.6-35B and Qwen3.8-Flash-Next
 
-> **Status (FRE-1970, 2026-12-23):** this document describes models that are not served now. Both left the catalog. Qwen4-35B-A3B is the served primary.
+> **Status (FRE-1970, 2026-12-23):** this document describes models that are not served now. Both left the catalog. Qwen4-35B-A3B was the served primary. Since FRE-2028 (2026-12-28) the bound primary is Muse Glimmer 1.5, and Qwen4 is the bound `sub_agent`.
 
 > **Source:** measured by the slm_server session against a live server on 2026-09-03/04.
 > llama.cpp build 10770 (pinned, PR #28243), MTP depth 1, temperature 0.
@@ -235,8 +235,9 @@ no `chat_template_kwargs`, `cache_prompt` (Splash caches by itself and ignores i
 `min_p`, penalty or `preserve_thinking`. It accepts no penalty and no `min_p`, because Splash
 documents that a penalty can make Glimmer write stray call tags and drop tool calls. The catalog
 modes are `default` medium, `fast` low, `deep` high and `worker` low. The `muse-glimmer-1.5` entry
-is selectable for the primary and no role binds it; `sub_agent` binds `inherit`, so it follows the
-choice in `worker` mode. The picker offers the entry only while `/v1/models` of the server lists
+is the bound primary since FRE-2028 (2026-12-28, the first trial of the models baseline), and it
+stays selectable. `sub_agent` binds `qwen4-35b-a3b` in `worker` mode, so the helpers and the writer of
+the short versions of tool results run on Qwen4 whatever primary the owner picks. The picker offers the entry only while `/v1/models` of the server lists
 `unsloth/muse-glimmer-1.5-ud-iq4-xs`. A call for a model that the server does not serve gets an HTTP 404,
 which the client reports as "the model is not loaded on the model server".
 
@@ -317,7 +318,7 @@ and fails as `malformed_html` with the cause in the message.
 
 **The `max_tokens >= 4000` floor belongs to Qwen3.6, not to Flash-Next.**
 Flash-Next needs about 1077 tokens for a 600-word answer at `medium` and spends 20-23
-tokens of reasoning on trivial prompts, against Qwen3.6's 143-154. The primary `qwen4-35b-a3b` sets
+tokens of reasoning on trivial prompts, against Qwen3.6's 143-154. The entry `qwen4-35b-a3b` sets
 `max_tokens: 16384` (`config/models.yaml`). The instruct entry was deleted
 (FRE-1445), and a non-thinking preset replaced it, where section 3 says there is no floor problem. Both are safe. Anyone
 citing "4000" against the current model is quoting a retired one.
@@ -414,5 +415,5 @@ only after it has finished, so a failed call never does. Events carry `trigger: 
 one. `prefix_warmup_skipped` names the reason (`start_unchanged`, `start_recorded`, `no_owner`,
 `identity_unavailable`, `eval_stack`, and the older ones). The live check after a deploy that changes
 the start: the `wire_start_hash` of `prefix_warmup_completed` equals the `wire_start_hash` of the
-owner's first `model_call_completed` (deployment `qwen4-35b-a3b`, mode `default`), and that call has a
+owner's first `model_call_completed` (the deployment of the bound primary, mode `default`), and that call has a
 large `cache_read_tokens`.

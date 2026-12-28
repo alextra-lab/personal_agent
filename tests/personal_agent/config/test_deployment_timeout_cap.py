@@ -160,6 +160,17 @@ class TestADefaultAboveItsCeilingIsRefused:
         assert _definition(default_timeout=180, max_timeout=180).max_timeout == 180
 
 
+def _sub_agent_inherits(config: ModelConfig) -> ModelConfig:
+    """The live catalog with ``sub_agent`` bound to ``inherit``, its budget and mode unchanged.
+
+    FRE-2028 binds ``sub_agent`` to a deployment of its own. These two tests state what a
+    ceiling does to a role that follows the primary, so they pin that binding as an input and
+    do not read it from the file.
+    """
+    binding = config.roles["sub_agent"].model_copy(update={"deployment": "inherit"})
+    return config.model_copy(update={"roles": {**config.roles, "sub_agent": binding}})
+
+
 class TestTheLiveCatalog:
     """AC-1 / AC-2 on ``config/models.yaml`` and ``config/model_roles.yaml``, as shipped."""
 
@@ -167,7 +178,8 @@ class TestTheLiveCatalog:
     def test_ac1_sub_agent_on_a_selected_scaleway_primary_times_out_at_180(self, key: str) -> None:
         set_current_selection({"primary": key})
 
-        resolved_key, definition = resolve_role_target("sub_agent", config=load_model_config())
+        config = _sub_agent_inherits(load_model_config())
+        resolved_key, definition = resolve_role_target("sub_agent", config=config)
 
         assert resolved_key == key
         assert definition is not None
@@ -175,7 +187,7 @@ class TestTheLiveCatalog:
 
     def test_ac2_sub_agent_on_an_uncapped_primary_keeps_its_own_budget(self) -> None:
         """The property under test: a primary with no ceiling leaves the role's budget alone."""
-        config = load_model_config()
+        config = _sub_agent_inherits(load_model_config())
         primary_key = resolve_role_model_key("primary")
         assert config.models[primary_key].max_timeout is None, "needs an uncapped primary"
 

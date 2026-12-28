@@ -51,7 +51,6 @@ from tests.personal_agent.llm_client.wire_harness import send_mode, wire_without
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _CATALOG_PATH = _REPO_ROOT / "config" / "models.yaml"
-_ROLES_PATH = _REPO_ROOT / "config" / "model_roles.yaml"
 
 KEY = "muse-glimmer-1.5"
 EXPECTED_EFFORT = {"default": "medium", "fast": "low", "deep": "high", "worker": "low"}
@@ -170,27 +169,28 @@ class TestEntry:
         assert entry.status == "preview"
         assert entry.supports_vision is True
 
-    def test_the_sub_agent_follows_the_choice_in_the_worker_mode(
+    def test_the_worker_mode_exists_for_a_sub_agent_that_follows_the_choice(
         self, real_catalog: ModelConfig
     ) -> None:
-        binding = real_catalog.roles["sub_agent"]
-        assert binding.deployment == "inherit" and binding.mode == "worker"
+        """An ``inherit`` sub_agent asks the choice for ``worker``: Glimmer declares it.
+
+        FRE-2028 binds sub_agent to Qwen4, so the mechanism is not read from the file here.
+        The test states what stays true if the role binds ``inherit`` again.
+        """
+        assert real_catalog.roles["sub_agent"].mode == "worker"
         assert "worker" in real_catalog.models[KEY].modes
 
 
-class TestNoRoleBindingChanged:
-    """AC-2: Glimmer is a choice. Qwen4 stays the bound primary and no binding names Glimmer."""
+class TestTheBindings:
+    """FRE-2028: Glimmer is the bound primary. Qwen4 is the sub agent. The primary stays open."""
 
-    def test_the_primary_stays_qwen4(self, real_catalog: ModelConfig) -> None:
-        assert real_catalog.roles["primary"].deployment == "qwen4-35b-a3b"
+    def test_the_primary_is_glimmer_and_stays_selectable(self, real_catalog: ModelConfig) -> None:
+        assert real_catalog.roles["primary"].deployment == KEY
         assert real_catalog.roles["primary"].open is True
 
-    def test_no_role_binds_it(self, real_catalog: ModelConfig) -> None:
-        assert KEY not in {binding.deployment for binding in real_catalog.roles.values()}
-
-    def test_the_role_file_does_not_name_it(self) -> None:
-        assert KEY not in _ROLES_PATH.read_text()
-        assert "glimmer" not in _ROLES_PATH.read_text().lower()
+    def test_the_sub_agent_is_qwen4_in_the_worker_mode(self, real_catalog: ModelConfig) -> None:
+        binding = real_catalog.roles["sub_agent"]
+        assert binding.deployment == "qwen4-35b-a3b" and binding.mode == "worker"
 
     def test_the_picker_offers_it_for_the_primary_when_the_server_serves_it(
         self, real_catalog: ModelConfig

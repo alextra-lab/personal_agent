@@ -106,6 +106,24 @@ class _Store:
         return patcher
 
 
+def _catalog_with_sub_agent(deployment: str) -> Any:
+    """The real catalog with a local ``reader-model`` added, and ``sub_agent`` bound to ``deployment``."""
+    from personal_agent.config.model_loader import load_model_config
+
+    config = load_model_config()
+    local_key = next(
+        key
+        for key, definition in config.models.items()
+        if config.placement_of(key).value == "local" and not definition.input_cost_per_token
+    )
+    models = {**config.models, "reader-model": config.models[local_key]}
+    roles = {
+        **config.roles,
+        "sub_agent": config.roles["sub_agent"].model_copy(update={"deployment": deployment}),
+    }
+    return config.model_copy(update={"models": models, "roles": roles})
+
+
 async def _join() -> None:
     task = tool_result_versions._task
     if task is not None:
@@ -130,6 +148,118 @@ class TestWriterStarts:
             await asyncio.sleep(0)
         factory.assert_not_called()
         assert store.written == []
+
+    async def test_the_writer_takes_the_deployment_of_the_sub_agent_role(self) -> None:
+        """FRE-2028: a local primary gates the start, and the role ``sub_agent`` names the model."""
+        store = _Store(_rows(1), [_exchange(1)])
+        call = AsyncMock(return_value=VersionReply("price: 5", "stop", 20))
+        reader = ActiveDeployment("local-reader", True, 131_072, 16_384)
+        by_role = {"primary": _LOCAL, "sub_agent": reader}
+        with (
+            store.patch(),
+            patch.object(
+                tool_result_versions,
+                "resolve_active_deployment",
+                side_effect=lambda role="primary", **_kw: by_role[role],
+            ),
+            patch.object(tool_result_versions, "_model_call", return_value=call) as model_call,
+        ):
+            schedule_version_writer(_SESSION, "t1")
+            await _join()
+        model_call.assert_called_once_with("local-reader")
+        assert [(t, v) for t, _, v in store.written] == [("t1", "price: 5")]
+
+    @pytest.mark.parametrize(
+        "primary,reader",
+        [
+            (_PAID, _LOCAL),
+            (_LOCAL, _PAID),
+            (_LOCAL, None),
+            (None, _LOCAL),
+        ],
+        ids=["paid-primary", "paid-reader", "unresolved-reader", "unresolved-primary"],
+    )
+    async def test_a_paid_or_unresolved_primary_or_reader_starts_nothing(
+        self, primary: ActiveDeployment | None, reader: ActiveDeployment | None
+    ) -> None:
+        """FRE-2028: both deployments must be local. No task, no client."""
+        by_role = {"primary": primary, "sub_agent": reader}
+        factory = MagicMock()
+        with (
+            patch.object(
+                tool_result_versions,
+                "resolve_active_deployment",
+                side_effect=lambda role="primary", **_kw: by_role[role],
+            ),
+            patch("personal_agent.llm_client.factory.get_llm_client_for_key", factory),
+        ):
+            schedule_version_writer(_SESSION, "t1")
+            assert tool_result_versions._task is None
+        factory.assert_not_called()
+
+    async def test_with_sub_agent_inherit_the_writer_calls_the_primary(self) -> None:
+        """FRE-2028: the real resolver, a catalog whose ``sub_agent`` binds ``inherit``."""
+        store = _Store(_rows(1), [_exchange(1)])
+        call = AsyncMock(return_value=VersionReply("price: 5", "stop", 20))
+        config = _catalog_with_sub_agent("inherit")
+        with (
+            store.patch(),
+            patch("personal_agent.config.model_loader.load_model_config", return_value=config),
+            patch.object(tool_result_versions, "_model_call", return_value=call) as model_call,
+        ):
+            schedule_version_writer(_SESSION, "t1")
+            await _join()
+        model_call.assert_called_once_with(config.roles["primary"].deployment)
+
+    async def test_with_sub_agent_bound_the_writer_calls_that_deployment_not_the_primary(
+        self,
+    ) -> None:
+        """FRE-2028: the real resolver. The role names a deployment other than the primary."""
+        store = _Store(_rows(1), [_exchange(1)])
+        call = AsyncMock(return_value=VersionReply("price: 5", "stop", 20))
+        config = _catalog_with_sub_agent("reader-model")
+        assert config.roles["primary"].deployment != "reader-model"
+        with (
+            store.patch(),
+            patch("personal_agent.config.model_loader.load_model_config", return_value=config),
+            patch.object(tool_result_versions, "_model_call", return_value=call) as model_call,
+        ):
+            schedule_version_writer(_SESSION, "t1")
+            await _join()
+        model_call.assert_called_once_with("reader-model")
+
+    async def test_on_the_shipped_bindings_the_writer_calls_the_deployment_of_the_sub_agent(
+        self,
+    ) -> None:
+        """FRE-2028, no patch on the resolver: the real files give the model of the role."""
+        from personal_agent.config.model_loader import resolve_role_target
+
+        store = _Store(_rows(1), [_exchange(1)])
+        call = AsyncMock(return_value=VersionReply("price: 5", "stop", 20))
+        reader_key, _ = resolve_role_target("sub_agent")
+        primary_key, _ = resolve_role_target("primary")
+        with (
+            store.patch(),
+            patch.object(tool_result_versions, "_model_call", return_value=call) as model_call,
+        ):
+            schedule_version_writer(_SESSION, "t1")
+            await _join()
+        model_call.assert_called_once_with(reader_key)
+        assert reader_key == "qwen4-35b-a3b" and primary_key == "muse-glimmer-1.5"
+
+    async def test_on_the_shipped_bindings_a_paid_selection_starts_no_writer(self) -> None:
+        """FRE-2028, no patch on the resolver: the gate reads the primary of the turn."""
+        from personal_agent.config.selection import reset_current_selection, set_current_selection
+
+        factory = MagicMock()
+        token = set_current_selection({"primary": "claude_sonnet"})
+        try:
+            with patch("personal_agent.llm_client.factory.get_llm_client_for_key", factory):
+                schedule_version_writer(_SESSION, "t1")
+                assert tool_result_versions._task is None
+        finally:
+            reset_current_selection(token)
+        factory.assert_not_called()
 
     async def test_an_unresolved_deployment_gets_no_writer(self) -> None:
         """A deployment that cannot be resolved reads as paid."""
@@ -349,7 +479,7 @@ class TestNewTurnCancelsTheWriter:
 
 @pytest.mark.asyncio
 class TestTheCallToTheModel:
-    """The call is a local call of the primary deployment, in mode worker, at background rank."""
+    """The call is a local call of the deployment of the role sub_agent, in mode worker, at background rank."""
 
     async def test_the_call_asks_for_the_worker_mode_background_rank_and_no_session(self) -> None:
         """No tool, no session header, no retry, the output limit of 2,000 tokens."""

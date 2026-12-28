@@ -8,7 +8,7 @@ it is wrong.
 
 The stack: two gateways (control and treatment), Postgres, Neo4j, Elasticsearch and Redis, all with
 the `-eval` names. It calls the local model server (Splash) at `http://host.docker.internal:8000/v1`.
-Model name: `unsloth/qwen4-35b-a3b` (the catalog entry of the primary). Port 8502 is the engine. Never
+Model names: `unsloth/muse-glimmer-1.5-ud-iq4-xs` (the catalog entry of the primary) and `unsloth/qwen4-35b-a3b` (the `sub_agent` role, FRE-2028). Port 8502 is the engine. Never
 use it.
 
 ## What is in the repo
@@ -102,7 +102,7 @@ Docker Desktop. The project name is `seshat-eval-mac`.
    is control, `http://localhost:9003` is treatment.
 8. **The model (AC-2).** After the first turn, read the gateway log:
    `docker logs cloud-sim-seshat-gateway-control 2>&1 | grep model_call_started`. The `endpoint` field
-   must read `http://host.docker.internal:8000/v1`, and the model must be `unsloth/qwen4-35b-a3b`. If
+   must read `http://host.docker.internal:8000/v1`, and the model of a primary call must be `unsloth/muse-glimmer-1.5-ud-iq4-xs` (a sub-agent call reads `unsloth/qwen4-35b-a3b`). If
    the container cannot reach Splash, test from inside it:
    `docker exec cloud-sim-seshat-gateway-control python -c "import urllib.request as u; print(u.urlopen('http://host.docker.internal:8000/v1/models', timeout=5).status)"`.
 9. **Isolation (AC-4).** Put `EVAL_ISOLATION_PROBE_TARGETS` (comma-separated `label=host:port`, the

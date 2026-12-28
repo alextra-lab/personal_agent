@@ -261,14 +261,15 @@ async def test_a_confirmed_main_claim_gives_the_green_icon(
     assert _events[-1]["icon"] == "green" and _events[-1]["open_count"] == 0
 
 
-async def test_an_answer_with_nothing_to_check_leaves_no_row(
+async def test_an_answer_with_nothing_to_check_keeps_a_done_row_with_no_item(
     maker: async_sessionmaker[AsyncSession],
 ) -> None:
     uid = await _user(maker)
     await _set_lookup(uid, "on")
     sid = await _session(maker, uid, "Good morning!")
     await runner.run_job(runner.Job(sid, uid, TRACE, "auto"), FakeModel(), _search(WRONG))
-    assert await store.checks_with_items(uid) == []
+    rows = await store.checks_with_items(uid)
+    assert [(c.state, c.reason, items) for c, items in rows] == [("done", "nothing_to_check", [])]
 
 
 async def test_the_same_answer_is_never_checked_twice_by_itself(

@@ -1,5 +1,6 @@
 /**
- * The line under an answer (FRE-2011): "3 facts checked, 1 to review" or "... all confirmed". It opens the
+ * The line under an answer (FRE-2011): "3 facts checked, 1 to review", "... all confirmed" or
+ * "3 facts checked: 2 confirmed, 1 unclear", and when the check ran. It opens the
  * Facts view of the conversation. Plain text, no box. Nothing shows while the check runs or when it found nothing to check.
  */
 
@@ -8,8 +9,9 @@
 import Link from 'next/link';
 
 import { useFacts } from '@/hooks/useSessionFacts';
-import { checkForMessage, needsReview, summaryLine } from '@/lib/facts';
-import { OkGlyph, WarnGlyph } from './FactIcons';
+import { formatSavedAt } from '@/lib/copy-session';
+import { checkedAt, checkForMessage, needsReview, summaryLine } from '@/lib/facts';
+import { OkGlyph, UnclearGlyph, WarnGlyph } from './FactIcons';
 
 export function FactsLine({ traceId }: { traceId: string | undefined }) {
   const facts = useFacts();
@@ -19,6 +21,7 @@ export function FactsLine({ traceId }: { traceId: string | undefined }) {
   const line = summaryLine(check);
   if (line === null) return null;
 
+  const at = check.state === 'running' ? null : checkedAt(check);
   const open = check.items.some(needsReview);
   const confirmed = !open && check.items.every((i) => i.verdict === 'confirmed');
 
@@ -39,8 +42,13 @@ export function FactsLine({ traceId }: { traceId: string | undefined }) {
         <span className="text-ok">
           <OkGlyph size={14} />
         </span>
-      ) : null}
+      ) : (
+        <span className="text-warn">
+          <UnclearGlyph size={14} />
+        </span>
+      )}
       <span>{line}</span>
+      {at !== null && <span data-testid="facts-line-time">· {formatSavedAt(at)}</span>}
     </Link>
   );
 }

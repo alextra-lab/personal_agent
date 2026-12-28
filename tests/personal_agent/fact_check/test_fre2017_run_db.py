@@ -471,20 +471,22 @@ async def test_an_answer_with_nothing_to_check_is_marked_done_once_and_is_not_un
     rows = await store.checks_with_items(uid, session_id=sid)
     assert [(c.state, c.reason, i) for c, i in rows] == [("done", "nothing_to_check", [])] * 2
     assert await store.unchecked_message_ids(sid, uid) == []
-    assert _events == []  # no grey icon for an answer that has nothing to check
+    # The end is announced, and never a running check: the app shows "checked" with the time.
+    assert [e["state"] for e in _events] == ["done", "done"]
     splits = len(model.chats)
     await runner.run_job(_job(sid, uid, OLD), model, _search(WRONG))
     assert len(model.chats) == splits  # not split again
 
 
-async def test_the_automatic_check_of_an_answer_with_nothing_to_check_still_leaves_no_row(
+async def test_the_automatic_check_of_an_answer_with_nothing_to_check_keeps_its_row_too(
     maker: async_sessionmaker[AsyncSession],
 ) -> None:
     uid = await _user(maker)
     await _set_lookup(uid, "on")
     sid = await _conversation(maker, uid, [(OLD, "Good morning!")])
     await runner.run_job(runner.Job(sid, uid, OLD, "auto"), FakeModel(), _search(WRONG))
-    assert await store.checks_with_items(uid, session_id=sid) == []
+    rows = await store.checks_with_items(uid, session_id=sid)
+    assert [(c.state, c.reason, items) for c, items in rows] == [("done", "nothing_to_check", [])]
 
 
 # -- no text in a log line (criterion 7) -----------------------------------------------------------------------------

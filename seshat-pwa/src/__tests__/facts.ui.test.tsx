@@ -85,11 +85,17 @@ describe('header icon', () => {
     expect(icon.dataset.state).toBe('confirmed');
     expect(icon).toHaveAttribute('aria-label', 'Main facts confirmed');
   });
-  it('shows nothing without items, and nothing with the switch off (no context)', () => {
-    show([doneCheck([])]);
-    expect(screen.queryByTestId('facts-icon')).toBeNull();
+  it('shows nothing with the switch off (no context)', () => {
     render(<FactsHeaderIcon />);
     expect(screen.queryByTestId('facts-icon')).toBeNull();
+  });
+  it('is there with no check, and after a check with no fact', () => {
+    const { unmount } = show([]);
+    expect(screen.getByTestId('facts-icon')).toHaveAttribute('data-state', 'idle');
+    expect(screen.getByTestId('facts-icon')).toHaveAccessibleName('No facts check yet');
+    unmount();
+    show([doneCheck([])]);
+    expect(screen.getByTestId('facts-icon')).toHaveAttribute('data-state', 'nothing');
   });
 });
 

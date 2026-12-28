@@ -113,7 +113,7 @@ async function setup(page: Page, fake: Fake, opts: { title?: string } = {}): Pro
   );
   await page.route(`${BACKEND}/chat/stream`, (route) => route.fulfill({ status: 200, body: '' }));
   let polls = 0;
-  const wire = (state: string, items: Item[]) => ({ id: 'c1', session_id: TEST_SESSION, message_id: 'trace-1', state, reason: '', searches: 1, items });
+  const wire = (state: string, items: Item[]) => ({ id: 'c1', session_id: TEST_SESSION, message_id: 'trace-1', state, reason: '', searches: 1, created_at: now, finished_at: state === 'done' ? now : null, items });
   await page.route(`${BACKEND}/api/facts**`, async (route) => {
     const req = route.request();
     const url = new URL(req.url());
@@ -309,7 +309,7 @@ for (const scheme of ['light', 'dark'] as const) {
       await page.goto(CHAT_URL);
       const icon = page.getByTestId('facts-icon');
       await expect(icon).toHaveAttribute('data-state', 'confirmed');
-      await expect(page.getByTestId('facts-line')).toHaveText('1 fact checked, all confirmed');
+      await expect(page.getByTestId('facts-line')).toHaveText(/^1 fact checked, all confirmed/);
       expect((await icon.boundingBox())!.width).toBeGreaterThanOrEqual(44);
       await expect(page.locator('mark.fact-mark')).toHaveCount(0);
       const pageBg = await pageBackground(page);
@@ -497,6 +497,34 @@ test('settings: "Check facts on the internet" with three choices', async ({ page
     expect((await radio.locator('xpath=ancestor::label').boundingBox())!.height).toBeGreaterThanOrEqual(44);
   }
   await shot(page, 'light-9-settings');
+});
+
+test('the sign stays when the main fact is not clear, and the page says when the check ran', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const fake = makeFake([
+    item('a', '10 years', { verdict: 'unclear', found: null, main: true }),
+    item('b', '1931', { verdict: 'confirmed', found: null }),
+    item('c', 'World Fair of 1889', { verdict: 'confirmed', found: null }),
+  ]);
+  await setup(page, fake);
+  await page.goto(CHAT_URL);
+  const icon = page.getByTestId('facts-icon');
+  await expect(icon).toHaveAttribute('data-state', 'unclear');
+  await expect(page.getByTestId('facts-line')).toHaveText(/^3 facts checked: 2 confirmed, 1 unclear· .+ at \d\d:\d\d$/);
+  const colour = await icon.evaluate((n) => getComputedStyle(n).color);
+  expect(contrastRatio(colour, await pageBackground(page))).toBeGreaterThanOrEqual(4.5);
+  await shot(page, 'sign-unclear');
+  await icon.click();
+  await expect(page.getByTestId('facts-last')).toHaveText(/^Facts checked, the main one is not clear\. Last check .+ at \d\d:\d\d\.$/);
+  await shot(page, 'sign-view');
+});
+
+test('the sign is there before any check, in grey', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await setup(page, makeFake([]));
+  await page.goto(CHAT_URL);
+  await expect(page.getByTestId('facts-icon')).toHaveAttribute('data-state', 'idle');
+  await shot(page, 'sign-idle');
 });
 
 for (const mode of ['404', 'off'] as const) {

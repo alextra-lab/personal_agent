@@ -88,15 +88,37 @@ def wire_env(catalog: ModelConfig, bodies: list[dict[str, Any]], model_id: str) 
         yield
 
 
-async def send_mode(catalog: ModelConfig, key: str, mode: str) -> dict[str, Any]:
-    """Send one request to a catalog entry in a named mode and return the wire body."""
+async def send_mode(
+    catalog: ModelConfig,
+    key: str,
+    mode: str,
+    *,
+    messages: list[dict[str, Any]] | None = None,
+    tools: list[dict[str, Any]] | None = None,
+    system_prompt: str | None = None,
+) -> dict[str, Any]:
+    """Send one request to a catalog entry in a named mode and return the wire body.
+
+    Args:
+        catalog: The catalog to serve to the factory.
+        key: The deployment key.
+        mode: The catalog mode to request.
+        messages: The messages to send; one user message "hello" when omitted.
+        tools: OpenAI-format tool definitions to send, or ``None`` for none.
+        system_prompt: A system prompt to send, or ``None``.
+
+    Returns:
+        The JSON body that the stubbed transport received.
+    """
     bodies: list[dict[str, Any]] = []
     model_id = catalog.models[key].id
     with wire_env(catalog, bodies, model_id):
         client = get_llm_client_for_key(key, budget_role="main_inference", mode=mode)
         await client.respond(
             role=ModelRole.PRIMARY,
-            messages=[{"role": "user", "content": "hello"}],
+            messages=messages if messages is not None else [{"role": "user", "content": "hello"}],
+            tools=tools,
+            system_prompt=system_prompt,
             trace_ctx=SystemTraceContext.new("fre1909"),
         )
     assert len(bodies) == 1

@@ -299,6 +299,76 @@ models:
     tool_calling_strategy: "native"
     endpoint: "https://slm.example.com/v1"
 
+  # ── Muse Glimmer 1.5 (FRE-2020, a trial as the primary) ─────────────────────────────
+  # SELECTABLE, NOT BOUND. Qwen4 stays the bound primary and no role binding changes: a change
+  # of the `primary` binding would switch every user before a measurement. The model picker offers
+  # this entry for the primary only when `/v1/models` of the Mac server lists its id. `sub_agent`
+  # binds `inherit` with mode `worker`, so it follows the choice (mode `worker`, effort low). The
+  # other background roles name their own deployments and stay where they are.
+  #
+  # Splash 1.9.2 on the owner's Mac serves this model beside Qwen4, behind the same base URL, and
+  # picks the model by id. The wire form that was measured, and that the `splash_glimmer` dialect
+  # sends: `reasoning_effort` at the TOP level of the body (low, medium, high), temperature 1.0,
+  # top_p 0.95, top_k 64 (the maker's values, also the Splash defaults), streaming, tool definitions
+  # with `"strict": true` (every local tool is strict since FRE-1971). No `chat_template_kwargs`,
+  # `min_p`, penalty, `cache_prompt` or `return_progress`. Splash documents that a penalty can make
+  # Glimmer write stray call tags and drop calls.
+  #
+  # Efforts: default medium, fast low, deep high, worker low. The template writes the effort
+  # into the system block, after the tools. A request in another mode therefore prefills the whole
+  # history again: keep one mode for one conversation, and expect a miss when the owner changes
+  # the effort level (about 40 s for 15,000 tokens; Glimmer reads new text about 4 times slower
+  # than Qwen4).
+  #
+  # Reasoning replay. The Glimmer chat template renders the `reasoning_content` of EVERY assistant
+  # message, at every position, as a message to `self`. It has no `preserve_thinking` and no rule
+  # about the last user turn, so the dialect sends no key for it. The prompt stays byte-equal when
+  # each assistant message carries the same `reasoning_content` in every later request, which the
+  # turn does within a turn and the sent form of the stored exchanges (FRE-1990) does across turns
+  # (docs/reference/SLM_SERVER_CLIENT_SEMANTICS.md).
+  muse-glimmer-1.5:
+    provider: slm_local
+    dialect: splash_glimmer
+    id: "meta-models/muse-glimmer-1.5"
+    status: preview
+    summary: "Muse Glimmer 1.5 (INT4), trial as the primary, selectable, no role binds it"
+    context_length: 131072       # the window that the Mac server serves for it
+    quantization: "INT4-Q4_K"
+    min_concurrency: 1
+    max_concurrency: 3           # the provider's own cap; Glimmer reads new text about 4x slower
+    default_timeout: 600
+    max_tokens: 16384            # the cap of Qwen4, for a like-for-like measurement
+    default_mode: default
+    modes:
+      default:
+        reasoning_effort: medium
+        temperature: 1.0
+        top_p: 0.95
+        top_k: 64
+      fast:
+        reasoning_effort: low
+        temperature: 1.0
+        top_p: 0.95
+        top_k: 64
+      deep:
+        reasoning_effort: high
+        temperature: 1.0
+        top_p: 0.95
+        top_k: 64
+      worker:
+        reasoning_effort: low
+        temperature: 1.0
+        top_p: 0.95
+        top_k: 64
+    supports_function_calling: true
+    # False until the served projector is checked: the Mac server serves text only when it holds
+    # no vision tower for the model, and the picker must not route a picture to a text-only entry.
+    # Master reads `input_modalities` of `/v1/models` after the deploy.
+    supports_vision: false
+    supports_pdf_document: false
+    tool_calling_strategy: "native"
+    endpoint: "https://slm.example.com/v1"
+
   # ── Managed Qwen (OVH AI Endpoints) ─────────────────────────────
   qwen3.8-27b-ovh:
     # Owner-directed 2026-08-05, moved to the 3.8 generation 2026-09-06 at the

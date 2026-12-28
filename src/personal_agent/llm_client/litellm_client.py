@@ -256,7 +256,9 @@ _LOCAL_STREAM_ATTEMPTS = 2
 # policy has no field for the context-window class, so the retry count is zero for
 # ``BadRequestError``, the class above it. Every HTTP 400 is a request error that a
 # resend cannot fix. Rate limits, 5xx answers, timeouts and resets keep ``num_retries``.
-_LOCAL_RETRY_POLICY = RetryPolicy(BadRequestErrorRetries=0)
+# FRE-2020: the same holds for HTTP 404. A model that the server does not hold (``model_not_found``)
+# is not there on the second try, so a retry only delays the message to the owner.
+_LOCAL_RETRY_POLICY = RetryPolicy(BadRequestErrorRetries=0, NotFoundErrorRetries=0)
 
 
 #: Call-site keyword names this client treats as dialect-governed parameters
@@ -410,6 +412,20 @@ def _dialect_params(dialect: Dialect, mode: ModeSpec) -> dict[str, Any]:
             _set_if_declared(params, "top_p", mode.top_p)
             _set_if_declared(params, "presence_penalty", mode.presence_penalty)
             _set_if_declared(params, "frequency_penalty", mode.frequency_penalty)
+            _set_if_declared(params, "seed", mode.seed)
+        case Dialect.SPLASH_GLIMMER:
+            # FRE-2020: the body that was measured on Splash 1.9.2 with Muse Glimmer. The effort and
+            # top_k ride in `extra_body`, which the SDK flattens into the top level of the request
+            # JSON, so litellm never maps or refuses them. None of the llama.cpp keys goes out:
+            # no `cache_prompt` (Splash caches by itself and ignores it), no `chat_template_kwargs`
+            # (the Glimmer template reads the effort from the top level), no `min_p` and no penalty.
+            # `return_progress` is not set either (see `_build_local_request`).
+            glimmer_body: dict[str, Any] = {}
+            _set_if_declared(glimmer_body, "reasoning_effort", mode.reasoning_effort)
+            _set_if_declared(glimmer_body, "top_k", mode.top_k)
+            params["extra_body"] = glimmer_body
+            _set_if_declared(params, "temperature", mode.temperature)
+            _set_if_declared(params, "top_p", mode.top_p)
             _set_if_declared(params, "seed", mode.seed)
         case Dialect.OVH_QWEN:
             _set_if_declared(params, "temperature", mode.temperature)
@@ -597,7 +613,7 @@ def _exception_chain(exc: BaseException, *, limit: int = 8) -> list[BaseExceptio
     return chain
 
 
-def _map_local_dispatch_error(exc: Exception) -> Exception:
+def _map_local_dispatch_error(exc: Exception, model_id: str = "") -> Exception:
     """Map a litellm dispatch failure onto this codebase's error taxonomy.
 
     The class alone is not enough, and neither is the status code. Measured
@@ -615,6 +631,7 @@ def _map_local_dispatch_error(exc: Exception) -> Exception:
     Args:
         exc: The exception raised by ``litellm.acompletion`` or by consuming
             its stream.
+        model_id: The id that the call asked for, named in a "model not served" error (FRE-2020).
 
     Returns:
         The mapped exception to raise. An exception that is already part of
@@ -628,6 +645,7 @@ def _map_local_dispatch_error(exc: Exception) -> Exception:
     from personal_agent.llm_client.types import (
         LLMClientError,
         LLMConnectionError,
+        LLMModelNotServed,
         LLMRateLimit,
         LLMServerError,
         LLMTimeout,
@@ -664,6 +682,14 @@ def _map_local_dispatch_error(exc: Exception) -> Exception:
 
     if isinstance(status, int) and status >= 500:
         return LLMServerError(f"Local model server error {status}: {exc}")
+
+    if status == 404 and any(
+        getattr(link, "code", None) == "model_not_found" or "model_not_found" in str(link)
+        for link in chain
+    ):
+        # FRE-2020: Splash (and OpenAI's own servers) answer 404 `model_not_found` for an id that
+        # the server does not hold. Any other 404 (a wrong route) stays the generic error.
+        return LLMModelNotServed(model_id)
 
     return LLMClientError(f"Local model call failed: {exc}")
 
@@ -2506,11 +2532,16 @@ class LiteLLMClient:
             The ``wire_start_hash`` of the request.
         """
         extra_body = request.litellm_kwargs.get("extra_body") or {}
+        template_kwargs = extra_body.get("chat_template_kwargs")
+        if template_kwargs is None and "reasoning_effort" in extra_body:
+            # FRE-2020: the Glimmer template writes its top-level effort into the system block, so
+            # an effort change moves the start of the prompt like a chat_template_kwargs change.
+            template_kwargs = {"reasoning_effort": extra_body["reasoning_effort"]}
         return derive_wire_start_hash(
             deployment=self.model_key,
             request_messages=request.request_messages,
             tools=request.tools,
-            chat_template_kwargs=extra_body.get("chat_template_kwargs"),
+            chat_template_kwargs=template_kwargs,
         )
 
     def wire_start_hash(
@@ -2927,7 +2958,7 @@ class LiteLLMClient:
                     )
                     raise mapped from exc
                 except Exception as exc:
-                    mapped = _map_local_dispatch_error(exc)
+                    mapped = _map_local_dispatch_error(exc, self.model_id)
                     log.error(
                         MODEL_CALL_ERROR,
                         role=role.value,

@@ -361,10 +361,9 @@ models:
         top_p: 0.95
         top_k: 64
     supports_function_calling: true
-    # False until the served projector is checked: the Mac server serves text only when it holds
-    # no vision tower for the model, and the picker must not route a picture to a text-only entry.
-    # Master reads `input_modalities` of `/v1/models` after the deploy.
-    supports_vision: false
+    # Checked on Splash 1.9.2 on 2026-12-28: it read the text and the colour in a test picture, at
+    # effort low and medium. False would send a picture to the vision role, a paid cloud model.
+    supports_vision: true
     supports_pdf_document: false
     tool_calling_strategy: "native"
     endpoint: "https://slm.example.com/v1"

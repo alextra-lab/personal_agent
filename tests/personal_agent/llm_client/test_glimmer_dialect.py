@@ -165,12 +165,10 @@ class TestEntry:
             assert spec.min_p is None
             assert spec.presence_penalty is None and spec.repeat_penalty is None
 
-    def test_the_entry_is_a_preview_and_offers_no_picture_input_unverified(
-        self, real_catalog: ModelConfig
-    ) -> None:
+    def test_the_entry_is_a_preview_and_takes_pictures(self, real_catalog: ModelConfig) -> None:
         entry = real_catalog.models[KEY]
         assert entry.status == "preview"
-        assert entry.supports_vision is False
+        assert entry.supports_vision is True
 
     def test_the_sub_agent_follows_the_choice_in_the_worker_mode(
         self, real_catalog: ModelConfig

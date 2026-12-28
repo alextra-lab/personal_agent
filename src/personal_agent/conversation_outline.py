@@ -15,6 +15,10 @@ An item that is covered can carry a link to the turn where its subject began (FR
 (:class:`Talk`), never from a number that the model counted. The link is for the app only. It is
 in neither of the two texts above, so the model never sees it.
 
+An outline from before has covered items with no link. On request the model links them with :func:`link`
+(FRE-2026), in two steps: the program lists the questions of the person, and the model names the question
+for each item by its number. The program checks the number and stores the turn.
+
 Nothing here logs. The words of the person never reach a log line or an error text that a log line
 carries (the messages of :class:`OutlineRefused` hold numbers and limits, never an item text).
 """
@@ -40,6 +44,10 @@ _SUB_MARK: Final = "- "
 # A trace id: hex or a UUID. The app uses it only to look up a message, never as markup.
 _TURN_ID: Final = re.compile(r"^[A-Za-z0-9-]{1,64}$")
 MAX_START_CHARS: Final = 120
+QUESTIONS_PER_PAGE: Final = 60
+QUESTION_CHARS: Final = 160
+NO_WORDS: Final = "(picture or file only)"
+_STAMP: Final = re.compile(r"^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})")
 
 
 class OutlineRefused(Exception):  # noqa: N818 - a refusal is a normal answer of the tool, not a fault
@@ -111,12 +119,39 @@ class Talk:
         openings: For each turn, the first words of the question of the person, normalized (see
             :func:`normalize`). Same length and order as ``turns``.
         cursor: The point of the latest earlier build or covering mark, or ``None``.
+        texts: For each turn, the first characters of the question on one line, in the words of the
+            person (FRE-2026). Same length and order as ``turns``, or empty when the store gave none.
+        stamps: For each turn, the time of the question as the store holds it (FRE-2026). Same length
+            and order as ``turns``, or empty.
     """
 
     current: str | None = None
     turns: tuple[str, ...] = ()
     openings: tuple[str, ...] = ()
     cursor: Cursor | None = None
+    texts: tuple[str, ...] = ()
+    stamps: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Offer:
+    """What ``link`` without pairs gives the model: the items to link and one page of questions (FRE-2026).
+
+    Attributes:
+        covered: How many items are covered, with or without a link.
+        items: One line for each covered item that the model may link: its number and text.
+        questions: One line for each question of the page: its number, time and first words.
+        page: The page of questions, from 1.
+        pages: The number of pages (at least 1).
+        total: The number of questions of the conversation (one for each turn).
+    """
+
+    covered: int
+    items: tuple[str, ...]
+    questions: tuple[str, ...]
+    page: int
+    pages: int
+    total: int
 
 
 @dataclass(frozen=True)
@@ -128,12 +163,14 @@ class Change:
         lines: One short line for each change, in the words that the person reads.
         renumbered: ``True`` when the numbers of other items changed (an insert, a move, a removal).
         cursor: The new point of the latest build or covering mark. ``None`` keeps the old one.
+        offer: The items and questions of ``link`` without pairs, or ``None``.
     """
 
     outline: Outline | None
     lines: tuple[str, ...] = ()
     renumbered: bool = False
     cursor: Cursor | None = None
+    offer: Offer | None = None
 
 
 # -- numbers ---------------------------------------------------------------------------------------------
@@ -632,8 +669,8 @@ def mark(
 
     A covered item gets a link to the turn where its subject began (FRE-2024): the turn of the first
     words in ``start`` when exactly one question matches them, else the first turn after the latest
-    earlier build or covering mark, else this turn. An item that is covered and linked already keeps
-    its link, unless ``start`` names a turn. An item that is open again loses its link.
+    earlier build or covering mark, else this turn. An item that is covered already keeps its link, or
+    its lack of one, unless ``start`` names a turn (FRE-2026). An item that is open again loses its link.
 
     Args:
         outline: The present outline.
@@ -664,13 +701,163 @@ def mark(
         elif begin is not None:
             link = begin
         else:
-            link = item.turn if item.done and item.turn is not None else by_rule
+            # FRE-2026: a covered item keeps its link, or its lack of one. In an old outline the rule
+            # would name this turn, which is wrong. Only ``start`` (above) or ``link`` sets it then.
+            link = item.turn if item.done else by_rule
         result = _put(result, path, partial(_covered, done=flag, turn=link))
         lines.append(f"{'Covered' if flag else 'Open again'} {number_of(path)}: {item.text}")
     cursor = None
     if flag and talk is not None and talk.current is not None and by_rule is not None:
         cursor = Cursor(last=talk.current, since=by_rule)
     return Change(result, tuple(lines), cursor=cursor)
+
+
+def _offered(outline: Outline, everything: bool) -> dict[Path, Item]:
+    """Return the covered items that ``link`` may set, by position: those with no link, or all of them."""
+    found: dict[Path, Item] = {}
+    for i, item in enumerate(outline):
+        if item.done and (everything or item.turn is None):
+            found[(i,)] = item
+        for j, sub in enumerate(item.sub):
+            if sub.done and (everything or sub.turn is None):
+                found[(i, j)] = sub
+    return found
+
+
+def _whole_number(raw: object, what: str) -> int:
+    """Read a whole number that a model sent, or refuse. The message never repeats the value."""
+    if isinstance(raw, bool):
+        number = None
+    elif isinstance(raw, int):
+        number = raw
+    elif isinstance(raw, float) and raw.is_integer():
+        number = int(raw)
+    elif isinstance(raw, str) and raw.strip().isdigit():
+        number = int(raw.strip())
+    else:
+        number = None
+    if number is None:
+        raise OutlineRefused("invalid_arguments", f"{what} is a whole number.")
+    return number
+
+
+def _question_line(talk: Talk, index: int) -> str:
+    """Make the line of one question for the model: number, time, and the first words on one line."""
+    words = talk.texts[index][:QUESTION_CHARS].strip() if index < len(talk.texts) else ""
+    stamp = talk.stamps[index] if index < len(talk.stamps) else ""
+    match = _STAMP.match(stamp)
+    when = f"{match.group(1)} {match.group(2)}" if match else "-"
+    return f"{index + 1} | {when} | {words or NO_WORDS}"
+
+
+def _offer(outline: Outline, offered: Mapping[Path, Item], talk: Talk, page: object) -> Change:
+    """Build the first step of ``link``: the items to link and one page of the questions."""
+    wanted = 1 if page is None else _whole_number(page, "page")
+    total = len(talk.turns)
+    pages = max(1, -(-total // QUESTIONS_PER_PAGE))
+    if wanted < 1 or (offered and wanted > pages):
+        raise OutlineRefused(
+            "invalid_arguments", f"page is a number from 1 to {pages} for this conversation."
+        )
+    covered = sum(1 for _ in _offered(outline, True))
+    first = (wanted - 1) * QUESTIONS_PER_PAGE
+    last = min(first + QUESTIONS_PER_PAGE, total)
+    items = tuple(
+        f"{number_of(path)} {item.text}{' [linked]' if item.turn is not None else ''}"
+        for path, item in sorted(offered.items())
+    )
+    questions = tuple(_question_line(talk, i) for i in range(first, last)) if offered else ()
+    offer = Offer(
+        covered=covered, items=items, questions=questions, page=wanted, pages=pages, total=total
+    )
+    if not items:
+        line = "No covered item to link."
+    elif not total:
+        line = f"{len(items)} covered items to link, and no stored question."
+    else:
+        line = f"{len(items)} covered items to link. Questions {first + 1}-{last} of {total}."
+    return Change(outline, (line,), offer=offer)
+
+
+def _pairs(raw: object) -> list[tuple[Path, int]]:
+    """Read the ``pairs`` of ``link``: each one an item number and the number of a question."""
+    if not isinstance(raw, Sequence) or isinstance(raw, str) or not 1 <= len(raw) <= MAX_ITEMS:
+        raise OutlineRefused(
+            "invalid_arguments",
+            f"pairs is a list of 1 to {MAX_ITEMS} entries like {{n: 2.1, question: 14}}.",
+        )
+    found: list[tuple[Path, int]] = []
+    for entry in raw:
+        if not isinstance(entry, Mapping) or "n" not in entry or "question" not in entry:
+            raise OutlineRefused(
+                "invalid_arguments", "Each pair has the keys n (an item) and question (a number)."
+            )
+        found.append((parse_number(entry["n"]), _whole_number(entry["question"], "question")))
+    return found
+
+
+def link(
+    outline: Outline | None,
+    pairs: object,
+    talk: Talk,
+    page: object = None,
+    everything: object = False,
+) -> Change:
+    """Link covered items to the turns where their subject began (FRE-2026), on request.
+
+    Without ``pairs`` it changes nothing: it returns the covered items that have no link (all covered
+    items when ``everything``) and one page of the questions of the person in this conversation.
+    With ``pairs`` it checks each pair against the same lists and stores the turn of each question.
+    A bad number refuses the whole call. The text, the order and the marks of the items never change.
+
+    Args:
+        outline: The present outline.
+        pairs: ``None`` for the first step, else ``[{"n": "2.1", "question": 14}, ...]``.
+        talk: The turns of the conversation, with their words and times.
+        page: For the first step: the page of questions, from 1 (default).
+        everything: Offer, and accept, the items that have a link already, for a correction.
+
+    Returns:
+        The first step: the same list and an :class:`Offer`. The second step: the list with the links.
+
+    Raises:
+        OutlineRefused: There is no outline, a number is outside the lists, or an argument is bad.
+    """
+    current = _need(outline)
+    flag = everything is True or str(everything).strip().lower() == "true"
+    offered = _offered(current, flag)
+    if pairs is None:
+        return _offer(current, offered, talk, page)
+    result = current
+    done: dict[Path, int] = {}
+    for path, question in _pairs(pairs):
+        item = _get(result, path)
+        if path in done:
+            raise OutlineRefused("invalid_arguments", f"Item {number_of(path)} is named twice.")
+        if path not in offered:
+            reason = (
+                "is not covered, so it cannot be linked"
+                if not item.done
+                else "has a link already (use all=true to correct it)"
+            )
+            raise OutlineRefused("invalid_arguments", f"Item {number_of(path)} {reason}.")
+        if not 1 <= question <= len(talk.turns):
+            raise OutlineRefused(
+                "invalid_arguments",
+                f"Question {question} is not in the list. The list has {len(talk.turns)} questions.",
+            )
+        done[path] = question
+    lines: list[str] = []
+    for path, question in done.items():
+        turn = talk.turns[question - 1]
+        result = _put(result, path, partial(replace, turn=turn))
+        lines.append(f"Linked {number_of(path)}: {_get(result, path).text}")
+    lines.extend(
+        f"Not linked {number_of(path)}: {item.text}"
+        for path, item in sorted(offered.items())
+        if path not in done and item.turn is None
+    )
+    return Change(result, tuple(lines))
 
 
 def remove(outline: Outline | None, n: object) -> Change:

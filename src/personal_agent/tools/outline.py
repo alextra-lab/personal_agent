@@ -6,8 +6,10 @@ the model shows the list word for word and never rewrites it.
 
 The tool is skill-provided: the model sees it after it loads the ``outline`` skill. The text of the
 arguments is private (FRE-1941): the log and the turn capture hold type and length, never the words.
-No log line of this module holds an item text or the words of ``start``. A result stays in the conversation for the turn only
-(``result_retention="turn"``): the present list rides every later turn by itself.
+No log line of this module holds an item text, the words of ``start`` or the words of a question of the person. A
+result stays in the conversation for the turn only (``result_retention="turn"``): the present list rides every later
+turn by itself. ``op=link`` (FRE-2026) gives the model the questions of the person in this conversation, so its result
+is private too: the capture holds a mask of it, as for every result of this tool.
 """
 
 from __future__ import annotations
@@ -35,7 +37,7 @@ OutlineCode = Literal[
     "outline_unavailable",
 ]
 
-OPERATIONS = ("show", "build", "add", "change", "move", "mark", "remove")
+OPERATIONS = ("show", "build", "add", "change", "move", "mark", "remove", "link")
 
 
 class OutlineToolError(ToolError[OutlineCode]):
@@ -51,6 +53,9 @@ def _operation(
     at: object,
     done: object,
     start: object,
+    pairs: object = None,
+    page: object = None,
+    everything: object = None,
 ) -> Callable[[ol.Outline | None, ol.Talk], ol.Change]:
     """Return the pure function that does one operation on the present list."""
     match op:
@@ -68,6 +73,8 @@ def _operation(
             return lambda o, t: ol.mark(o, n, True if done is None else done, t, start)
         case "remove":
             return lambda o, _t: ol.remove(o, n)
+        case "link":
+            return lambda o, t: ol.link(o, pairs, t, page, everything)
         case _:
             raise OutlineToolError(
                 "invalid_arguments",
@@ -101,12 +108,15 @@ async def outline_executor(
     at: int | None = None,
     done: bool | None = None,
     start: str | None = None,
+    pairs: list[dict[str, Any]] | None = None,
+    page: int | None = None,
+    all: bool | None = None,  # noqa: A002 - the name of the argument that the model sends
 ) -> dict[str, Any]:
     """Do one operation on the outline of the conversation of this call.
 
     Args:
         ctx: Trace context. ``ctx.session_id`` is the conversation and ``ctx.user_id`` its owner.
-        op: ``show``, ``build``, ``add``, ``change``, ``move``, ``mark`` or ``remove``.
+        op: ``show``, ``build``, ``add``, ``change``, ``move``, ``mark``, ``remove`` or ``link``.
         n: The number of an item (``2``, ``2.1``). ``mark`` and ``remove`` take several; ``remove`` takes
             ``all`` for the whole outline.
         text: The new text, for ``change`` (and a single item for ``add``).
@@ -117,10 +127,15 @@ async def outline_executor(
         start: For ``mark``: the first words of the message of the person where the subject began. The
             program finds that message and links the item to its turn (FRE-2024). With no single match,
             it uses its own rule.
+        pairs: For ``link``: ``[{"n": "2.1", "question": 14}, ...]``, the item and the number of the question
+            of the list that the first step of ``link`` gave (FRE-2026). Left out: the first step.
+        page: For the first step of ``link``: the page of questions, from 1.
+        all: For ``link``: also the items that have a link already, for a correction.
 
     Returns:
         ``lines``: one short line for each change. ``list``: the whole list, as Markdown, for ``show`` and
-        ``build``. ``next_action`` says what to tell the person.
+        ``build``. ``link`` without ``pairs`` gives ``items``, ``questions``, ``page``, ``pages`` and
+        ``questions_total``. ``next_action`` says what to tell the person.
 
     Raises:
         OutlineToolError: No conversation, no outline, a bad argument, a full list or the store failed.
@@ -136,7 +151,7 @@ async def outline_executor(
             retryable=False,
             next_action="Tell the person that the outline is not available here.",
         )
-    operation = _operation(op, n, text, items, under, at, done, start)
+    operation = _operation(op, n, text, items, under, at, done, start, pairs, page, all)
     try:
         change = await store.update(session_id, ctx.user_id, operation, current_turn=ctx.trace_id)
     except ol.OutlineRefused as exc:
@@ -164,12 +179,14 @@ async def outline_executor(
         items=0 if change.outline is None else ol.count(change.outline),
         linked=0 if change.outline is None else len(ol.turns_of(change.outline)),
     )
-    if op != "show":
+    if op != "show" and change.offer is None:
         await _announce(ctx, session_id, change.outline)
     result: dict[str, Any] = {"op": op, "lines": list(change.lines)}
     if change.outline is not None:
         result["count"] = ol.count(change.outline)
-    if shown and change.outline is not None:
+    if change.offer is not None:
+        result.update(_offered(change.offer))
+    elif shown and change.outline is not None:
         result["list"] = ol.render(change.outline)
         result["next_action"] = (
             "Show `list` to the person word for word, as it is. Do not add, drop, reorder or "
@@ -179,6 +196,36 @@ async def outline_executor(
         result["next_action"] = (
             "Tell the person the line or lines above, as they are, and nothing more about the list."
             + (" The numbers of the items after it changed." if change.renumbered else "")
+        )
+    return result
+
+
+def _offered(offer: ol.Offer) -> dict[str, Any]:
+    """Return the fields of the first step of ``link``: what the model needs to choose the questions."""
+    result: dict[str, Any] = {
+        "items": list(offer.items),
+        "questions": list(offer.questions),
+        "page": offer.page,
+        "pages": offer.pages,
+        "questions_total": offer.total,
+    }
+    if not offer.items:
+        result["next_action"] = (
+            "Tell the person that no item is covered yet, so nothing can be linked."
+            if not offer.covered
+            else "Tell the person that every covered item has a link already."
+        )
+    else:
+        more = (
+            f" This is page {offer.page} of {offer.pages}: read the other pages with `page` first."
+            if offer.pages > 1
+            else ""
+        )
+        result["next_action"] = (
+            "Do not show `items` or `questions` to the person." + more + " For each item, take the "
+            "question where its subject began and call op=link with pairs=[{n, question}]. Leave out "
+            "an item when you are not sure: a wrong link is worse than none. Then tell the person "
+            "the lines of the result."
         )
     return result
 
@@ -207,6 +254,7 @@ outline_tool = ToolDefinition(
         "covered item to the place in the talk where its subject began. If you know the message of "
         "the person where it began, give its first words as `start`; if you do not, leave `start` out. "
         "op=remove: item or items `n`, or n=all for the whole outline. "
+        "op=link: link covered items to where they began, in two calls (see the skill). "
         "op=show: the whole list. "
         "Numbers are text: '2' or '2.1'. The result holds `list` or `lines`: give them to the person "
         "as they are. Not for saved notes (`notes_write`). "
@@ -217,7 +265,7 @@ outline_tool = ToolDefinition(
         ToolParameter(
             name="op",
             type="string",
-            description="show, build, add, change, move, mark or remove.",
+            description="show, build, add, change, move, mark, remove or link.",
             required=True,
             json_schema={"type": "string", "enum": list(OPERATIONS)},
         ),
@@ -278,6 +326,41 @@ outline_tool = ToolDefinition(
             required=False,
             private=True,
         ),
+        ToolParameter(
+            name="pairs",
+            type="array",
+            description="For link, second call: the item n and the number of its question, from the list of the first call.",
+            required=False,
+            json_schema={
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "n": {"type": ["string", "number"]},
+                        "question": {"type": "integer", "minimum": 1},
+                    },
+                    "required": ["n", "question"],
+                },
+                "minItems": 1,
+                "maxItems": ol.MAX_ITEMS,
+            },
+            private=True,
+        ),
+        ToolParameter(
+            name="page",
+            type="integer",
+            description="For link, first call: the page of 60 questions, from 1.",
+            required=False,
+            json_schema={"type": "integer", "minimum": 1},
+            private=True,
+        ),
+        ToolParameter(
+            name="all",
+            type="boolean",
+            description="For link: also the items that have a link, to correct one.",
+            required=False,
+            private=True,
+        ),
     ],
     risk_level="low",
     allowed_modes=["NORMAL", "ALERT", "DEGRADED"],
@@ -285,7 +368,8 @@ outline_tool = ToolDefinition(
     requires_sandbox=False,
     timeout_seconds=20,
     error_codes=error_codes(OutlineToolError),
-    max_result_tokens=3_000,
+    max_result_tokens=20_000,  # op=link: 60 questions of 160 characters, 60 items, and escaped accents
+    result_retention="turn",
     truncation_next_action="Call outline with op=show.",
     skill_provided=True,
 )

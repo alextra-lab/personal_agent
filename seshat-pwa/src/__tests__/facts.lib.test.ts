@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { iconState, parseItem, parseOpenFacts, parseSessionFacts, safeHref, summaryLine, upsertCheck } from '@/lib/facts';
+import { checkedAt, iconState, parseItem, parseOpenFacts, parseSessionFacts, safeHref, summaryLine, upsertCheck } from '@/lib/facts';
 import type { FactCheck } from '@/lib/facts';
 import { item } from './facts-fake-server';
 
@@ -24,10 +24,6 @@ describe('safeHref', () => {
 });
 
 describe('iconState', () => {
-  it('is none without checks or items', () => {
-    expect(iconState([])).toEqual({ kind: 'none' });
-    expect(iconState([check([])])).toEqual({ kind: 'none' });
-  });
   it('is red with the number of open wrong and values_differ items only', () => {
     const c = check([
       item('a', { verdict: 'wrong' }),
@@ -49,29 +45,49 @@ describe('iconState', () => {
     expect(iconState([decided])).toEqual({ kind: 'confirmed' });
   });
   it('is not green when the main statement is unclear, and unclear or no_source alone never turn red', () => {
-    expect(iconState([check([item('a', { verdict: 'unclear' })])])).toEqual({ kind: 'none' });
+    expect(iconState([check([item('a', { verdict: 'unclear' })])])).toEqual({ kind: 'unclear' });
     expect(iconState([check([item('a', { verdict: 'no_source' }), item('b', { verdict: 'confirmed' })])])).toEqual({
-      kind: 'none',
+      kind: 'unclear',
     });
+  });
+});
+
+describe('the sign is always there and says the status of the last check', () => {
+  it('is grey when no check ran', () => {
+    expect(iconState([])).toEqual({ kind: 'idle' });
+  });
+  it('says that nothing was to verify, and that a check did not finish', () => {
+    expect(iconState([check([])])).toEqual({ kind: 'nothing' });
+    expect(iconState([check([], 'failed')])).toEqual({ kind: 'failed' });
+  });
+  it('follows the last check that ended', () => {
+    const good = check([item('a', { verdict: 'confirmed' })]);
+    expect(iconState([good, check([], 'done', 'c2')])).toEqual({ kind: 'nothing' });
+    expect(iconState([check([]), check([item('b', { verdict: 'confirmed' })], 'done', 'c2')])).toEqual({ kind: 'confirmed' });
+    expect(iconState([good, check([], 'running', 'c2')])).toEqual({ kind: 'running' });
+  });
+  it('knows when the check ended', () => {
+    expect(checkedAt({ ...check([]), finished_at: '2026-12-28T21:15:46Z' })).toBe(Date.parse('2026-12-28T21:15:46Z'));
+    expect(checkedAt(undefined)).toBeNull();
   });
 });
 
 describe('summaryLine', () => {
   it('counts the facts and the open ones', () => {
     const c = check([item('a'), item('b', { verdict: 'confirmed' }), item('c', { verdict: 'confirmed' })]);
-    expect(summaryLine(c)).toBe('3 facts checked, 1 to review');
+    expect(summaryLine(c)).toBe('3 facts · 1 to review');
   });
   it('says all confirmed only when every item is confirmed', () => {
-    expect(summaryLine(check([item('a', { verdict: 'confirmed' })]))).toBe('1 fact checked, all confirmed');
+    expect(summaryLine(check([item('a', { verdict: 'confirmed' })]))).toBe('1 fact · confirmed');
     expect(summaryLine(check([item('a', { verdict: 'confirmed' }), item('b', { verdict: 'unclear' })]))).toBe(
-      '2 facts checked, none to review',
+      '2 facts · 1 confirmed · 1 unclear',
     );
   });
   it('says nothing when there are no items, and keeps the line while a check on demand runs again', () => {
     expect(summaryLine(check([]))).toBeNull();
     expect(summaryLine(check([], 'running'))).toBeNull();
-    expect(summaryLine(check([item('a')], 'running'))).toBe('1 fact checked, 1 to review');
-    expect(summaryLine(check([item('a', { verdict: 'confirmed' })], 'failed'))).toBe('1 fact checked, all confirmed');
+    expect(summaryLine(check([item('a')], 'running'))).toBe('1 fact · 1 to review');
+    expect(summaryLine(check([item('a', { verdict: 'confirmed' })], 'failed'))).toBe('1 fact · confirmed');
   });
 });
 

@@ -10,8 +10,12 @@ of FRE-2009. This page describes the server part.
    process, never beside a running turn: it waits while a chat turn holds the local model, and every model call
    uses the background slot of the inference controller.
 2. The local model (`AGENT_FACT_CHECK_MODEL_KEY`, chat, no thinking) picks at most 3 checkable statements, the
-   main claim first, each with an exact quote. Nothing to check means no icon. The automatic check leaves no row; the
-   run of "Check this conversation" keeps a `done` row with reason `nothing_to_check` (see below).
+   main claim first, each with an exact quote. Nothing to check keeps a `done` row with reason
+   `nothing_to_check` and no item, for the automatic check and for "Check this conversation" (owner, 2026-12-28).
+   **The icon in the header is always there** while the server switch is on: a grey magnifying glass when no check ran,
+   a turning ring during a check, else the status of the last check: red triangle with the number to review, green
+   check mark (main fact confirmed), amber question mark (not clear, or the check did not finish), ring with a dash
+   (no fact to verify). The line under the answer and the Facts view say when the check ran.
 3. **Privacy guard.** Before it writes a query, the local model answers one question for each statement: is the
    statement about a private person or the user's own life (family, friends, health, work, home, plans), and not
    about a public person, place, work, product or event? At a probability of yes of `AGENT_FACT_CHECK_PRIVATE_AT`
@@ -140,8 +144,8 @@ conversation" in the menu of an open conversation. It opens `/facts?session=<id>
   One that the limit stops in the middle ends `failed` with reason `daily_limit`, and counts as unchecked while it
   holds no item.
 * **Nothing to check.** The run writes a `done` row with reason `nothing_to_check` and no item, so that the answer
-  does not count again. The automatic check still leaves no row for such an answer, so an answer that it passed
-  before stays "unchecked" until the first run marks it (one local model call, no search).
+  does not count again. The automatic check writes the same row since 2026-12-28. An answer that it passed before
+  that date stays "unchecked" until a run marks it (one local model call, no search).
 * A `nothing_to_check` row does not hide the offer "Nothing was checked here" of the page: the app asks whether a
   check has an item.
 

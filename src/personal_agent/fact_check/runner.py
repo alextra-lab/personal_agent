@@ -11,7 +11,8 @@ Rules, decided on the server:
   ``on_demand``. ``off`` runs none.
 * A probe turn, an eval conversation and a conversation of another user are never checked. The check looks
   again when the job starts.
-* The split runs before any row is made. An answer with nothing to check leaves no row.
+* The split runs before any row is made. An answer with nothing to check gets a ``done`` row with no item, so
+  that the app can say that the check ran, and when.
 * A turn that starts first goes first: every model call waits while a chat turn is live, and takes a
   ``BACKGROUND`` slot of the deployment (see :mod:`~personal_agent.fact_check.slm`).
 * A crash or a restart never leaves ``running``: the task sets ``failed`` in its own ``except`` and the start of
@@ -353,18 +354,19 @@ async def run_job(
             statements = await _selection_statements(client, answer, job)
         else:
             statements = await split_answer(client, answer.question, answer.answer)
-        if row is None and statements:
+        if row is None:
+            # Also with no statement: the app shows that the check ran, and when (owner, 2026-12-28).
             row = await store.begin_check(
                 job.session_id, job.message_id, job.user_id, rerun=False, **judge_fields()
             )
         if row is None:
-            return ""  # an answer with nothing to check leaves no row; an answer already checked is left alone
+            return ""  # an answer already checked is left alone
         if statements or job.row_id is not None:
-            # A run that finds nothing to check keeps its row (done, ``nothing_to_check``) and stays silent:
-            # the app shows a grey icon for every event of a running check.
             announced = True
             await _snapshot(job.session_id, job.user_id, job.message_id)
         if not statements:
+            # The row stays (done, ``nothing_to_check``), and only the end is announced.
+            announced = True
             state, reason = "done", "nothing_to_check"
         else:
             spent = await store.spent_today(job.user_id, datetime.now(UTC).date())

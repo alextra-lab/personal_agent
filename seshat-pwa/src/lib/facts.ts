@@ -83,6 +83,7 @@ export interface FactCheck {
   /** A code when the check ended early, for example `daily_limit`. Empty otherwise. */
   reason: string;
   created_at: string | null;
+  finished_at?: string | null;
   items: FactItem[];
 }
 
@@ -197,6 +198,7 @@ export function parseCheck(raw: unknown): FactCheck | null {
     state,
     reason: str(raw.reason),
     created_at: typeof raw.created_at === 'string' ? raw.created_at : null,
+    finished_at: typeof raw.finished_at === 'string' ? raw.finished_at : null,
     items,
   };
 }
@@ -440,27 +442,55 @@ export function needsReview(item: FactItem): boolean {
 }
 
 export type IconState =
-  | { kind: 'none' }
+  /** Grey: no check ran in this conversation yet. */
+  | { kind: 'idle' }
   | { kind: 'running' }
   | { kind: 'open'; count: number }
-  | { kind: 'confirmed' };
+  | { kind: 'confirmed' }
+  /** The main statement is neither confirmed nor wrong. */
+  | { kind: 'unclear' }
+  /** The answer holds no statement to verify. */
+  | { kind: 'nothing' }
+  /** The last check ended early (a limit, a service that was down). */
+  | { kind: 'failed' };
+
+/** The last check that ended, or undefined when none ran. */
+export function lastCheck(checks: readonly FactCheck[]): FactCheck | undefined {
+  return [...checks].reverse().find((c) => c.state !== 'running');
+}
 
 /**
- * The state of the header icon of a conversation.
+ * The state of the header icon of a conversation. The icon is always there while the server switch is on (owner,
+ * 2026-12-28): grey when no check ran, else the status of the last one.
  *
- * Red with the number of open items; else grey while a check runs; else green when the main statement of the
- * latest finished check is confirmed; else nothing. Red wins over grey: an open item needs the person now.
- * This is the rule of the ticket. The server sends the same in `icon` and `open_count`, which the app does not
- * need, because decisions of the person change the items first.
+ * Red with the number of open items; else a turning ring while a check runs; else the result of the last check.
+ * Red wins over the ring: an open item needs the person now. The server sends `icon` and `open_count` too, which
+ * the app does not need, because decisions of the person change the items first.
  */
 export function iconState(checks: readonly FactCheck[]): IconState {
   const open = checks.reduce((n, c) => n + c.items.filter(needsReview).length, 0);
   if (open > 0) return { kind: 'open', count: open };
   if (checks.some((c) => c.state === 'running')) return { kind: 'running' };
-  const done = checks.filter((c) => c.state === 'done' && c.items.length > 0);
-  const latest = done[done.length - 1];
-  if (latest === undefined) return { kind: 'none' };
-  return mainItem(latest).verdict === 'confirmed' ? { kind: 'confirmed' } : { kind: 'none' };
+  const last = lastCheck(checks);
+  if (last === undefined) return { kind: 'idle' };
+  if (last.items.length > 0) return { kind: mainItem(last).verdict === 'confirmed' ? 'confirmed' : 'unclear' };
+  return { kind: last.state === 'done' ? 'nothing' : 'failed' };
+}
+
+/** The status in words, for the facts view and for a screen reader. */
+export const STATUS_TEXT: Record<Exclude<IconState['kind'], 'open'>, string> = {
+  idle: 'No facts check yet',
+  running: 'Facts check is running',
+  confirmed: 'Main facts confirmed',
+  unclear: 'Facts checked, the main one is not clear',
+  nothing: 'Checked, no fact to verify',
+  failed: 'The last check did not finish',
+};
+
+/** When a check ended, in milliseconds, or null when the server does not say. */
+export function checkedAt(check: FactCheck | undefined): number | null {
+  const at = Date.parse(check?.finished_at ?? check?.created_at ?? '');
+  return Number.isNaN(at) ? null : at;
 }
 
 /** The main statement: the flagged one, else the first. Call only with at least one item. */
@@ -473,13 +503,26 @@ export function mainItem(check: FactCheck): FactItem {
  * its old items, so the line stays while it runs.
  */
 export function summaryLine(check: FactCheck): string | null {
-  if (check.items.length === 0) return null;
   const n = check.items.length;
-  const noun = n === 1 ? 'fact' : 'facts';
+  if (n === 0) return null;
+  const facts = `${n} ${n === 1 ? 'fact' : 'facts'}`;
   const open = check.items.filter(needsReview).length;
-  if (open > 0) return `${n} ${noun} checked, ${open} to review`;
-  if (check.items.every((i) => i.verdict === 'confirmed')) return `${n} ${noun} checked, all confirmed`;
-  return `${n} ${noun} checked, none to review`;
+  if (open > 0) return `${facts} · ${open} to review`;
+  const confirmed = check.items.filter((i) => i.verdict === 'confirmed').length;
+  if (confirmed === n) return `${facts} · ${n === 1 ? 'confirmed' : 'all confirmed'}`;
+  // An item that the person decided is not "unclear" any more: then the plain line stays.
+  const unclear = check.items.filter((i) => i.verdict === 'unclear' || i.verdict === 'no_source').length;
+  if (unclear + confirmed < n) return `${facts} · none to review`;
+  return `${facts}${confirmed > 0 ? ` · ${confirmed} confirmed` : ''} · ${unclear} unclear`;
+}
+
+/** The time of a check, as short as it can be: "21:27" today, "3 Dec" before. */
+export function shortTime(at: number, now: number = Date.now()): string {
+  const d = new Date(at);
+  if (d.toDateString() === new Date(now).toDateString()) {
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  }
+  return `${d.getDate()} ${d.toLocaleString('en-GB', { month: 'short' })}`;
 }
 
 /** The check of one assistant turn. */

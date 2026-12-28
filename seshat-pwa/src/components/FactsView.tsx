@@ -17,17 +17,22 @@ import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 
 import { getSession, listSessions } from '@/lib/agui-client';
+import { formatSavedAt } from '@/lib/copy-session';
 import {
   FactsApiError,
+  STATUS_TEXT,
+  checkedAt,
   decideItem,
   getOpenFacts,
   getSessionFacts,
+  iconState,
+  lastCheck,
   needsReview,
   runStopText,
   setLookup,
   startConversationCheck,
 } from '@/lib/facts';
-import type { FactDecision, FactItem, Lookup, RunProgress, SessionFacts, Unchecked } from '@/lib/facts';
+import type { FactCheck, FactDecision, FactItem, Lookup, RunProgress, SessionFacts, Unchecked } from '@/lib/facts';
 import { FactCard } from './FactCard';
 
 /** An item with the conversation it belongs to (known in the list of all conversations). */
@@ -50,10 +55,19 @@ type Load =
       /** FRE-2017: the answers without a finished check, and the run in progress. Null in the list of all. */
       unchecked: Unchecked | null;
       run: RunProgress | null;
+      /** The status of the last check of the conversation and its time. Null in the list of all. */
+      last: { text: string; at: number | null } | null;
     };
 
 /** How often the page asks again while a run of "Check this conversation" goes, in milliseconds. */
 const RUN_POLL_MS = 3_000;
+
+function lastStatus(checks: readonly FactCheck[]): { text: string; at: number | null } {
+  const state = iconState(checks);
+  const last = lastCheck(checks);
+  const text = state.kind === 'open' ? 'Facts checked' : STATUS_TEXT[state.kind];
+  return { text, at: last === undefined ? null : checkedAt(last) };
+}
 
 function loadedFrom(facts: SessionFacts, sessionId: string): Load {
   return {
@@ -65,6 +79,7 @@ function loadedFrom(facts: SessionFacts, sessionId: string): Load {
     neverChecked: facts.checks.every((c) => c.items.length === 0),
     unchecked: facts.unchecked,
     run: facts.run,
+    last: lastStatus(facts.checks),
   };
 }
 
@@ -125,7 +140,7 @@ export function FactsView() {
               })),
             ),
           );
-          setLoad({ phase: 'loaded', rows, paused: null, lookup: null, neverChecked: false, unchecked: null, run: null });
+          setLoad({ phase: 'loaded', rows, paused: null, lookup: null, neverChecked: false, unchecked: null, run: null, last: null });
         })
         .catch(fail);
     }
@@ -198,6 +213,12 @@ export function FactsView() {
         {load.phase === 'off' && <p className="text-sm text-ink-muted">The facts check is off.</p>}
         {load.phase === 'loaded' && (
           <>
+            {load.last !== null && (
+              <p data-testid="facts-last" className="text-xs text-ink-muted">
+                {load.last.text}
+                {load.last.at !== null && `. Last check ${formatSavedAt(load.last.at)}.`}
+              </p>
+            )}
             {load.neverChecked && load.lookup === 'on_demand' && <AutoCheckOffer />}
             {sessionId && (
               <ConversationCheck

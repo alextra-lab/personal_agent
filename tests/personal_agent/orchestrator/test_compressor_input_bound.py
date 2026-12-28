@@ -1,8 +1,7 @@
 """FRE-1863: the compaction summary call must not itself pass the compressor's window.
 
-The compressor role is its own deployment (``config/model_roles.yaml``): on a Qwen4 session it is
-a paid cloud model, not the Mac pool. Its window is read from the bound deployment (FRE-1920). The
-middle band below is sized to exceed twice a window of about 128,000 tokens. The call carries a system
+The compressor role is its own deployment (``config/model_roles.yaml``): its window is read from the
+bound deployment (FRE-1920). The middle band below is sized to exceed twice a window of about 128,000 tokens. The call carries a system
 prompt, the formatted middle band and an output cap of 320 tokens. The formatted band is bounded
 to what remains of the window. The real client is never reached: ``get_llm_client_for_key`` is
 patched in every test.

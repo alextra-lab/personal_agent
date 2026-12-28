@@ -1679,7 +1679,7 @@ def _withhold_history(ctx: "ExecutionContext", reader: str, model_key: str | Non
 
     The service loads the history for the local model that the session binds, up to the history
     limit. A turn with an image or a PDF answers from the vision role, which can be paid. The
-    paid compressor and a helper read the history too. Each of them gets the user text and the
+    compressor and a helper read the history too. Each of them gets the user text and the
     answers, cut to ``conversation_max_history_messages``, and no replayed tool exchange. With the
     switch off nothing was loaded, so nothing changes.
 
@@ -1687,7 +1687,9 @@ def _withhold_history(ctx: "ExecutionContext", reader: str, model_key: str | Non
         ctx: Execution context. ``messages`` and ``turn_request_index`` change when it cuts.
         reader: Who reads the history, for the log.
         model_key: The deployment key that answers. ``None`` means the reader is paid by rule
-            (the compressor). A deployment that cannot be resolved counts as paid.
+            (the compressor, whichever deployment it binds: FRE-2029 made it local, and it still
+            gets the cut history, so its input stays small). A deployment that cannot be resolved
+            counts as paid.
 
     Returns:
         True when messages were removed.
@@ -8541,12 +8543,13 @@ async def _compact_within_turn_if_needed(ctx: "ExecutionContext") -> None:
     _trigger = hard_compression_trigger(_window, _reserve)
     _target = int(_trigger * _COMPACTION_TARGET_RATIO)
     # FRE-1990: results that an earlier turn left in the history go first, as stubs. They are
-    # stored data that the owner can fetch again, and the compressor is a paid call. The
-    # compaction runs only when the stubs are not enough.
+    # stored data that the owner can fetch again, and a compaction takes tens of seconds (FRE-2029: the
+    # compressor is local Glimmer, 41 to 51 s for 13,000 input tokens). The compaction runs only when
+    # the stubs are not enough.
     if _evict_replayed_results(ctx, _target, _trigger):
         return
-    # The compressor is a paid call. It reads the history of today, not the stored rows or the
-    # replayed pairs. When that cut is enough, no compressor call is needed.
+    # The compressor reads the history of today, not the stored rows or the replayed pairs. When
+    # that cut is enough, no compressor call is needed (a call takes tens of seconds).
     if _withhold_history(ctx, "compressor") and (
         ctx.prompt_overhead_tokens + estimate_messages_tokens(ctx.messages) < _trigger
     ):
@@ -8581,7 +8584,7 @@ async def _compact_within_turn_if_needed(ctx: "ExecutionContext") -> None:
         _keep_ids.add(ctx.memory_result_call_id)
     if ctx.synthesis_appended:  # a HYBRID turn: the worker reports are its evidence
         _keep_ids.add(harness_call_id("wrk", ctx.trace_id))
-    # FRE-1990: the pieces of earlier results are stored text. The paid compressor never reads it.
+    # FRE-1990: the pieces of earlier results are stored text. The compressor never reads it.
     _keep_ids.add(harness_call_id("fnd", ctx.trace_id))
     # FRE-2016: the note of a correction is the words of the user. The compressor keeps it verbatim.
     _keep_ids.add(harness_call_id("cor", ctx.trace_id))

@@ -793,7 +793,7 @@ def _uuid() -> Any:
 
 
 # ---------------------------------------------------------------------------
-# In-turn: stubs go before the paid compressor
+# In-turn: stubs go before the compressor
 # ---------------------------------------------------------------------------
 
 
@@ -853,7 +853,7 @@ def _replayed_ctx(*, turns: int, words: int, overhead: int, current_words: int =
 
 
 class TestStubsBeforeCompressor:
-    """The in-turn compaction sends no kept page to the paid compressor when stubs are enough."""
+    """The in-turn compaction sends no kept page to the compressor when stubs are enough."""
 
     @pytest.mark.asyncio
     async def test_a_long_history_is_stubbed_and_the_compressor_is_not_called(self) -> None:

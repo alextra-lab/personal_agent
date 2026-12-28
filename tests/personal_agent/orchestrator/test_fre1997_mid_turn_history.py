@@ -165,7 +165,7 @@ def test_a_turn_that_ended_before_its_answer_is_whole_too() -> None:
 
 @pytest.mark.parametrize("kind", ["sent", "plain", "none"])
 def test_a_reader_that_gets_the_rows_only_sees_each_text_one_time(kind: str) -> None:
-    """A paid model, a helper and the paid compressor read no kept result."""
+    """A paid model, a helper and the compressor read no kept result."""
     exchanges = {"sent": [_sent_exchange()], "plain": [_plain_exchange()], "none": []}[kind]
     loaded = load_history(_rows(), exchanges, limit_tokens=_LIMIT)
     rows_only = without_replayed_exchanges(loaded.messages)

@@ -32,7 +32,7 @@ Six rules shape the module:
   version keeps its one line always, and the mark removes a version that arrived late. The version
   keeps the first words of a stub, so every test for a stub (``EVICTED_PREFIX``) also holds for a
   version, and the version is never evicted a second time.
-* **Only a local model reads them.** A paid model, a helper and the paid compressor get none
+* **Only a local model reads them.** A paid model, a helper and the compressor get none
   (:func:`withhold_history`, :func:`without_replayed_exchanges`).
 * **The turn is stored as it was sent.** The local server keeps the prompt of the last request in
   its cache, and a later request reuses it up to the first byte that differs. A stored turn that
@@ -114,7 +114,7 @@ _EXACT_KEY = "exact"
 #: The start of the user message of a turn, as the executor builds it.
 TURN_CONTEXT_OPEN = "<turn_context>"
 #: The key that holds the stored text of a user row whose content is the sent message. A reader
-#: that may not see the fence (a helper, the paid compressor) gets this text back.
+#: that may not see the fence (a helper, the compressor) gets this text back.
 PLAIN_CONTENT_KEY = "plain_content"
 #: The mark on a stored user row that the owner sent during the turn and that the running turn read
 #: after a tool result (FRE-1997). The row has the trace id of the turn, as the request has. It is
@@ -1540,7 +1540,7 @@ def load_history(
 
 
 # ---------------------------------------------------------------------------
-# In-turn: stubs before the paid compressor
+# In-turn: stubs before the compressor
 # ---------------------------------------------------------------------------
 
 
@@ -1662,10 +1662,11 @@ def withhold_history(
     """Cut the history to what a model that may not read kept results gets, in place.
 
     The history was loaded for the local model that the session binds. A turn can answer from
-    another deployment (an image goes to the vision role, which can be paid), and the paid
-    compressor reads the history too. Such a reader gets the history of before FRE-1990: the user
-    text and the answers, cut to the last ``max_rows`` rows. A result that a local model read does
-    not reach it, and neither do the 60,000 tokens of rows.
+    another deployment (an image goes to the vision role, which can be paid), and the
+    compressor reads the history too (by rule, whichever deployment it binds). Such a reader gets
+    the history of before FRE-1990: the user text and the answers, cut to the last ``max_rows``
+    rows. A result that a local model read does not reach it, and neither do the 60,000 tokens
+    of rows.
 
     Args:
         messages: The messages of the turn.

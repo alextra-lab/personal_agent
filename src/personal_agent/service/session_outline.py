@@ -13,6 +13,7 @@ The value is the bare list of items, or (FRE-2024) an object that holds the list
 links (``conversation_outline.Cursor``). A link is the ``trace_id`` of a turn of THIS conversation:
 the statements here read the turns of the same row, and drop every link that is not one of them.
 
+The same statement gives ``op=link`` (FRE-2026) the first 200 characters and the time of each question.
 Nothing here logs the text of an item, or the words of a question.
 """
 
@@ -41,14 +42,22 @@ class NoSession(Exception):  # noqa: N818 - a normal answer: the session is not 
     """The session does not exist, or it belongs to another user."""
 
 
-# The questions of the person in this conversation, oldest first: [trace_id, first 200 characters].
-# One statement with the outline, so the turns and the list are of the same row. Only the first words
-# leave the database: that is all the match of ``start`` needs.
+# The questions of the person in this conversation, oldest first:
+# [trace_id, first 200 characters on one line, time]. One statement with the outline, so the turns and
+# the list are of the same row. Only the first words leave the database: the match of ``start`` needs
+# them, and so does the list of ``op=link`` (FRE-2026, 160 characters). A long pasted text is cut
+# before its white space is folded, so the work stays bounded.
+_FOLD = r"\s+"
+
+
 def _questions(with_words: bool) -> str:
-    """Return the sub select of the questions of the person: ``[trace_id, first words]`` for each."""
+    """Return the sub select of the questions of the person: ``[trace_id, first words, time]`` for each."""
     pair = "m->>'trace_id'"
     if with_words:
-        pair += ", left(COALESCE(m->>'content', ''), 200)"
+        pair += (
+            f", left(regexp_replace(left(COALESCE(m->>'content', ''), 1000), '{_FOLD}', ' ', 'g'), 200)"
+            ", COALESCE(m->>'timestamp', '')"
+        )
     return (
         f"COALESCE((SELECT jsonb_agg(jsonb_build_array({pair})) "
         "FROM jsonb_array_elements(CASE jsonb_typeof(sessions.messages) WHEN 'array' "
@@ -62,6 +71,8 @@ def _talk(rows: object, current: str | None) -> Talk:
     turns: list[str] = []
     seen: set[str] = set()
     openings: list[str] = []
+    texts: list[str] = []
+    stamps: list[str] = []
     for row in rows if isinstance(rows, list) else []:
         if not isinstance(row, list) or not row or not isinstance(row[0], str):
             continue
@@ -69,11 +80,16 @@ def _talk(rows: object, current: str | None) -> Talk:
             continue
         seen.add(row[0])
         turns.append(row[0])
-        openings.append(normalize(row[1]) if len(row) > 1 and isinstance(row[1], str) else "")
+        words = row[1].strip() if len(row) > 1 and isinstance(row[1], str) else ""
+        openings.append(normalize(words))
+        texts.append(words)
+        stamps.append(row[2] if len(row) > 2 and isinstance(row[2], str) else "")
     return Talk(
         current=current if current in seen else None,
         turns=tuple(turns),
         openings=tuple(openings),
+        texts=tuple(texts),
+        stamps=tuple(stamps),
     )
 
 

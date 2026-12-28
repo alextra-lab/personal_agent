@@ -118,11 +118,11 @@ test.describe('Pull down at the top (FRE-2025)', () => {
     await drag(page, 195, 250, 0, 140);
 
     await expect.poll(() => server.calls()).toBe(before + 1);
-    await expect(page.getByTestId('refresh-notice')).toHaveText('Up to date');
+    await expect(page.getByTestId('refresh-notice')).toHaveText(/^Up to date, \d\d:\d\d$/);
     expect(await scrollTopOf(list(page))).toBe(0);
     expect((await firstQuestion.boundingBox())!.y).toBe(topBefore);
-    // The line goes after two seconds.
-    await expect(page.getByTestId('refresh-notice')).toHaveCount(0, { timeout: 4000 });
+    // The line goes after three seconds.
+    await expect(page.getByTestId('refresh-notice')).toHaveCount(0, { timeout: 5000 });
   });
 
   test('a new message on the server shows as "1 new message", with a tap to the end, and the place stays', async ({ page }) => {
@@ -146,6 +146,21 @@ test.describe('Pull down at the top (FRE-2025)', () => {
     await open(page);
     await placeAt(page, 0);
     expect(await signOpacityWhileHolding(page, 100)).toBeGreaterThan(0.9);
+  });
+
+  test('the sign turns long enough to see, the line stands at the top, and a second pull works', async ({ page }) => {
+    const server = await open(page);
+    await placeAt(page, 0);
+    const before = server.calls();
+    for (const n of [1, 2]) {
+      await drag(page, 195, 250, 0, 140);
+      await expect.poll(() => server.calls()).toBe(before + n);
+      // The answer of the server is here, and the sign still turns.
+      await expect(page.getByTestId('pull-sign')).toHaveAttribute('data-state', 'refreshing');
+      await expect(page.getByTestId('pull-sign')).toHaveAttribute('data-state', 'idle');
+      const line = (await page.getByTestId('refresh-notice').boundingBox())!;
+      expect(line.y - (await list(page).boundingBox())!.y).toBeLessThan(40);
+    }
   });
 
   test('a shorter pull does nothing', async ({ page }) => {
@@ -199,7 +214,7 @@ test.describe('Pull down at the top (FRE-2025)', () => {
     await page.getByRole('button', { name: 'Open session list' }).tap();
     await page.getByRole('button', { name: 'Refresh this conversation' }).tap();
     await expect.poll(() => server.calls()).toBe(before + 1);
-    await expect(page.getByTestId('refresh-notice')).toHaveText('Up to date');
+    await expect(page.getByTestId('refresh-notice')).toHaveText(/^Up to date, \d\d:\d\d$/);
   });
 
   test('the list keeps overscroll-behavior-y: contain', async ({ page }) => {
@@ -222,8 +237,8 @@ test.describe('Reduced motion (FRE-2025)', () => {
     const before = server.calls();
     await drag(page, 195, 250, 0, 140);
     await expect.poll(() => server.calls()).toBe(before + 1);
-    await expect(page.getByTestId('refresh-notice')).toHaveText('Up to date');
-    await page.waitForTimeout(2200);
+    await expect(page.getByTestId('refresh-notice')).toHaveText(/^Up to date, \d\d:\d\d$/);
+    await page.waitForTimeout(3200);
     await placeAt(page, 0);
     expect(await signOpacityWhileHolding(page, 100)).toBe(0);
   });

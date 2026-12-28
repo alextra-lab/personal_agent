@@ -26,6 +26,14 @@ import { useEffect, useRef, type RefObject } from 'react';
 export const PULL_THRESHOLD_PX = 70;
 /** A touch that starts less than this many ms after the list scrolled is a roll that the finger stops. */
 const ROLLING_MS = 200;
+/** A refresh takes about 0.1 s, too short to see. The sign turns at least this long. */
+const MIN_REFRESH_MS = 600;
+
+/** Wait for a refresh that a pull started, and at least until the eye sees that the sign turns. */
+export async function atLeastVisible<T>(work: Promise<T>): Promise<T> {
+  const [result] = await Promise.all([work, new Promise((resolve) => setTimeout(resolve, MIN_REFRESH_MS))]);
+  return result;
+}
 const NO_PULL = '[data-testid^="outline-"], [role="dialog"], [data-no-pull], input, textarea, select';
 
 export interface UsePullToRefreshOptions {

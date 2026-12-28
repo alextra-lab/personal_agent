@@ -65,6 +65,7 @@ class TestChildTraceIsolation:
             patch("personal_agent.llm_client.factory.get_llm_client_for_key") as mock_get_client,
         ):
             mock_cfg.return_value.models = {"gpt-5.4-mini": mock_model_def}
+            mock_cfg.return_value.roles = {}  # FRE-2030: no binding mode
             mock_client = _mock_cloud_client()
             mock_get_client.return_value = mock_client
 
@@ -113,6 +114,7 @@ class TestChildTraceIsolation:
             patch("personal_agent.llm_client.factory.get_llm_client_for_key") as mock_get_client,
         ):
             mock_cfg.return_value.models = {"gpt-5.4-mini": mock_model_def}
+            mock_cfg.return_value.roles = {}  # FRE-2030: no binding mode
             mock_get_client.return_value = _mock_cloud_client()
 
             span, token, cv_tokens = open_root_span("consolidation", tracer=tracer)
@@ -155,6 +157,7 @@ class TestChildTraceIsolation:
             patch("personal_agent.llm_client.factory.get_llm_client_for_key") as mock_get_client,
         ):
             mock_cfg.return_value.models = {"gpt-5.4-mini": mock_model_def}
+            mock_cfg.return_value.roles = {}  # FRE-2030: no binding mode
             mock_get_client.return_value = _mock_cloud_client()
 
             span, token, cv_tokens = open_root_span("consolidation", tracer=tracer)

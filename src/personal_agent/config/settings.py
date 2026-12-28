@@ -2258,7 +2258,10 @@ class AppConfig(BaseSettings):
     )
     second_brain_idle_time_seconds: float = Field(
         default=300.0,
-        description="Idle time before consolidation (5 min) — local-inference only",
+        description=(
+            "Idle time before consolidation (5 min) — host-resource gate only. A local model on "
+            "the owner's Mac uses second_brain_local_quiet_seconds instead (FRE-2030)."
+        ),
     )
     second_brain_cpu_threshold: float = Field(
         default=50.0,
@@ -2270,6 +2273,37 @@ class AppConfig(BaseSettings):
     )
     second_brain_min_interval_seconds: float = Field(
         default=3600.0, description="Minimum time between consolidations (1 hour)"
+    )
+    second_brain_local_quiet_seconds: float = Field(
+        default=60.0,
+        ge=5.0,
+        description=(
+            "FRE-2030: a memory job whose model runs on the owner's Mac (the fact extraction and "
+            "the session summary) starts only when no chat turn runs and the last turn ended at "
+            "least this many seconds ago. One rule for both jobs. The facts therefore reach the "
+            "graph this long after the answer, or later. A job whose model is a cloud model "
+            "ignores this. Host CPU and memory say nothing about the Mac, so this does not use "
+            "the resource gate."
+        ),
+    )
+    second_brain_local_max_wait_seconds: float = Field(
+        default=1800.0,
+        ge=60.0,
+        description=(
+            "FRE-2030: the longest a memory job of a local model waits for the quiet time. After "
+            "this long, with no turn running, ONE job (one capture, one session) runs between two "
+            "turns, so an owner who writes every 40 seconds for two hours does not stop the "
+            "memory. The wait starts again after that job."
+        ),
+    )
+    second_brain_local_retry_seconds: float = Field(
+        default=900.0,
+        ge=30.0,
+        description=(
+            "FRE-2030: how long the extraction waits before it tries again after the model "
+            "server did not answer (Mac asleep, model not loaded). The capture stays open. A "
+            "short wait would only add failed calls: the owner alert counts three in a row."
+        ),
     )
     entity_extraction_timeout_seconds: int = Field(
         default=90,

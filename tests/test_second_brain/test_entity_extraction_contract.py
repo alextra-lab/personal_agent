@@ -805,6 +805,7 @@ class TestCloudPathTemperature:
             patch("personal_agent.llm_client.factory.get_llm_client_for_key") as mock_get_client,
         ):
             mock_cfg.return_value.models = {"gpt-5.4-mini": mock_model_def}
+            mock_cfg.return_value.roles = {}  # FRE-2030: no binding mode
             mock_client = mock_get_client.return_value
             mock_client.respond = AsyncMock(
                 return_value={
@@ -819,7 +820,9 @@ class TestCloudPathTemperature:
             # role name — get_llm_client_for_key takes budget_role explicitly so spend
             # lands in the entity_extraction budget lane rather than being silently
             # mis-billed to main_inference.
-            mock_get_client.assert_called_once_with("gpt-5.4-mini", budget_role="entity_extraction")
+            mock_get_client.assert_called_once_with(
+                "gpt-5.4-mini", budget_role="entity_extraction", mode=None
+            )
             # FRE-1037: the call must report its true role, not primary.
             assert mock_client.respond.call_args.kwargs["role"] is ModelRole.ENTITY_EXTRACTION
 
@@ -964,6 +967,7 @@ class TestModelOverrideAndCallStats:
             patch("personal_agent.llm_client.factory.get_llm_client_for_key") as mock_get_client,
         ):
             mock_cfg.return_value.models = {"gpt-5.4-mini": model_def}
+            mock_cfg.return_value.roles = {}  # FRE-2030: no binding mode
             mock_client = mock_get_client.return_value
             mock_client.respond = AsyncMock(
                 return_value={"content": orjson.dumps(_OPERATIONAL_MODEL_JSON).decode("utf-8")}

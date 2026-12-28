@@ -54,6 +54,7 @@ from personal_agent.second_brain.attempts import (
     record_consolidation_attempt,
 )
 from personal_agent.second_brain.entity_extraction import (
+    ExtractionUnavailable,
     default_extraction_summary,
     extract_entities_and_relationships,
 )
@@ -278,6 +279,7 @@ class SecondBrainConsolidator:
         days: int = 7,
         limit: int = 50,
         should_pause: Callable[[], bool] | None = None,
+        should_stop: Callable[[], bool] | None = None,
     ) -> dict[str, Any]:
         """Consolidate recent task captures into memory graph.
 
@@ -286,9 +288,18 @@ class SecondBrainConsolidator:
             limit: Maximum number of captures to process
             should_pause: Optional callback indicating whether consolidation
                 should temporarily pause before processing the next capture.
+            should_stop: Optional callback checked before each capture (FRE-2030). When it
+                returns True the pass ends at once, with the captures that are left still open.
+                The scheduler uses it for a local model, to start no extraction call while the
+                owner's chat runs. The call that runs is finished first. Unlike ``should_pause``
+                it does not wait: the pass ends, and the scheduler starts a new one after the
+                next quiet time.
 
         Returns:
-            Summary dict with processing results
+            Summary dict with processing results. ``stopped_for_chat`` and
+            ``server_unavailable`` say that the pass ended early, and ``captures_left_open``
+            counts the captures that a call left without a Turn. In each case the scheduler
+            tries again later.
         """
         span, token, cv_tokens = open_root_span("consolidation", tracer=self._tracer)
         try:
@@ -348,7 +359,20 @@ class SecondBrainConsolidator:
             all_entity_ids: list[str] = []
             all_relationship_element_ids: list[str] = []
 
+            stopped_for_chat = False
+            server_unavailable = False
+            captures_left_open = 0
+
             for i, capture in enumerate(captures, 1):
+                if should_stop is not None and should_stop():
+                    stopped_for_chat = True
+                    log.info(
+                        "consolidation_stopped_for_chat",
+                        capture_num=i,
+                        remaining=len(captures) - i + 1,
+                        trace_id=run_trace_id,
+                    )
+                    break
                 if should_pause and should_pause():
                     log.info(
                         "consolidation_paused_request_active",
@@ -430,6 +454,8 @@ class SecondBrainConsolidator:
                             turns_created += result["turns_created"]
                             if capture.session_id:
                                 sessions_with_new_turns.add(capture.session_id)
+                        else:
+                            captures_left_open += 1
                         entities_created += result.get("entities_created", 0)
                         relationships_created += result.get("relationships_created", 0)
                         stances_created += result.get("stances_created", 0)
@@ -457,6 +483,20 @@ class SecondBrainConsolidator:
                             capture_trace_id=capture.trace_id,
                             trace_id=capture.trace_id,
                         )
+                    except ExtractionUnavailable:
+                        # FRE-2030: the local model server did not take the call. Every later
+                        # capture would meet the same server, so the pass ends. The capture has no
+                        # attempt row and no count: it stays open for a later pass.
+                        server_unavailable = True
+                        captures_left_open += 1
+                        log.warning(
+                            "consolidation_stopped_server_unavailable",
+                            capture_num=i,
+                            remaining=len(captures) - i + 1,
+                            capture_trace_id=capture.trace_id,
+                            trace_id=capture.trace_id,
+                        )
+                        break
                     except Exception as e:
                         log.error(
                             "capture_processing_failed",
@@ -502,6 +542,9 @@ class SecondBrainConsolidator:
                 "entities_dispatched_finding": entities_dispatched_finding,
                 "entities_dispatch_finding_failed": entities_dispatch_finding_failed,
                 "relationships_dispatch_skipped": relationships_dispatch_skipped,
+                "stopped_for_chat": stopped_for_chat,
+                "server_unavailable": server_unavailable,
+                "captures_left_open": captures_left_open,
             }
 
             log.info(

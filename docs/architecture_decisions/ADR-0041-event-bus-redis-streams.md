@@ -291,6 +291,18 @@ The decision above stated that under remote-inference deployment, safety was "ca
 
 Local-MLX behaviour is unchanged: with `resource_gating_enabled=true`, the active-request / min-interval / host-resource gates all still apply. Code: `brainstem/scheduler.py` (`_should_consolidate`, `_trigger_consolidation`); regression tests in `tests/test_brainstem/test_scheduler.py`. Verified live: the morning capture backlog drained on the first post-deploy consolidation (615 entities; eval + non-eval `Turn` nodes with correct `eval_mode` provenance).
 
+## Addendum (2026-12-28, FRE-2030) — a local extraction model starts only when the chat is quiet
+
+The FRE-560 rule stands for a cloud binding: it consolidates on every captured event. FRE-2030 binds `entity_extraction` to local Glimmer (`muse-glimmer-1.5`, mode `worker`) on the owner's Mac, which also answers the chat. The same event path would start an extraction call in the answer of a turn, while the owner asks the next question. So a **local** binding takes a new rule, checked before the resource gate (CPU and memory of the VPS say nothing about the Mac):
+
+- **Quiet rule.** `BrainstemScheduler.chat_is_quiet`: no turn runs (`_active_request_count`, also a turn that waits for the owner for up to its own timeout: 180 s for an approval, 300 s for `ask_owner`) and the last turn ended at least `second_brain_local_quiet_seconds` (60 s, owner 2026-12-28) ago. The session-digest sweep (ADR-0124 D1) takes the same rule when `session_summary` is local.
+- **Nothing is lost (the FRE-560 trap).** An event that finds the chat busy only marks the work as pending. A 15-second tick (`_memory_tick_loop`) starts the pass when the chat is quiet. The mark starts as set, so a restart re-reads the open captures. An event during a pass sets the mark again.
+- **A turn between two calls.** `consolidate_recent_captures(should_stop=...)` is checked before each capture. The call that runs is finished; the pass then ends, and the next quiet time starts a new one. It does not wait inside the pass (the old `should_pause` held the single-flight lock).
+- **Upper bound.** After `second_brain_local_max_wait_seconds` (30 min) without a quiet time, ONE capture (one session for the sweep) runs between two turns, never during one.
+- **A server that does not answer** (Mac asleep, model not loaded, tunnel 5xx, no free slot): `ExtractionUnavailable` ends the pass. The capture gets no attempt row and no count towards `consolidator_max_extraction_attempts`, so a night with the Mac off cannot turn it into a stub Turn that has lost its facts. The next try is `second_brain_local_retry_seconds` (15 min) later. There is no paid fallback.
+
+The facts of a turn therefore reach the graph one minute or more after the answer. Code: `brainstem/scheduler.py`, `second_brain/consolidator.py`, `second_brain/entity_extraction.py`; tests: `tests/test_brainstem/test_fre2030_quiet_rule.py`, `tests/personal_agent/second_brain/test_fre2030_*.py`.
+
 ---
 
 ## References

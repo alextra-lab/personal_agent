@@ -17,8 +17,19 @@ import orjson
 
 from personal_agent.captains_log.turn_evidence import mark_truncated
 from personal_agent.config import load_model_config, resolve_role_model_key, settings
+from personal_agent.config.model_loader import with_requested_mode
 from personal_agent.cost_gate import BudgetDenied
-from personal_agent.llm_client import InferenceSlotTimeout, LLMTimeout, ModelRole
+from personal_agent.llm_client import (
+    InferenceSlotTimeout,
+    LLMConnectionError,
+    LLMServerError,
+    LLMTimeout,
+    ModelRole,
+)
+from personal_agent.llm_client.concurrency import InferencePriority
+from personal_agent.llm_client.models import Placement
+from personal_agent.llm_client.role_failure_alerts import describe_failure
+from personal_agent.llm_client.types import LLMModelNotServed
 from personal_agent.memory.weight import AssertedBy
 from personal_agent.telemetry import get_logger
 from personal_agent.telemetry.spans import close_root_span, open_root_span
@@ -28,6 +39,40 @@ if TYPE_CHECKING:
     from opentelemetry.trace import Tracer
 
 log = get_logger(__name__)
+
+
+class ExtractionUnavailable(Exception):
+    """The local model server did not take the extraction call (FRE-2030).
+
+    Raised only for a deployment with local placement, for an error that is not a fault of the
+    capture: the server is off or asleep (``LLMConnectionError``), it does not hold the model or
+    answers 5xx (``LLMServerError``, ``LLMModelNotServed``), or no inference slot was free
+    (``InferenceSlotTimeout``). The consolidator stops the pass and leaves the capture open. The
+    attempt does not count towards ``consolidator_max_extraction_attempts``, because an owner's
+    Mac that sleeps all night must not turn every open capture into a stub Turn that has lost its
+    facts. A cloud deployment keeps the old behaviour: the fallback result, and a counted attempt.
+    """
+
+
+#: HTTP statuses of a tunnel or router with no origin behind it (bad gateway, service unavailable,
+#: gateway timeout, and the 52x family of the tunnel). A plain 500 is not among them: a request that
+#: crashes the server is a fault of the capture, and it must reach the counted fallback.
+_NO_ORIGIN_STATUSES = frozenset({502, 503, 504, *range(520, 530)})
+
+
+def _is_server_unavailable(exc: Exception) -> bool:
+    """Return whether ``exc`` means "the local server did not take the call".
+
+    A refused connection, a model that the server does not hold, a wait for a slot that ran out,
+    and a 5xx answer of the kind that a tunnel without an origin gives. Any other server error
+    (a plain 500) and a generation timeout are not: they can follow from this capture.
+    """
+    if isinstance(exc, (LLMConnectionError, LLMModelNotServed, InferenceSlotTimeout)):
+        return True
+    if isinstance(exc, LLMServerError):
+        _, status = describe_failure(exc)
+        return status in _NO_ORIGIN_STATUSES
+    return False
 
 
 @dataclass(frozen=True)
@@ -1336,6 +1381,8 @@ async def extract_entities_and_relationships(
     # reasoning_effort so that field is live.
     model_config = load_model_config()
     provider: str | None
+    binding_mode: str | None = None
+    local_placement = False
     if model_override is not None:
         entity_extraction_role = "entity_extraction"
         model_def = None
@@ -1346,7 +1393,22 @@ async def extract_entities_and_relationships(
     else:
         entity_extraction_role = resolve_role_model_key("entity_extraction")
         model_def = model_config.models.get(entity_extraction_role)
+        # FRE-2030: the mode of the binding, not the deployment's default_mode. For Glimmer the
+        # default is effort medium and the measured call (FRE-2019) was `worker` (effort low).
+        # The same rule as the factory (``with_requested_mode``), so the two cannot disagree.
+        binding = model_config.roles.get("entity_extraction")
+        binding_mode = binding.mode if binding is not None else None
+        if model_def is not None and binding_mode is not None:
+            model_def = with_requested_mode(
+                model_def,
+                binding_mode,
+                role="entity_extraction",
+                deployment_key=entity_extraction_role,
+            )
         resolved_mode = model_def.resolve_mode() if model_def else None
+        local_placement = model_def is not None and (
+            model_config.placement_of(entity_extraction_role) is Placement.LOCAL
+        )
         provider = model_def.provider if model_def else None
         eff_reasoning_effort = resolved_mode.resolved_reasoning_effort if resolved_mode else None
         eff_temperature = resolved_mode.temperature if resolved_mode else None
@@ -1402,7 +1464,9 @@ async def extract_entities_and_relationships(
                     from personal_agent.llm_client.factory import get_llm_client_for_key
 
                     cloud_client = get_llm_client_for_key(
-                        entity_extraction_role, budget_role="entity_extraction"
+                        entity_extraction_role,
+                        budget_role="entity_extraction",
+                        mode=binding_mode,
                     )
                 log.debug(
                     "entity_extraction_using_cloud",
@@ -1411,6 +1475,19 @@ async def extract_entities_and_relationships(
                     trace_id=trace_id_str,
                 )
 
+                # FRE-2030: a call on the owner's Mac ranks as background work and never retries
+                # inside the call. Left out, the call would take the rank of the role binding
+                # (USER_FACING) and compete with the owner's chat for a slot. The timeout stays
+                # the deployment's own (600 s): under load Glimmer is 3 to 4 times slower.
+                local_kwargs: dict[str, Any] = (
+                    {
+                        "priority": InferencePriority.BACKGROUND,
+                        "priority_timeout": 60.0,
+                        "max_retries": 0,
+                    }
+                    if local_placement
+                    else {}
+                )
                 cloud_response = await cloud_client.respond(
                     role=ModelRole.ENTITY_EXTRACTION,
                     messages=[{"role": "user", "content": prompt}],
@@ -1418,6 +1495,7 @@ async def extract_entities_and_relationships(
                     temperature=eff_temperature,
                     reasoning_effort=eff_reasoning_effort,
                     trace_ctx=SystemTraceContext.new("entity_extraction", session_id=session_id),
+                    **local_kwargs,
                 )
                 content = cloud_response["content"]
                 model_used = eff_model_id
@@ -1464,8 +1542,6 @@ async def extract_entities_and_relationships(
                 ]
 
                 try:
-                    from personal_agent.llm_client.concurrency import InferencePriority
-
                     llm_response = await local_client.respond(
                         role=model_role,
                         messages=messages,
@@ -1606,6 +1682,25 @@ async def extract_entities_and_relationships(
         )
         raise
     except Exception as e:
+        # FRE-2030: a local server that did not take the call is not a fault of the capture. The
+        # consolidator keeps the capture open and does not count the attempt.
+        if local_placement and _is_server_unavailable(e):
+            if call_stats_sink is not None:
+                call_stats_sink.append(
+                    {
+                        "usage": {},
+                        "reasoning_tokens": None,
+                        "cost_usd": None,
+                        "error_class": type(e).__name__,
+                    }
+                )
+            log.warning(
+                "entity_extraction_unavailable",
+                error_type=type(e).__name__,
+                trace_id=str(trace_id) if trace_id else None,
+                attempt_number=attempt_number,
+            )
+            raise ExtractionUnavailable(type(e).__name__) from e
         # FRE-766: record the failure class for the eval smoke classifier (eval-only)
         # so a provider/param rejection is distinguished from a parse/empty miss rather
         # than silently scoring as an empty-fallback quality-zero.

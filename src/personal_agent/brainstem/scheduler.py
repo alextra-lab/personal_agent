@@ -15,7 +15,9 @@ from typing import TYPE_CHECKING, Any, cast
 from personal_agent.brainstem.sensors.sensors import poll_system_metrics
 from personal_agent.captains_log.feedback import FeedbackPoller
 from personal_agent.captains_log.linear_client import LinearClient
+from personal_agent.config import load_model_config, resolve_role_model_key
 from personal_agent.config.settings import get_settings
+from personal_agent.llm_client.models import Placement
 from personal_agent.memory.service import MemoryService
 from personal_agent.second_brain.consolidator import SecondBrainConsolidator
 from personal_agent.second_brain.quality_monitor import ConsolidationQualityMonitor
@@ -35,6 +37,10 @@ if TYPE_CHECKING:
 
 log = get_logger(__name__)
 settings = get_settings()
+
+#: How often the tick looks for memory work that waited for the chat to be quiet (FRE-2030).
+#: Short against the quiet time of one minute: the facts arrive at most this long after it.
+_LOCAL_JOB_TICK_SECONDS = 15.0
 
 
 def _parse_graph_timestamp(value: object) -> datetime | None:
@@ -63,6 +69,17 @@ def _parse_graph_timestamp(value: object) -> datetime | None:
     else:
         return None
     return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
+
+
+def _result_attempted(result: dict[str, int]) -> int:
+    """Return how many sessions a sweep result shows as attempted (FRE-2030)."""
+    return (
+        result["generated"]
+        + result["skipped"]
+        + result["failed"]
+        + result["evidence_unavailable"]
+        + result["refused"]
+    )
 
 
 def _new_scheduler_trace_id(source: str) -> str:
@@ -218,6 +235,16 @@ class BrainstemScheduler:
         self._consolidation_coalesced = 0
         self._consolidation_in_progress = False
         self._last_request_captured_at: datetime | None = None
+        # FRE-2030: captures that wait for the chat to be quiet (local extraction model). True at
+        # start: a restart cannot tell what an earlier process left open, and the consolidator
+        # finds the open captures itself. ``_memory_work_since`` is the start of the wait.
+        self._memory_work_pending = True
+        self._memory_work_since: datetime | None = datetime.now(timezone.utc)
+        self._memory_retry_not_before: datetime | None = None
+        self._memory_tick_task: asyncio.Task[None] | None = None
+        # FRE-2030: since when a sweep tick found the chat busy (local summary model), for the
+        # same upper bound as the extraction.
+        self._summary_blocked_since: datetime | None = None
         self._started_at: datetime | None = None
         self._last_health_emit: tuple[int, int, int, int] | None = None
         self._lifecycle_task: asyncio.Task[None] | None = None
@@ -385,6 +412,8 @@ class BrainstemScheduler:
         self._lifecycle_task = asyncio.create_task(self._lifecycle_loop())
         # Session-digest idle sweep (ADR-0124 D1)
         self._session_summary_task = asyncio.create_task(self._session_summary_sweep_loop())
+        # Memory work that waited for the chat to be quiet (FRE-2030)
+        self._memory_tick_task = asyncio.create_task(self._memory_tick_loop())
 
     async def stop(self) -> None:
         """Stop the scheduler."""
@@ -395,6 +424,7 @@ class BrainstemScheduler:
             for task in (
                 self._lifecycle_task,
                 self._session_summary_task,
+                self._memory_tick_task,
                 self._schema_reference_check_task,
             )
             if task is not None and not task.done()
@@ -405,6 +435,7 @@ class BrainstemScheduler:
             await asyncio.gather(*pending_tasks, return_exceptions=True)
         self._lifecycle_task = None
         self._session_summary_task = None
+        self._memory_tick_task = None
         self._schema_reference_check_task = None
 
         queries = getattr(self.quality_monitor, "_queries", None)
@@ -555,6 +586,69 @@ class BrainstemScheduler:
         """
         self.notify_request_end()
 
+    def role_runs_locally(self, role: str) -> bool:
+        """Return whether the deployment bound to ``role`` runs on the owner's Mac (FRE-2030).
+
+        Args:
+            role: A role name of ``config/model_roles.yaml``.
+
+        Returns:
+            True when the deployment's provider has local placement. A cloud model is False: its
+            job has no chat to wait for, and everything stays as it was.
+        """
+        config = load_model_config()
+        return config.placement_of(resolve_role_model_key(role)) is Placement.LOCAL
+
+    def chat_is_quiet(self, now: datetime | None = None) -> bool:
+        """Return whether the chat is quiet: no turn runs and the last one ended long enough ago.
+
+        The one rule of the memory jobs on a local model (FRE-2030): the fact extraction and the
+        session summary. ``_active_request_count`` covers a turn from the start of the model work
+        to its end, also a turn that waits for the owner: a question or an approval holds the
+        count until its own timeout (180 s for an approval, 300 s for ``ask_owner``), so such a
+        turn holds the memory for minutes, never for hours.
+
+        Args:
+            now: The current instant. ``None`` reads the clock.
+
+        Returns:
+            True when the memory work of a local model may start.
+        """
+        if self._active_request_count > 0:
+            return False
+        if self.last_request_time is None:
+            return True
+        at = now if now is not None else datetime.now(timezone.utc)
+        return (at - self.last_request_time).total_seconds() >= (
+            settings.second_brain_local_quiet_seconds
+        )
+
+    def _wait_is_over(self, since: datetime | None, now: datetime) -> bool:
+        """Return whether a memory job has waited for the quiet time longer than the bound.
+
+        Args:
+            since: When the job began to wait, or ``None``.
+            now: The current instant.
+
+        Returns:
+            True when one job may run between two turns: no turn runs, and the wait reached
+            ``second_brain_local_max_wait_seconds``.
+        """
+        return (
+            self._active_request_count == 0
+            and since is not None
+            and (now - since).total_seconds() >= settings.second_brain_local_max_wait_seconds
+        )
+
+    def _mark_memory_work_pending(self, *, trace_id: str | None, reason: str) -> None:
+        """Remember that captures wait for a later pass; the tick starts it (FRE-2030)."""
+        if not self._memory_work_pending:
+            self._memory_work_since = datetime.now(timezone.utc)
+            log.info("consolidation_deferred_for_chat", reason=reason, trace_id=trace_id)
+        self._memory_work_pending = True
+        if self._memory_work_since is None:
+            self._memory_work_since = datetime.now(timezone.utc)
+
     async def on_request_captured(self, trace_id: str, session_id: str) -> None:
         """Event-driven handler for ``request.captured`` events (ADR-0041).
 
@@ -608,15 +702,27 @@ class BrainstemScheduler:
             True if conditions are met for consolidation.
         """
         # Cloud / remote-inference deployment (FRE-560): consolidation runs on the
-        # gateway and its entity extraction is a cloud API (gpt-5.4-nano), so it
-        # does not compete with user inference for any local GPU and there is no
-        # idle to wait for. Consolidate on every captured event — the active-request
-        # gate, min-interval throttle and host-resource guards below are all
-        # local-inference concerns. The single-flight guard in
-        # _trigger_consolidation coalesces bursts (e.g. eval runs). Previously the
-        # active-request gate sat ahead of this switch and, because request.captured
-        # is published while its own request is still in flight, skipped 100% of the
-        # time — stalling the KG write pipeline.
+        # gateway and its entity extraction is a cloud API, so it does not compete
+        # with user inference for any local GPU and there is no idle to wait for.
+        # Consolidate on every captured event — the active-request gate, min-interval
+        # throttle and host-resource guards below are all local-inference concerns.
+        # The single-flight guard in _trigger_consolidation coalesces bursts (e.g.
+        # eval runs). Previously the active-request gate sat ahead of this switch and,
+        # because request.captured is published while its own request is still in
+        # flight, skipped 100% of the time — stalling the KG write pipeline.
+        # FRE-2030: the extraction model runs on the owner's Mac, and it is also the model of the
+        # chat. A pass that starts in the answer of a turn runs while the owner asks the next
+        # question. So the pass starts only when the chat is quiet. This sits before the
+        # resource gate on purpose: CPU and memory of the VPS say nothing about the Mac, and the
+        # gate's one-hour interval would hold the facts back for an hour. A captured event that
+        # finds the chat busy is not lost (the FRE-560 fault): it marks the work as pending, and
+        # the tick (``_memory_tick_loop``) starts the pass after the quiet time.
+        if self.role_runs_locally("entity_extraction"):
+            if self.chat_is_quiet():
+                return True
+            self._mark_memory_work_pending(trace_id=trace_id, reason="chat_busy")
+            return False
+
         if not self.resource_gating_enabled:
             return True
 
@@ -845,6 +951,30 @@ class BrainstemScheduler:
             )
             return result
 
+        # FRE-2030: the summary model runs on the owner's Mac, as the chat does. One rule with the
+        # extraction (``chat_is_quiet``): no turn runs and the last one ended a quiet time ago.
+        # The same upper bound too: after ``second_brain_local_max_wait_seconds`` of a busy chat,
+        # one session is summarised between two turns. A cloud model skips this block.
+        local_summary = self.role_runs_locally("session_summary")
+        capped = False
+        if local_summary:
+            if self.chat_is_quiet(now):
+                self._summary_blocked_since = None
+            else:
+                if self._summary_blocked_since is None:
+                    self._summary_blocked_since = now
+                if self._wait_is_over(self._summary_blocked_since, now):
+                    capped = True
+                    self._summary_blocked_since = now
+                else:
+                    log.info(
+                        "session_summary_sweep_returned_early",
+                        reason="waiting_for_quiet",
+                        trace_id=trace_id,
+                        resumed_from_pause=resumed_from_pause,
+                    )
+                    return result
+
         self._summary_sweep_in_progress = True
         try:
             sessions = await self.memory_service.find_dirty_idle_sessions(
@@ -855,6 +985,19 @@ class BrainstemScheduler:
             result["considered"] = len(sessions)
 
             for row in sessions:
+                if local_summary and (
+                    self._active_request_count > 0
+                    or (not capped and not self.chat_is_quiet())
+                    or (capped and _result_attempted(result) >= 1)
+                ):
+                    # A turn started, or the one job of the capped run is done: the rest of
+                    # the sessions stay dirty for the next quiet time.
+                    log.info(
+                        "session_summary_sweep_stopped_for_chat",
+                        trace_id=trace_id,
+                        considered=result["considered"],
+                    )
+                    break
                 pause_until = await self._sweep_one_session(row, result=result, trace_id=trace_id)
                 if pause_until is not None:
                     self._summary_sweep_paused_until = pause_until
@@ -863,11 +1006,7 @@ class BrainstemScheduler:
                         trace_id=trace_id,
                         resumes_at=pause_until.isoformat(),
                         considered=result["considered"],
-                        attempted=result["generated"]
-                        + result["skipped"]
-                        + result["failed"]
-                        + result["evidence_unavailable"]
-                        + result["refused"],
+                        attempted=_result_attempted(result),
                     )
                     break
         except Exception as e:
@@ -1116,13 +1255,18 @@ class BrainstemScheduler:
         # success path (FRE-987 plan review).
         return stand_down(written)
 
-    async def _trigger_consolidation(self, *, trace_id: str | None = None) -> None:
+    async def _trigger_consolidation(
+        self, *, trace_id: str | None = None, capped: bool = False
+    ) -> None:
         """Trigger second brain consolidation and publish consolidation.completed.
 
         Args:
             trace_id: Trace identifier of the enclosing operation
                 (ADR-0074 §I3). Threaded from ``on_request_captured`` or
                 minted by ad-hoc callers.
+            capped: The upper bound of a local extraction model (FRE-2030): the owner chats
+                without a quiet minute, so this pass handles ONE capture between two turns and
+                stops when a turn starts. Ignored for a cloud model.
         """
         # Single-flight (FRE-560): the event-driven path can fire on every captured
         # event, so coalesce concurrent triggers into the running pass rather than
@@ -1130,12 +1274,21 @@ class BrainstemScheduler:
         if self._consolidation_in_progress:
             self._consolidation_coalesced += 1
             log.debug("consolidation_already_in_progress", trace_id=trace_id)
+            # FRE-2030: the running pass may have read its captures before this one was
+            # written. Without the mark, that capture would wait for the next event.
+            self._memory_work_pending = True
             return
 
         self._consolidation_in_progress = True
         log.info("consolidation_triggered", trace_id=trace_id)
+        local = False
 
         try:
+            local = self.role_runs_locally("entity_extraction")
+            limit = 1 if (local and capped) else 50
+            # Work that arrives while this pass runs sets the mark again (above and in
+            # ``_should_consolidate``). The mark is cleared here, before the pass reads anything.
+            self._memory_work_pending = False
             if not self.consolidator:
                 self.consolidator = SecondBrainConsolidator()
 
@@ -1144,14 +1297,27 @@ class BrainstemScheduler:
             # gating off) entity extraction is a cloud API, so there is no GPU to
             # protect — pass None so the pass runs to completion (FRE-560).
             should_pause = (
-                (lambda: self._active_request_count > 0) if self.resource_gating_enabled else None
+                (lambda: self._active_request_count > 0)
+                if self.resource_gating_enabled and not local
+                else None
             )
+            # FRE-2030: a local model starts no call while the chat is busy. The pass ends
+            # (it does not wait) and the tick starts a new one after the next quiet time. The
+            # capped pass stops only for a running turn: it exists for a day with no quiet time.
+            should_stop: Callable[[], bool] | None = None
+            if local:
+                should_stop = (
+                    (lambda: self._active_request_count > 0)
+                    if capped
+                    else (lambda: not self.chat_is_quiet())
+                )
 
-            # Consolidate recent captures (last 7 days, up to 50 captures)
+            # Consolidate recent captures (last 7 days, up to ``limit`` captures)
             result = await self.consolidator.consolidate_recent_captures(
                 days=7,
-                limit=50,
+                limit=limit,
                 should_pause=should_pause,
+                should_stop=should_stop,
             )
 
             # Only mark a consolidation interval when real captures were found.
@@ -1167,6 +1333,8 @@ class BrainstemScheduler:
                 **result,
                 trace_id=trace_id,
             )
+            if local:
+                self._note_local_pass(result, limit=limit, trace_id=trace_id)
 
             # Publish consolidation.completed event (Phase 3, ADR-0041)
             await self._publish_consolidation_completed(result, trace_id=trace_id)
@@ -1178,8 +1346,103 @@ class BrainstemScheduler:
                 exc_info=True,
                 trace_id=trace_id,
             )
+            if local:
+                # The pass did not finish; what it left stays open for the next one, a quiet
+                # time later (a fault of the stores would otherwise repeat every tick).
+                self._memory_work_pending = True
+                self._memory_retry_not_before = datetime.now(timezone.utc) + timedelta(
+                    seconds=settings.second_brain_local_quiet_seconds
+                )
         finally:
             self._consolidation_in_progress = False
+
+    def _note_local_pass(self, result: dict[str, Any], *, limit: int, trace_id: str | None) -> None:
+        """Decide from the result of a pass of a local model whether more work waits (FRE-2030).
+
+        Args:
+            result: The summary of ``consolidate_recent_captures``.
+            limit: The capture limit of the pass. A full pass may have left captures unread.
+            trace_id: Trace identifier of the pass, for the log line.
+        """
+        now = datetime.now(timezone.utc)
+        self._memory_retry_not_before = None
+        if result.get("server_unavailable"):
+            # The Mac sleeps or the model is not loaded: wait before the next call, so the
+            # failures that the owner alert counts (three in a row) stay few.
+            self._memory_retry_not_before = now + timedelta(
+                seconds=settings.second_brain_local_retry_seconds
+            )
+            log.warning(
+                "consolidation_retry_scheduled",
+                retry_not_before=self._memory_retry_not_before.isoformat(),
+                trace_id=trace_id,
+            )
+        elif result.get("captures_left_open", 0) > 0:
+            # A call that returned no usable facts (a counted attempt, the cap of five still
+            # applies): do not call again in the next tick.
+            self._memory_retry_not_before = now + timedelta(
+                seconds=settings.second_brain_local_quiet_seconds
+            )
+        more = bool(
+            result.get("stopped_for_chat")
+            or result.get("server_unavailable")
+            or result.get("captures_left_open", 0) > 0
+            or result.get("captures_processed", 0) >= limit
+        )
+        if more:
+            self._memory_work_pending = True
+        # The wait for the upper bound starts again after every pass.
+        self._memory_work_since = now if self._memory_work_pending else None
+
+    async def _memory_tick_loop(self) -> None:
+        """Start the memory work that waited for the chat to be quiet (FRE-2030).
+
+        The captured event of a turn arrives while the turn still runs, so the event path
+        cannot start the pass. This loop does: a short tick looks for pending work and starts
+        it when the chat is quiet. One rule for the extraction and the session summary.
+        """
+        while self.running:
+            try:
+                await asyncio.sleep(_LOCAL_JOB_TICK_SECONDS)
+                if not self.running:
+                    break
+                await self.run_pending_memory_work()
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # noqa: BLE001 — a tick must never kill its loop
+                log.error(
+                    "memory_tick_loop_error",
+                    error=str(e),
+                    exc_info=True,
+                    trace_id=_new_scheduler_trace_id("scheduler.memory_tick"),
+                )
+
+    async def run_pending_memory_work(self) -> bool:
+        """Start one consolidation pass when work waits and the rule allows it.
+
+        Returns:
+            True when a pass ran.
+        """
+        if not settings.enable_second_brain or not self._memory_work_pending:
+            return False
+        if self._consolidation_in_progress:
+            return False
+        if not self.role_runs_locally("entity_extraction"):
+            # A cloud model has no chat to wait for: the event path already ran it.
+            self._memory_work_pending = False
+            return False
+        now = datetime.now(timezone.utc)
+        if self._memory_retry_not_before is not None and now < self._memory_retry_not_before:
+            return False
+        trace_id = _new_scheduler_trace_id("scheduler.memory_tick")
+        if self.chat_is_quiet(now):
+            await self._trigger_consolidation(trace_id=trace_id)
+            return True
+        if self._wait_is_over(self._memory_work_since, now):
+            log.info("consolidation_capped_run", trace_id=trace_id)
+            await self._trigger_consolidation(trace_id=trace_id, capped=True)
+            return True
+        return False
 
     async def _publish_consolidation_completed(
         self, result: dict[str, Any], *, trace_id: str | None = None

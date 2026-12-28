@@ -1546,6 +1546,10 @@ ADR does not close because its last child merged.
 
 ## Status Updates
 
+### 2026-12-28 - Binding of `session_summary` (owner decision, FRE-2030)
+**Changed By:** Owner, via master (FRE-2030)
+**Reason:** The binding of the summary is an egress decision of the owner (D2). On 2026-12-28 the owner bound `session_summary` to local Glimmer (`muse-glimmer-1.5`, mode `worker`): the conversation text of a summary stays on the owner's Mac. The summary sweep (D1) now also waits for the chat to be quiet (one minute after the last turn; one rule with the fact extraction, ADR-0041 addendum FRE-2030). D1 to D7 are otherwise unchanged.
+
 ### 2026-07-28 - Amendment D (Accepted)
 **Changed By:** cc-build (Opus), implementing FRE-987
 **Reason:** A live cost regression, not a design disagreement. The terminal-failure rule says which

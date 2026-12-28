@@ -21,6 +21,7 @@ from fastapi.testclient import TestClient
 
 from personal_agent.config import load_model_config, resolve_role_model_key
 from personal_agent.gateway.app import create_gateway_router
+from tests._helpers.inherit_binding import sub_agent_inherits_primary
 
 _TEST_USER_ID = UUID("00000000-0000-0000-0000-000000000001")
 _AUTH_HEADERS = {"Cf-Access-Authenticated-User-Email": "tester@example.com"}
@@ -1161,6 +1162,8 @@ def test_get_session_config_inherit_role_shows_the_sessions_stored_primary() -> 
             patch(_CHECK_ALL_PROVIDERS, new_callable=AsyncMock, return_value=_ALL_PROVIDERS_UP)
         )
         stack.enter_context(_served_ids_patch())
+        # FRE-2028: the real file binds sub_agent to Qwen4. This test states the `inherit` shape.
+        stack.enter_context(sub_agent_inherits_primary())
         app = _build_app_with_db_factory(db_session)
         with TestClient(app, raise_server_exceptions=True) as client:
             resp = client.get(f"/api/v1/sessions/{sid}/config", headers=_AUTH_HEADERS)
@@ -1196,8 +1199,8 @@ def test_get_session_config_no_selection_row_falls_back_to_binding_default() -> 
     roles = resp.json()["roles"]
     assert roles["primary"]["resolved"] == resolve_role_model_key("primary")
     assert roles["artifact_builder"]["resolved"] == resolve_role_model_key("artifact_builder")
-    # ADR-0145 D1 (FRE-1445): sub_agent inherits the primary's resolved deployment
-    assert roles["sub_agent"]["resolved"] == roles["primary"]["resolved"]
+    # FRE-2028: sub_agent binds its own deployment, so the default is that binding's
+    assert roles["sub_agent"]["resolved"] == resolve_role_model_key("sub_agent")
 
 
 def test_get_session_config_selection_store_failure_logs_trace_id() -> None:

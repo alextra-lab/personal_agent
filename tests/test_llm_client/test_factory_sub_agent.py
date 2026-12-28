@@ -35,6 +35,7 @@ from personal_agent.llm_client.models import Placement
 from personal_agent.llm_client.types import ModelRole
 from personal_agent.security import DomainGuard
 from personal_agent.telemetry.trace import SystemTraceContext
+from tests._helpers.inherit_binding import with_sub_agent_inheriting
 
 # A local Qwen4 deployment, used as an input where the property under test belongs to it.
 _LOCAL_QWEN4 = "qwen4-35b-a3b"
@@ -44,9 +45,13 @@ class TestSubAgentResolution:
     """sub_agent resolves through its own `inherit` binding, at its own mode."""
 
     def test_role_resolves_to_primarys_deployment_at_its_own_mode(self) -> None:
-        """`inherit` resolves sub_agent's key to primary's; the mode override is its own."""
-        sub_key, sub_def = resolve_role_target("sub_agent")
-        primary_key, _ = resolve_role_target("primary")
+        """`inherit` resolves sub_agent's key to primary's; the mode override is its own.
+
+        FRE-2028 binds the real ``sub_agent`` to Qwen4, so the test states the ``inherit`` shape.
+        """
+        config = with_sub_agent_inheriting()
+        sub_key, sub_def = resolve_role_target("sub_agent", config=config)
+        primary_key, _ = resolve_role_target("primary", config=config)
 
         assert sub_key == primary_key
         assert sub_def is not None

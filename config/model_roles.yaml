@@ -49,7 +49,12 @@ required_secrets:
 bindings:
   # FRE-1804 (owner, 2026-12-05): primary moved to Qwen4-35B-A3B. FRE-1970 (owner, 2026-12-23):
   # the previous primary, qwen3.8-flash-next, left the catalog; Qwen4 needs no way back.
-  primary:            { deployment: qwen4-35b-a3b, open: true }
+  # FRE-2028 (owner, 2026-12-28, "This then becomes the first trial"): primary is Glimmer
+  # (effort medium) and `sub_agent` is Qwen4, so Glimmer thinks and writes and Qwen4 searches
+  # and reads. Measured on the same research in the real Seshat (two runs each, one blind
+  # judge): Qwen4 alone 5:44 min and 6.5 of 10, Glimmer alone 10:42 and 7.5, the division
+  # 6:12 and 8.5. Way back: `primary` to qwen4-35b-a3b and `sub_agent` to `inherit`.
+  primary:            { deployment: muse-glimmer-1.5, open: true }
   # No default_timeout override: with a profile active — which is every
   # production request — this role already resolved to the sub_agent
   # deployment's 90s. The 120s only ever appeared on the no-profile path, which
@@ -70,9 +75,12 @@ bindings:
   # pairing table. `inherit` resolves to whatever the session's primary deployment
   # is, and `mode: worker` asks that deployment for its own non-thinking preset
   # (the exact values the deleted twin carried, now living in each local primary's
-  # own `modes:` — see config/models.yaml). This is what makes a primary selection
-  # reach the whole turn: choosing a cloud primary gives cloud sub-agents, a local
-  # primary gives local ones (previously the sub-agent stayed pinned regardless).
+  # own `modes:` — see config/models.yaml). With `inherit` a primary selection reaches the
+  # whole turn: a cloud primary gives cloud sub-agents, a local one gives local ones.
+  # FRE-2028 (2026-12-28): the binding is `qwen4-35b-a3b`, not `inherit`, so a primary
+  # selection does NOT reach the helpers. Whatever the owner picks, the sub-agents and the
+  # writer of the short versions of tool results run on Qwen4 on the Mac. The code keeps
+  # `inherit`: bind it again to make the helpers follow the primary.
   #
   # `priority: ELEVATED` (ADR-0145 D7, FRE-1449): the role's own rank for the
   # re-homed inference concurrency controller. Read from this binding by the
@@ -80,7 +88,7 @@ bindings:
   # hard-coded at the sub-agent dispatch site — otherwise this field is
   # decorative and a second, disagreeing home for the same fact exists.
   sub_agent:
-    deployment: inherit
+    deployment: qwen4-35b-a3b
     mode: worker
     max_tokens: 8192  # FRE-1496: committed baseline, worker_report_v1 schema bounds the output
     default_timeout: 600  # FRE-1496: committed baseline, 90s was cutting calls that legitimately run 25-65s

@@ -857,3 +857,11 @@ when the ticket ran. It is not a live before-and-after, and it is recorded as su
 had reached `Awaiting Deploy` six minutes after its PR #1098 merged and never moved. Its AC-4
 needs a HYBRID turn on an OVH primary with a billed cost comparison, which is owner-authorized
 spend. That criterion is the only part of this ADR still unproven.
+
+### 2026-12-28 - D1 amended: `sub_agent` binds a deployment, and a primary choice no longer reaches the helpers (FRE-2028)
+**Changed By:** FRE-2028 builder, on the owner's decision of 2026-12-28 ("Yes. This then becomes the first trial.")
+**Reason:** D1 made the helpers follow the primary: `sub_agent` bound `inherit`. For the first trial of the models baseline the owner wants Glimmer to think and write, and Qwen4 to search and read. Glimmer reads 350 to 400 tokens per second and Qwen4 about 1,450. The same research in the real Seshat (two runs each, one blind judge): Qwen4 alone 5:44 min and 6.5 of 10, Glimmer alone 10:42 and 7.5, the division 6:12 and 8.5.
+- `config/model_roles.yaml` binds `primary` to `muse-glimmer-1.5` and `sub_agent` to `qwen4-35b-a3b`. The mode (`worker`), the limits and `open: true` of `sub_agent` do not change.
+- **The consequence of D1 that no longer holds:** a primary choice of the owner, a paid model or Qwen4, does not reach the sub-agents or the writer of the short versions of tool results (FRE-1993). They run on Qwen4 on the Mac. A paid primary still gets no writer call: the writer starts only when the primary of the turn is local and the deployment of `sub_agent` is local.
+- **The code keeps `inherit`.** The resolver, the validator, the reasoning guard and the factory handle it as before. A binding of `sub_agent` to `inherit` is the way back, with `primary` bound to `qwen4-35b-a3b`: two lines.
+- The thinking canary skips with its reason when `sub_agent` binds a deployment other than the primary (its two arms would be two models). The health probe follows the `primary` binding.

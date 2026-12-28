@@ -51,6 +51,7 @@ import pytest
 
 from personal_agent.config.selection import _current_selection, set_current_selection
 from personal_agent.llm_client.types import ModelRole
+from tests._helpers.inherit_binding import sub_agent_inherits_primary
 from tests._helpers.litellm_capability import pinned_litellm_capabilities
 from tests._helpers.trace import make_test_ctx
 
@@ -59,6 +60,13 @@ from tests._helpers.trace import make_test_ctx
 def _pin_capabilities() -> Iterator[None]:
     """Litellm's GitHub-fetched capability map must not decide these results."""
     with pinned_litellm_capabilities():
+        yield
+
+
+@pytest.fixture(autouse=True)
+def _sub_agent_inherits() -> Iterator[None]:
+    """FRE-2028: the real file binds ``sub_agent`` to Qwen4. These tests state the ``inherit`` shape."""
+    with sub_agent_inherits_primary():
         yield
 
 

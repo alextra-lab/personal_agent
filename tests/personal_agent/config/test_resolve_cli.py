@@ -23,15 +23,17 @@ from personal_agent.config.resolve import main, resolve
 
 
 class TestResolve:
-    def test_resolve_sub_agent_inherits_the_primary(self) -> None:
+    def test_resolve_sub_agent_follows_its_binding(self) -> None:
         """FRE-926 AC-1 — sub_agent left the legacy matrix at FRE-920; it must still resolve via its Layer-3 binding.
 
-        ADR-0145 D1 (FRE-1445) deleted the local instruct twins and bound
-        sub_agent to `inherit`: it resolves to whatever the primary binding
-        resolves to, at its own `worker` mode rather than the primary's `default`
-        mode. This states that relation (a policy), not which deployment it is.
+        ADR-0145 D1 (FRE-1445) made ``inherit`` a legal binding: it resolves to whatever the
+        primary binding resolves to. FRE-2028 binds sub_agent to a deployment of its own. This
+        states the relation (a policy), not which deployment it is: an ``inherit`` binding
+        gives the primary, any other binding gives its own deployment.
         """
-        assert resolve("sub_agent") == resolve("primary")
+        binding = load_model_config().roles["sub_agent"].deployment
+        expected = resolve("primary") if binding == "inherit" else binding
+        assert resolve("sub_agent") == expected
 
     def test_resolves_every_bound_role_without_error(self) -> None:
         """Every role bound in config/model_roles.yaml's bindings: block must

@@ -38,6 +38,7 @@ from personal_agent.service.settings_menu import (
     scrub,
 )
 from personal_agent.service.settings_menu_groups import SETTING_GROUPS
+from tests._helpers.inherit_binding import with_sub_agent_inheriting
 
 _SENTINEL = "SENTINEL-9f3c1e-do-not-leak"
 
@@ -344,7 +345,10 @@ def test_inherit_role_shows_the_sessions_primary() -> None:
         k for k in models.models if k != primary_default and models.models[k].kind.value == "llm"
     )
     menu = build_menu(
-        _inputs(session=SessionInputs(selections={"primary": other}, effort_level=None))
+        _inputs(
+            models=with_sub_agent_inheriting(models),  # FRE-2028: the file binds Qwen4 now
+            session=SessionInputs(selections={"primary": other}, effort_level=None),
+        )
     )
     sub = _row(menu, "models_per_role", "role.sub_agent")
     assert sub.value == other
@@ -668,7 +672,10 @@ def test_a_saved_choice_still_shows_beside_an_edited_artifact_builder_binding() 
 
 
 def test_inherit_role_can_be_edited_and_shows_its_literal_binding() -> None:
-    row = _row(build_menu(_inputs(is_owner=True)), "models_per_role", "role.sub_agent")
+    models = with_sub_agent_inheriting()  # FRE-2028: the file binds Qwen4 now
+    row = _row(
+        build_menu(_inputs(is_owner=True, models=models)), "models_per_role", "role.sub_agent"
+    )
     assert row.edit is not None
     assert row.edit.current == "inherit"
     assert row.file_default is not None

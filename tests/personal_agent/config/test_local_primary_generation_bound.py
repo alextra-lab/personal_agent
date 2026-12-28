@@ -42,7 +42,7 @@ OBSERVED_NORMAL_MAX_ALL_TIME = 10263
 _LOCAL_LLM_KEYS = (
     "qwen4-35b-a3b",  # FRE-1804
     "nemochonk",  # FRE-1909, a study entry that no role binds
-    "muse-glimmer-1.5",  # FRE-2020, selectable, no role binds it
+    "muse-glimmer-1.5",  # FRE-2020, the bound primary since FRE-2028
 )
 
 #: ``max_tokens`` of the cloud ``kind: llm`` entries before FRE-1562 (AC-4: they do not change).

@@ -443,6 +443,38 @@ async def test_a_sub_agent_without_a_mode_skips() -> None:
     assert wire.bodies == []
 
 
+@pytest.mark.asyncio
+async def test_a_sub_agent_bound_to_another_deployment_skips() -> None:
+    """FRE-2028: the two arms would be two models, so the canary skips and nothing goes red."""
+    result, wire = await _canary(
+        config=_config(sub_agent_deployment=ALTERNATIVE_KEY, with_selectable_alternative=True)
+    )
+
+    assert result.ok is None and result.error is None
+    assert result.skip_reason is not None and "two different backends" in result.skip_reason
+    assert wire.bodies == []
+
+
+@pytest.mark.asyncio
+async def test_the_shipped_bindings_skip_the_canary() -> None:
+    """FRE-2028: the real catalog binds Glimmer to the primary and Qwen4 to the sub agent.
+
+    The canary skips with a reason, sends no request and reports no fault. The reason is the
+    first check that fails: Glimmer declares no ``enable_thinking`` in its default mode, and that
+    check runs before the one that finds the two arms on two models (the test above).
+    """
+    from personal_agent.config.model_loader import load_model_config
+
+    real = load_model_config()
+    primary_id = real.models[real.roles["primary"].deployment].id
+    result, wire = await _canary(config=real, served={primary_id})
+
+    assert result.ok is None and result.error is None
+    assert result.skip_reason is not None
+    assert "'muse-glimmer-1.5' default mode does not enable thinking" in result.skip_reason
+    assert wire.bodies == []
+
+
 # ── The target and the telemetry ──────────────────────────────────────────
 
 

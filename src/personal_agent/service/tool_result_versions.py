@@ -7,11 +7,15 @@ from the table (``pending_results``), and asks the local model for one short ver
 Rules:
 
 * **Local only.** The writer runs when the primary of the turn is a local deployment. A paid
-  primary gets no writer call, and no client is built for it. The writer uses the deployment of the
-  primary, in its ``worker`` mode (thinking off), and no new role.
+  primary gets no writer call, and no client is built for it.
+* **The reader is the role ``sub_agent``.** The writer uses the deployment of that role, in its
+  ``worker`` mode (thinking off), and no new role (FRE-2028). When the role binds ``inherit``, that
+  is the primary of the turn. When the role binds a deployment, the writer uses it, so a slow
+  primary does not read long pages after the answer. That deployment must be local too, or the
+  writer starts nothing.
 * **Background priority.** The call has the rank ``BACKGROUND``. A call to the local server does not
   pass the cost gate: ``LiteLLMClient.respond`` returns into its local path before the gate (ADR-0141
-  D1), so the budget lane of the client is not used. It is the lane of the primary.
+  D1), so the budget lane of the client is not used. The client takes the ``main_inference`` lane.
 * **A new turn cancels it.** :func:`cancel_version_writer` runs at the start of every turn. The
   call that runs stops and the work stays in the table.
 * **No state.** No queue and no counter. The next run lists the work again from the table.
@@ -86,9 +90,10 @@ def schedule_version_writer(session_id: UUID, trace_id: str) -> None:
 
     Both entries of a turn call this at their end, after the exchange is stored and the answer
     row is stored or on its way. The task waits for the row of ``trace_id`` before it plans, so the
-    plan sees the turn that just ended. The deployment is resolved here, inside the turn, where the
-    per-turn selection is live. A paid primary starts nothing. A fault is logged and never reaches
-    the turn.
+    plan sees the turn that just ended. The deployments are resolved here, inside the turn, where
+    the per-turn selection is live. The primary gates the start, and the deployment of the role
+    ``sub_agent`` does the work. A paid primary or a paid reader starts nothing. A fault is logged
+    and never reaches the turn.
 
     Args:
         session_id: The session whose results get versions.
@@ -98,11 +103,14 @@ def schedule_version_writer(session_id: UUID, trace_id: str) -> None:
     if not versions_enabled():
         return
     try:
-        deployment = resolve_active_deployment("primary")
-        if deployment is None or not deployment.is_local:
+        primary = resolve_active_deployment("primary")
+        if primary is None or not primary.is_local:
+            return
+        reader = resolve_active_deployment("sub_agent")
+        if reader is None or not reader.is_local:
             return
         cancel_version_writer()
-        _task = asyncio.create_task(_run(session_id, deployment.deployment_key, trace_id))
+        _task = asyncio.create_task(_run(session_id, reader.deployment_key, trace_id))
     except Exception as exc:  # noqa: BLE001 - the writer is an extra, the turn goes on
         log.warning(
             "short_version_writer_not_started",
@@ -144,7 +152,7 @@ async def _read_after_answer(
 def _model_call(model_key: str) -> Any:
     """Return the function that sends one instruction to the local model.
 
-    The client is the deployment of the primary in its ``worker`` mode. The call has no session
+    The client is the deployment of the role ``sub_agent`` in its ``worker`` mode. The call has no session
     id, so the code leaves out the ``X-Session-Id`` header. Whether that keeps the slot of the
     server that holds the cache of the conversation is NOT verified: the effect on the slot of the
     server is unknown.

@@ -196,9 +196,12 @@ class TestModelEndpoint:
         )
         config = load_model_config(settings=settings)
         primary = resolve_role_definition("primary", config=config)
-        assert primary is not None
-        assert primary.id == "unsloth/qwen4-35b-a3b"
+        sub_agent = resolve_role_definition("sub_agent", config=config)
+        assert primary is not None and sub_agent is not None
+        # FRE-2028: the primary and the sub agent can be two models. Both are on the Mac server.
+        assert primary.provider == "slm_local" and sub_agent.provider == "slm_local"
         assert primary.endpoint == "http://host.docker.internal:8000/v1"
+        assert sub_agent.endpoint == "http://host.docker.internal:8000/v1"
         assert config.providers["slm_local"].base_url == "http://host.docker.internal:8000/v1"
 
     def test_the_egress_guard_lets_the_gateway_reach_the_mac_endpoint(self, tmp_path: Path) -> None:

@@ -457,13 +457,22 @@ class TestLoadRefusesBadModes:
 _BINDING_LINE = re.compile(r"^(  primary:\s+\{ deployment: )[\w.\-]+(, open: true \})$", re.M)
 
 
+_SUB_AGENT_LINE = re.compile(r"^(  sub_agent:\n    deployment: )[\w.\-]+$", re.M)
+
+
 def _swapped_root(tmp_path: Path) -> Path:
-    """Copy both catalog files and bind the primary to Qwen4 in the copy (a no-op while it is bound)."""
+    """Copy both catalog files and make the way back of FRE-2028 in the copy.
+
+    The primary binds Qwen4 and ``sub_agent`` binds ``inherit``: the state before the trial of
+    Glimmer, which the comment in ``config/model_roles.yaml`` names as the way back.
+    """
     (tmp_path / "config").mkdir()
     shutil.copy(_CATALOG_PATH, tmp_path / "config" / "models.yaml")
     text = _ROLES_PATH.read_text()
     swapped, count = _BINDING_LINE.subn(rf"\1{QWEN4}\2", text)
     assert count == 1, "the primary binding line is not the one that the catalog comment names"
+    swapped, count = _SUB_AGENT_LINE.subn(r"\1inherit", swapped)
+    assert count == 1, "the sub_agent binding is not the one that the way back names"
     (tmp_path / "config" / "model_roles.yaml").write_text(swapped)
     return tmp_path
 

@@ -300,11 +300,12 @@ models:
     endpoint: "https://slm.example.com/v1"
 
   # ── Muse Glimmer 1.5 (FRE-2020, a trial as the primary) ─────────────────────────────
-  # SELECTABLE, NOT BOUND. Qwen4 stays the bound primary and no role binding changes: a change
-  # of the `primary` binding would switch every user before a measurement. The model picker offers
-  # this entry for the primary only when `/v1/models` of the Mac server lists its id. `sub_agent`
-  # binds `inherit` with mode `worker`, so it follows the choice (mode `worker`, effort low). The
-  # other background roles name their own deployments and stay where they are.
+  # BOUND AS THE PRIMARY since FRE-2028 (owner, 2026-12-28), as the first trial of the models
+  # baseline: Glimmer (mode `default`, effort medium) thinks and writes, and `sub_agent` binds
+  # `qwen4-35b-a3b` in mode `worker`, so Qwen4 searches and reads. The helpers do NOT follow a
+  # primary choice any more. The owner can still pick Qwen4 or a paid model for the primary. The
+  # model picker offers this entry for the primary only when `/v1/models` of the Mac server lists
+  # its id. The other background roles name their own deployments and stay where they are.
   #
   # Splash 1.9.2 on the owner's Mac serves this model beside Qwen4, behind the same base URL, and
   # picks the model by id. The wire form that was measured, and that the `splash_glimmer` dialect
@@ -331,7 +332,7 @@ models:
     dialect: splash_glimmer
     id: "unsloth/muse-glimmer-1.5-ud-iq4-xs"
     status: preview
-    summary: "Muse Glimmer 1.5 (UD-IQ4_XS), trial as the primary, selectable, no role binds it"
+    summary: "Muse Glimmer 1.5 (UD-IQ4_XS), trial as the bound primary (FRE-2028), selectable"
     context_length: 131072       # the window that the Mac server serves for it
     quantization: "UD-IQ4_XS"
     min_concurrency: 1

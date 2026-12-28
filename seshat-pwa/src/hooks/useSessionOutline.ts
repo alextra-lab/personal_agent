@@ -32,13 +32,24 @@ export interface UseSessionOutlineReturn {
   refresh: () => void;
 }
 
+/**
+ * @param storedItems - The outline of the copy on this device (FRE-2025). It shows until the server has
+ *   answered, and when the read fails (no connection). The answer of the server replaces it, also
+ *   an answer that says "no outline".
+ */
 export function useSessionOutline(
   sessionId: string | undefined,
   serverOutline: ServerOutline | null,
+  storedItems: OutlineItem[] | null = null,
 ): UseSessionOutlineReturn {
-  const [state, setState] = useState<{ sessionId: string | undefined; items: OutlineItem[] | null }>({
+  const [state, setState] = useState<{
+    sessionId: string | undefined;
+    items: OutlineItem[] | null;
+    settled: boolean;
+  }>({
     sessionId,
     items: null,
+    settled: false,
   });
   const generationRef = useRef(0);
   // The event that was already there when the conversation opened. It is older than the fetch, so it
@@ -53,7 +64,7 @@ export function useSessionOutline(
     fetchOutline(sessionId)
       .then((items) => {
         // A newer event or another conversation came in while the fetch ran.
-        if (generation === generationRef.current) setState({ sessionId, items });
+        if (generation === generationRef.current) setState({ sessionId, items, settled: true });
       })
       .catch(() => {
         // The tab is an aid: a failed read leaves the list as it was.
@@ -63,7 +74,7 @@ export function useSessionOutline(
   useEffect(() => {
     generationRef.current += 1;
     seenEventRef.current = serverOutlineRef.current;
-    setState({ sessionId, items: null });
+    setState({ sessionId, items: null, settled: false });
     refresh();
   }, [sessionId, refresh]);
 
@@ -72,8 +83,10 @@ export function useSessionOutline(
     seenEventRef.current = serverOutline;
     if (serverOutline.sessionId !== sessionId) return;
     generationRef.current += 1;
-    setState({ sessionId, items: serverOutline.items });
+    setState({ sessionId, items: serverOutline.items, settled: true });
   }, [serverOutline, sessionId]);
 
-  return { items: state.sessionId === sessionId ? state.items : null, refresh };
+  const here = state.sessionId === sessionId;
+  const items = here && state.settled ? state.items : (storedItems ?? (here ? state.items : null));
+  return { items, refresh };
 }

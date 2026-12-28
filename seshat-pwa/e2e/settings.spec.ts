@@ -142,7 +142,9 @@ test.describe('Settings menu (FRE-1702)', () => {
     await page.goto('/settings');
 
     await header(page, 'Saved choices').click();
-    await expect(page.locator('input, select, textarea')).toHaveCount(0);
+    // The offline-copy switch (FRE-2025) is a device setting, not a saved choice.
+    await expect(page.locator('input, select, textarea')).toHaveCount(1);
+    await expect(page.getByTestId('offline-copy-setting').locator('input')).toHaveCount(1);
     const buttons = page.getByRole('button', { name: 'Clear' });
     await expect(buttons).toHaveCount(1);
     await expect(buttons.first()).toHaveText('Clear');

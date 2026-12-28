@@ -138,6 +138,11 @@ test.describe('Shell viewport containment (FRE-1266)', () => {
   });
 
   test('AC-5: the textarea starts at one row and grows to the 200px ceiling', async ({ page }) => {
+    // A new conversation: the server answers and has no message. With no answer at all, the page says
+    // that it could not load, and shows no composer (FRE-2025).
+    await page.route(`${BACKEND}/api/v1/sessions/${TEST_SESSION}/messages*`, (route) =>
+      route.fulfill({ json: [] }),
+    );
     await stubWebSocket(page);
     await page.goto(CHAT_URL);
 

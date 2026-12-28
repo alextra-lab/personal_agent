@@ -5,8 +5,11 @@ import { useRouter } from 'next/navigation';
 
 import Link from 'next/link';
 
-import { getSession, getSessionMessages, setSessionSelection, type UploadedAttachment } from '@/lib/agui-client';
+import { getSession, setSessionSelection, type UploadedAttachment } from '@/lib/agui-client';
 import { generateUUID } from '@/lib/uuid';
+import { formatSavedAt } from '@/lib/copy-session';
+import { parseVisibility } from '@/lib/visibility';
+import { useConversationLoad } from '@/hooks/useConversationLoad';
 import { LAST_SESSION_KEY } from '@/lib/session';
 import { useAgentStream } from '@/hooks/useAgentStream';
 import { useQueuedMessages } from '@/hooks/useQueuedMessages';
@@ -25,8 +28,7 @@ import { loadTurnStatus } from '@/lib/turn-status-store';
 
 import { formatAnswersAsMessage } from '@/lib/ask-owner';
 import { resolutionLabel } from '@/lib/constraint-options';
-import { isTurnCollapsed, parseTurnSummary } from '@/lib/phase-summary';
-import { parseTurnNotes } from '@/lib/turn-notes';
+import { isTurnCollapsed } from '@/lib/phase-summary';
 
 import { ApprovalModal } from './ApprovalModal';
 import { QuestionCard } from './QuestionCard';
@@ -41,13 +43,39 @@ import { FactsHeaderIcon } from './FactsHeaderIcon';
 import { LocationConsent } from './LocationConsent';
 import { ObserveLink } from './ObserveLink';
 import { OutlineTab } from './OutlineTab';
+import { PullSign, RefreshNotice, type RefreshNoticeData } from './PullSign';
+import { usePullToRefresh } from '@/hooks/usePullToRefresh';
 import { PhaseIndicator } from './PhaseIndicator';
 import { QueuedMessages } from './QueuedMessages';
-import { itemsNotInConversation, midTurnFields } from '@/lib/queued-messages';
+import { itemsNotInConversation } from '@/lib/queued-messages';
 import { ThinkingLine } from './ThinkingLine';
 import { SessionList } from './SessionList';
 import { ToolIndicator } from './ToolIndicator';
 import { TurnStatusBar } from './TurnStatusBar';
+
+/** The quiet line of FRE-2025. It says why the page shows the copy, and since when. */
+function copyLineText(line: { kind: 'offline' | 'unavailable' | 'login'; savedAt: number }): string {
+  const since = `Saved ${formatSavedAt(line.savedAt)}.`;
+  if (line.kind === 'offline') return `Offline. ${since}`;
+  if (line.kind === 'login') return `Signed out. ${since}`;
+  return `The server does not answer. ${since}`;
+}
+
+/** What the page says when a conversation could not be read and no copy exists. */
+function loadFailedText(failure: string | null): string {
+  switch (failure) {
+    case 'offline':
+      return 'This conversation could not be loaded. You are offline, and no saved copy exists on this device.';
+    case 'login':
+      return 'Your sign-in ran out. Sign in again to read this conversation.';
+    case 'denied':
+      return 'You may not read this conversation.';
+    case 'rateLimited':
+      return 'Too many requests. Wait a moment and try again.';
+    default:
+      return 'This conversation could not be loaded. The server did not answer well.';
+  }
+}
 
 interface StreamingChatProps {
   /** Session ID sourced from the /c/[sessionId] URL param. */
@@ -77,7 +105,6 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
   // choice lives here only until the first message persists it server-side.
   const [pendingSelection, setPendingSelection] = useState<string | null>(null);
 
-  const [isLoadingHistory, setIsLoadingHistory] = useState(false);
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const [lastUserMessage, setLastUserMessage] = useState<string>('');
   const [lastAttachments, setLastAttachments] = useState<UploadedAttachment[]>([]);
@@ -164,6 +191,7 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
     sendDevJobBudgetDecision,
     sendDevJobStop,
     seedMessages,
+    mergeMessages,
     seedTurnStatus,
     attach,
   } = useAgentStream(sessionId, {
@@ -179,13 +207,55 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
     onFactCheck: applyFactCheck,
   });
 
+  // FRE-2025: the history. The copy of this device shows at once (when it is on), then the server
+  // answers and replaces it with no doubled message and no jump. A failed read is never an empty
+  // history: the page keeps the copy and says so, or says that nothing could be read.
+  const pageMessagesRef = useRef(messages);
+  pageMessagesRef.current = messages;
+  const getPageMessages = useCallback(() => pageMessagesRef.current, []);
+  const load = useConversationLoad({
+    sessionId,
+    seedMessages,
+    mergeMessages,
+    attach,
+    isStreaming,
+    pageMessages: getPageMessages,
+  });
+  const isLoadingHistory = load.phase === 'loading';
+  const loadFailed = load.phase === 'failed';
+  const { noteSession, noteSent, noteTurnEnded } = load;
+
+  // A turn starts: keep the question in the copy at once. A turn ends (DONE, or the person stops it):
+  // read the server once more and keep the answer. One write for each event, none for each token. A
+  // turn of another conversation (the person switched) is not this page's business.
+  const wasStreamingRef = useRef(false);
+  const streamedSessionRef = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    const was = wasStreamingRef.current;
+    wasStreamingRef.current = isStreaming;
+    if (isStreaming && !was) {
+      streamedSessionRef.current = sessionId;
+      noteSent();
+    } else if (!isStreaming && was && streamedSessionRef.current === sessionId) {
+      void noteTurnEnded();
+    }
+  }, [isStreaming, sessionId, noteSent, noteTurnEnded]);
+
   // ADR-0157 D2: the Seshat effort level. The server holds it; this hook shows it, writes a
   // change, and takes the server's notices (including the replay on reconnect).
   const effort = useSeshatEffort(sessionId, serverEffort);
   // FRE-674: Private or Group. The server holds the value; a new conversation lets the owner choose.
   const visibility = useConversationVisibility(sessionId, serverVisibility, visibilityRefusal);
   // FRE-2015: the outline of the conversation, when it has one. The tab at the right edge shows it.
-  const outline = useSessionOutline(sessionId, serverOutline);
+  const outline = useSessionOutline(sessionId, serverOutline, load.copy?.outline ?? null);
+  // FRE-2025: the copy keeps the outline that the page shows.
+  const { noteOutline } = load;
+  useEffect(() => {
+    noteOutline(outline.items);
+  }, [outline.items, noteOutline]);
+  // FRE-2025: what the copy says shows until the server has answered, or when it cannot be read.
+  const shownVisibility = visibility.value ?? (load.copy ? parseVisibility(load.copy.visibility) : null);
+  const shownTurnCount = sessionTurnCount ?? load.copy?.turnCount ?? null;
   const showVisibilityControl = visibility.isNew && messages.length === 0 && !isLoadingHistory;
   const selectedModel = modelCandidates.find((c) => c.key === selectedModelKey);
 
@@ -210,57 +280,23 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
     seedTurnStatus(loadTurnStatus(sessionId));
   }, [sessionId, seedTurnStatus]);
 
-  // Hydrate message history from the backend when the session changes.
-  useEffect(() => {
-    if (!sessionId) return;
-    let cancelled = false;
-    setIsLoadingHistory(true);
-
-    getSessionMessages(sessionId)
-      .then((serverMsgs) => {
-        if (cancelled || serverMsgs.length === 0) return;
-        seedMessages(
-          serverMsgs.map((m) => ({
-            id: generateUUID(),
-            role: (m.role === 'user' || m.role === 'assistant') ? m.role : 'assistant',
-            content: m.content,
-            timestamp: m.timestamp ? new Date(m.timestamp) : new Date(),
-            traceId: m.trace_id,
-            // FRE-407: hydrated history is already complete — mark it so the
-            // rating control renders on every past assistant turn, not just the
-            // live one (the DONE handler only stamps the most recent message).
-            complete: true,
-            // FRE-426: seed the previously-submitted rating so a rated turn
-            // renders solid (vs faint default) across reloads.
-            rating: m.rating,
-            // FRE-1543: the server stores the call history, so a reload renders
-            // the same folded panel the live turn did.
-            phaseSummary: parseTurnSummary(m.turn_summary),
-            // FRE-1953: the notes of the turn, in their place among the tool steps.
-            notes: parseTurnNotes(m.notes),
-            // FRE-1997 (stage 2): a message that the running turn read keeps its mark after a reload.
-            ...midTurnFields(m),
-          })),
-        );
-        // FRE-1543: a reloaded page holds nothing in memory. Open the session's
-        // socket now, after the history: the server sends the status snapshot and
-        // replays a turn still in flight.
-        attach(sessionId);
-      })
-      .catch(() => {
-        // Treat fetch errors as empty history — present new-session UX.
-      })
-      .finally(() => {
-        if (!cancelled) setIsLoadingHistory(false);
-      });
-
-    // FRE-426: also hydrate turn/cost status. Model-selection hydration is
-    // handled separately by useSessionConfig (ADR-0121 §4).
-    getSession(sessionId)
-      .then((s) => {
-        if (cancelled || s === null) return;
+  // Read the session's title and cost. Model-selection hydration is handled separately by
+  // useSessionConfig (ADR-0121 §4). It runs when the conversation opens and at each refresh.
+  const sessionIdRef = useRef(sessionId);
+  sessionIdRef.current = sessionId;
+  const loadInfo = useCallback(
+    async (sid: string) => {
+      try {
+        // FRE-426: also hydrate turn/cost status.
+        const s = await getSession(sid);
+        if (sessionIdRef.current !== sid || s === null) return;
         if (s.turn_count !== undefined) setSessionTurnCount(s.turn_count);
         setSessionTitle(s.session_label ?? s.title ?? null);
+        noteSession({
+          title: s.session_label ?? s.title ?? null,
+          visibility: s.visibility ?? null,
+          turnCount: s.turn_count ?? null,
+        });
         // FRE-1538: only cost comes from here. The tools and ctx readings were seeded
         // from per-session storage before paint. The ctx lane used to stay a cold "—"
         // until a live turn_status (FRE-1401: never rehydrate it from a durable
@@ -272,19 +308,19 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
         // value) — a live turn_status can land before this REST call returns, and this
         // must not stomp it.
         seedTurnStatus((prev) => ({
-          ...(prev ?? loadTurnStatus(sessionId)),
+          ...(prev ?? loadTurnStatus(sid)),
           turn_cost_usd: s.cost_usd ?? 0,
           session_cost_usd: s.cost_usd ?? 0,
         }));
-      })
-      .catch(() => {
+      } catch {
         // Keep the cached pill on a transient fetch error.
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [sessionId, seedMessages, seedTurnStatus, attach]);
+      }
+    },
+    [seedTurnStatus, noteSession],
+  );
+  useEffect(() => {
+    if (sessionId) void loadInfo(sessionId);
+  }, [sessionId, loadInfo]);
 
   // FRE-1953: true while the turn in flight has notes. Its tool steps then show between the
   // notes, in the message, and not in the footer.
@@ -480,6 +516,73 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
     [messages, fitSpacer, pinAnchorToTop, isAtEnd],
   );
 
+  // FRE-2025: refresh the open conversation: the messages, the title and the outline from the server.
+  // It is the same function after an opening, a pull down at the top, a return to the front after more
+  // than a minute, and the "Refresh" entry of the drawer. The page keeps its place, and a running
+  // answer is never touched (the refresh does nothing while a turn runs).
+  const [notice, setNotice] = useState<RefreshNoticeData | null>(null);
+  const noticeTimerRef = useRef<number | undefined>(undefined);
+  const showNotice = useCallback((next: RefreshNoticeData) => {
+    setNotice(next);
+    window.clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = window.setTimeout(() => setNotice(null), 2000);
+  }, []);
+  useEffect(() => () => window.clearTimeout(noticeTimerRef.current), []);
+  const { refresh: refreshMessages } = load;
+  const { refresh: refreshOutline } = outline;
+  const doRefresh = useCallback(
+    async (quiet = false) => {
+      const outcome = await refreshMessages();
+      if (outcome.kind === 'ok') {
+        if (sessionIdRef.current) void loadInfo(sessionIdRef.current);
+        refreshOutline();
+        if (outcome.added > 0) {
+          showNotice({
+            text: outcome.added === 1 ? '1 new message' : `${outcome.added} new messages`,
+            onTap: () => {
+              scrollModeRef.current = 'follow';
+              scrollToEnd('auto');
+              setNotice(null);
+            },
+          });
+        } else if (!quiet) {
+          showNotice({ text: 'Up to date' });
+        }
+      } else if (outcome.kind === 'failed' && !quiet) {
+        showNotice({ text: outcome.error === 'login' ? 'Signed out. Sign in again.' : 'Offline.' });
+      }
+      return outcome;
+    },
+    [refreshMessages, refreshOutline, loadInfo, showNotice, scrollToEnd],
+  );
+  const doRefreshRef = useRef(doRefresh);
+  doRefreshRef.current = doRefresh;
+  const loadPhaseRef = useRef(load.phase);
+  loadPhaseRef.current = load.phase;
+
+  // A return to the front after more than a minute refreshes, so that a pull is seldom needed.
+  useEffect(() => {
+    let hiddenAt = 0;
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        hiddenAt = Date.now();
+      } else if (hiddenAt !== 0 && Date.now() - hiddenAt > 60_000) {
+        hiddenAt = 0;
+        if (loadPhaseRef.current === 'ready') void doRefreshRef.current(true);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, []);
+
+  const pullSignRef = useRef<HTMLDivElement>(null);
+  usePullToRefresh({
+    containerRef: listRef,
+    indicatorRef: pullSignRef,
+    onRefresh: () => doRefreshRef.current(),
+    disabled: isDrawerOpen || loadPhaseRef.current !== 'ready',
+  });
+
   const handleScrollToEnd = () => {
     scrollModeRef.current = 'follow';
     scrollToEnd('auto');
@@ -630,6 +733,18 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
                 ✕
               </button>
             </div>
+            {/* FRE-2025: refresh the open conversation, for a keyboard or a mouse (the pull is for touch) */}
+            <button
+              type="button"
+              onClick={() => {
+                setIsDrawerOpen(false);
+                void doRefresh();
+              }}
+              className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-sm text-ink-muted hover:text-ink hover:bg-surface border-b border-line/50 transition-colors"
+            >
+              <span aria-hidden="true">↻</span>
+              Refresh this conversation
+            </button>
             {/* Artifacts nav link — FRE-368 */}
             <Link
               href="/artifacts"
@@ -712,15 +827,15 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
           className="flex flex-col items-center min-w-0 px-2"
         >
           <h1 className="text-sm font-semibold text-ink truncate max-w-[55vw]">
-            {sessionTitle ?? 'New conversation'}
+            {sessionTitle ?? load.copy?.title ?? (loadFailed ? 'Conversation' : 'New conversation')}
           </h1>
           <span className="inline-flex items-center gap-1 text-xs text-ink-muted">
             {/* FRE-674: the fixed mark, once the first message left (or the conversation exists). */}
-            {visibility.value !== null && !showVisibilityControl && (
-              <VisibilityMark value={visibility.value} />
+            {shownVisibility !== null && !showVisibilityControl && (
+              <VisibilityMark value={shownVisibility} />
             )}
-            {sessionTurnCount !== null && sessionTurnCount > 0
-              ? `${sessionTurnCount} ${sessionTurnCount === 1 ? 'turn' : 'turns'}`
+            {shownTurnCount !== null && shownTurnCount > 0
+              ? `${shownTurnCount} ${shownTurnCount === 1 ? 'turn' : 'turns'}`
               : 'Seshat'}
           </span>
         </div>
@@ -746,7 +861,30 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
         </div>
       </header>
 
+      <PullSign ref={pullSignRef} />
+
       {visibility.refusal !== null && <VisibilityRefusalLine stored={visibility.refusal.stored} />}
+
+      {/* FRE-2025: the page shows the copy of this device because the server could not be read. One
+          quiet line, outside the list, so that it never moves the text. */}
+      {load.line !== null && (
+        <p
+          role="status"
+          data-testid="copy-line"
+          className="flex-shrink-0 px-4 py-1.5 text-center text-xs text-ink-muted bg-surface border-b border-line"
+        >
+          {copyLineText(load.line)}
+          {load.line.kind === 'login' && (
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="ml-2 underline underline-offset-2 text-ink"
+            >
+              Sign in
+            </button>
+          )}
+        </p>
+      )}
 
       {/* Message list */}
       {/* relative: without it, this scroll container is `position: static` while
@@ -784,7 +922,7 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
         // overflow-anchor: none — Chrome moves the scroll position to keep a card in place when text
         // grows above it. The answered card stands after the answer, so the view would follow the
         // text by itself. The code above decides when the list moves.
-        className="relative flex-1 min-h-0 [overflow-anchor:none] overflow-y-auto overflow-x-hidden scrollbar-thin scrollbar-thumb-slate-700 scrollbar-track-transparent"
+        className="relative flex-1 min-h-0 [overflow-anchor:none] [overscroll-behavior-y:contain] overflow-y-auto overflow-x-hidden scrollbar-thin scrollbar-thumb-slate-700 scrollbar-track-transparent"
       >
         {/* FRE-2015: the outline tab. First in the list, so that it sticks below the header and a scroll that starts on it scrolls the list. */}
         <OutlineTab items={outline.items} hidden={isDrawerOpen} onJump={jumpToTurn} />
@@ -797,6 +935,34 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
         {isLoadingHistory ? (
           <div className="flex flex-col items-center justify-center h-full text-ink-muted gap-2">
             <p className="text-sm">Loading conversation…</p>
+          </div>
+        ) : loadFailed ? (
+          // FRE-2025: a failed read is not a new conversation. It says what failed and offers a retry.
+          <div
+            role="alert"
+            data-testid="load-failed"
+            className="flex flex-col items-center justify-center h-full text-ink-muted gap-3 px-6 text-center"
+          >
+            <p className="text-sm text-ink">{loadFailedText(load.failure)}</p>
+            {load.failure === 'login' ? (
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="px-4 py-1.5 rounded-lg text-sm font-medium border border-line text-ink hover:bg-surface transition-colors"
+              >
+                Sign in
+              </button>
+            ) : (
+              load.failure !== 'denied' && (
+                <button
+                  type="button"
+                  onClick={load.retry}
+                  className="px-4 py-1.5 rounded-lg text-sm font-medium border border-line text-ink hover:bg-surface transition-colors"
+                >
+                  Try again
+                </button>
+              )
+            )}
           </div>
         ) : messages.length === 0 ? (
           <div className="flex flex-col items-center justify-center h-full text-ink-muted gap-2">
@@ -967,6 +1133,8 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
         <div ref={bottomRef} />
         {/* FRE-1995: space below the content, so that a sent message can reach the top. */}
         <div ref={spacerRef} aria-hidden="true" />
+        {/* FRE-2025: the line after a refresh, for two seconds. */}
+        <RefreshNotice notice={notice} />
         {/* FRE-1995: the way back to the end. It sticks to the bottom edge of the list, with no
             height of its own, so it never covers the composer and takes no room. It shows only
             while the end is out of the view. */}
@@ -1024,8 +1192,13 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
               !pendingQuestion.late &&
               expiredQuestionId !== pendingQuestion.request_id) ||
             !effort.ready ||
-            !visibility.ready
+            !visibility.ready ||
+            // FRE-2025: no send while the page shows a copy or an error. The text that the owner
+            // typed stays in the composer: it is never cleared by this.
+            load.line !== null ||
+            loadFailed
           }
+          placeholder={load.line !== null || loadFailed ? 'Sending is off until the server answers.' : undefined}
           isStreaming={isStreaming}
           onStop={sendUserCancel}
           onQueue={queue.enabled ? handleQueue : undefined}

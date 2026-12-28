@@ -9,9 +9,11 @@ import {
   sendChatMessage,
   TurnRunningError,
   VisibilityFixedError,
+  type ServerMessage,
   type StreamConnection,
   type UploadedAttachment,
 } from '@/lib/agui-client';
+import { mergeHistory } from '@/lib/history-merge';
 import { submitTurnRating } from '@/lib/submitTurnRating';
 import { generateUUID } from '@/lib/uuid';
 import type {
@@ -151,6 +153,9 @@ export interface QueueSink {
   onFactCheck?: (value: unknown) => void;
 }
 
+/** What {@link UseAgentStreamReturn.mergeMessages} did. */
+export type MergeOutcome = { kind: 'busy' } | { kind: 'merged'; changed: boolean; added: number };
+
 // --------------------------------------------------------------------------
 // Hook return type
 // --------------------------------------------------------------------------
@@ -270,6 +275,15 @@ export interface UseAgentStreamReturn {
   clearMessages: () => void;
   /** Replace the message list with a server-hydrated history. */
   seedMessages: (msgs: ChatMessage[]) => void;
+  /**
+   * FRE-2025: put a fresh answer of the server under the messages that the page shows. It keeps the id
+   * of each message that matches, adds the new ones, and touches neither the open socket nor the text
+   * of a running answer. It does nothing while a turn runs, and when the page holds a message that the
+   * server lacks (`busy`).
+   *
+   * @param serverWins - The page shows only a copy, so the server's list replaces it as it is.
+   */
+  mergeMessages: (server: ServerMessage[], serverWins?: boolean) => MergeOutcome;
   seedTurnStatus: (status: TurnStatus | ((prev: TurnStatus | null) => TurnStatus)) => void;
   /**
    * FRE-1543: open the displayed session's socket on a page that holds nothing
@@ -1569,6 +1583,17 @@ export function useAgentStream(
     maxHandledSeqRef.current = 0;
   }, []);
 
+  const mergeMessages = useCallback((server: ServerMessage[], serverWins = false): MergeOutcome => {
+    if (isStreamingRef.current) return { kind: 'busy' };
+    const result = mergeHistory(messagesRef.current, server, serverWins);
+    if (!result.merged) return { kind: 'busy' };
+    if (result.changed) {
+      messagesRef.current = result.messages;
+      setMessages(result.messages);
+    }
+    return { kind: 'merged', changed: result.changed, added: result.added };
+  }, []);
+
   // FRE-426: seed the status bar from server state on mount/switch so the
   // context + cost meters are populated before the first live turn_status.
   // FRE-1401: also accepts an updater so a late REST hydration can merge onto
@@ -1619,6 +1644,7 @@ export function useAgentStream(
     disconnect,
     clearMessages,
     seedMessages,
+    mergeMessages,
     seedTurnStatus,
     attach,
   };

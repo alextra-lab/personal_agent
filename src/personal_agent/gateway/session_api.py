@@ -49,6 +49,9 @@ _SEARCH_QUERY_MAX_LENGTH = 200
 #: conversation (no DB row yet) still has a model-picker read path.
 config_router = APIRouter(tags=["config"])
 
+#: Who the caller is (FRE-2025). Mounted directly under ``/api/v1``, like ``config_router``.
+identity_router = APIRouter(tags=["identity"])
+
 
 # ---------------------------------------------------------------------------
 # Dependency: resolve DB session factory from app state
@@ -106,6 +109,34 @@ async def _require_request_user_id(request: Request, db: AsyncSession) -> UUID:
 # ---------------------------------------------------------------------------
 # Endpoints
 # ---------------------------------------------------------------------------
+
+
+@identity_router.get("/me")
+async def get_me(
+    request: Request,
+    token: TokenInfo = Depends(require_scope("sessions:read")),  # noqa: B008
+    db: AsyncSession = Depends(_get_db),  # noqa: B008
+) -> dict[str, str]:
+    """Return the stable id of the signed-in user (FRE-2025).
+
+    The app ties its offline copy of conversations to this id, so that the copy of one user is never
+    shown to another. The id is the ``user_id`` of the ``users`` table. The email and the display
+    name never leave this route.
+
+    Args:
+        request: FastAPI request (injected).
+        token: Validated bearer token with ``sessions:read`` scope.
+        db: Async SQLAlchemy session (injected).
+
+    Returns:
+        ``{"user_id": "<uuid>"}``.
+
+    Raises:
+        HTTPException(401): When no verified identity is present.
+    """
+    get_rate_limiter().check(token)
+    user_id = await _require_request_user_id(request, db)
+    return {"user_id": str(user_id)}
 
 
 @router.get("")

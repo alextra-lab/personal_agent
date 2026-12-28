@@ -78,7 +78,7 @@ change: no text, no order, no check mark.
    person in THIS conversation its number, its date and time (UTC) and its first 160 characters on one line
    (`(picture or file only)` when there is no text). A page holds 60 questions (`page`, from 1). `pages` and
    `questions_total` say how many there are. The program reads them from the stored messages, so the early part
-   of a long conversation need not be in the view of the model. Nothing is written and no state event is sent.
+   of a long conversation need not be in the view of the model. The value does not change and no state event is sent.
 2. **`op=link` with `pairs`** (`[{"n": "2.1", "question": 14}, ...]`). The program checks each pair against the
    same lists (built again from the store) and stores the `trace_id` of that question as the link. An item that
    the model leaves out stays plain, and the result says so (`Not linked 3: ...`). A bad pair refuses the whole

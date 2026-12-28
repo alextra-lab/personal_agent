@@ -337,6 +337,148 @@ def test_form_4_a_real_value_that_holds_an_ampersand_is_still_redacted_whole(raw
 
 
 # --------------------------------------------------------------------------
+# The review of 2026-12-28: a kept match of a new rule must not hide a secret that main removes
+# --------------------------------------------------------------------------
+
+REGRESSION_CASES = [
+    ('TOKEN_ENDPOINT="https://auth.example/t?client_secret=Zq8rT5vX2mK9', SECRET),
+    ('password="$PW&token=Zq8rT5vX2mK9', SECRET),
+    ("http://:8080/cb?db=postgres://app:Zq8rT5vX2mK9@db", SECRET),
+    ("redis://:$PW/0?x=postgres://app:Zq8rT5vX2mK9@db", SECRET),
+    # The same family: a kept match of an extra pass before a form that only the extra pass reads.
+    ("http://:8080/cb?db=redis://:Zq8rT5vX2mK9@db", SECRET),
+    ('password="$PW&token="Zq8rT5vX2mK9', SECRET),
+    ("token_count=5&password=Zq8rT5vX2mK9", SECRET),
+    ("token=$A&token_count=5&password=Zq8rT5vX2mK9&x=1", SECRET),
+]
+
+
+@pytest.mark.parametrize(("raw", "secret"), REGRESSION_CASES)
+@pytest.mark.parametrize("keep_email", [False, True])
+def test_review_a_kept_match_does_not_hide_a_secret(
+    raw: str, secret: str, keep_email: bool
+) -> None:
+    """Each input of the review: the secret is gone, as it is on main for the first four."""
+    assert secret not in redact_text(raw, keep_email=keep_email)
+
+
+def test_review_the_text_of_an_address_does_not_cross_a_quote_a_comma_or_a_brace() -> None:
+    """`{"listen":"http://:8080","owner":"ann@example.org"}` lost its text up to the address."""
+    raw = '{"listen":"http://:8080","owner":"ann@example.org"}'
+
+    assert redact_text(raw) == '{"listen":"http://:8080","owner":"[REDACTED:email]"}'
+    assert redact_text(raw, keep_email=True) == raw
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "http://:8080@host.example.org",
+        "ws://:443@x",
+        "http://:8080,owner@x",
+        "http://:8080 owner@x",
+        "http://:8080}owner@x",
+        "http://:8080'owner@x",
+    ],
+)
+def test_review_a_port_alone_stays_and_the_password_does_not_cross_a_separator(raw: str) -> None:
+    """A value of up to five digits is a port, and a separator ends the text of a password."""
+    assert redact_text(raw, keep_email=True) == raw
+
+
+def test_review_a_number_of_six_digits_is_a_password() -> None:
+    """Only a short number is a port."""
+    assert redact_text("redis://:123456@cache") == "redis://:[REDACTED:connection_string]@cache"
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (
+            'token="$A&password=Zq8rT5vX2mK9"',
+            'token="$A&password=[REDACTED:credential_assignment]"',
+        ),
+        (
+            "token=process.env.T&password=Zq8rT5vX2mK9",
+            "token=process.env.T&password=[REDACTED:credential_assignment]",
+        ),
+        (
+            "token=os.environ.T&password=Zq8rT5vX2mK9",
+            "token=os.environ.T&password=[REDACTED:credential_assignment]",
+        ),
+        (
+            "token_count=5&password=Zq8rT5vX2mK9",
+            "token_count=5&password=[REDACTED:credential_assignment]",
+        ),
+        (
+            "token=$A&x=1&password=Zq8rT5vX2mK9&y=2",
+            "token=$A&x=1&password=[REDACTED:credential_assignment]",
+        ),
+        (
+            "token=$A&password=ab&cd=1234",
+            "token=$A&password=[REDACTED:credential_assignment]",
+        ),
+    ],
+)
+def test_review_a_kept_value_before_an_assignment_does_not_hide_it(raw: str, expected: str) -> None:
+    """A safe value or a key that holds no secret ends at `&`; the next key is read as main reads it."""
+    assert redact_text(raw) == expected
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "PGPASSWORD=${POSTGRES_PASSWORD:-postgres} psql -h postgres",
+        "token=${MY_TOKEN:-none}",
+        "token=${A_PASSWORD_FILE:-/run/secrets/x}&limit=10",
+        "token_count=5&limit=10",
+    ],
+)
+def test_review_a_key_word_inside_a_kept_value_stays_inside_it(raw: str) -> None:
+    """The search goes on at the end of the kept head, so `${X_PASSWORD:-y}` is not read again."""
+    assert redact_text(raw) == raw
+
+
+def test_review_the_filter_agrees_with_main_where_main_removes_a_secret() -> None:
+    """The unchanged detectors give the output of main as the input of the extra passes."""
+    from tests.test_telemetry import _redaction_reference_main_before_fre1800 as main
+
+    for raw, secret in REGRESSION_CASES[:4]:
+        assert redact_text(raw) == main.redact_text(raw), raw
+        assert secret not in redact_text(raw)
+
+
+def test_review_a_cut_value_ends_before_any_white_space_of_either_engine() -> None:
+    """A value that is followed by U+0085 and more text is not cut: the run ends and text follows."""
+    raw = 'cfg password="hunter2hunt\x85more'
+
+    assert redact_text(raw) == raw
+    assert redact_text('cfg password="hunter2hunt\x85') == (
+        'cfg password="[REDACTED:credential_assignment]\x85'
+    )
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        'cfg password="hunter\x852hunt',
+        'cfg password="hunter\ufeff2hunt',
+        'cfg password="hunter\x1c2hunt',
+    ],
+)
+def test_review_white_space_inside_a_cut_value_ends_the_run_in_both_engines(raw: str) -> None:
+    """A white space character inside the run is not the end of the text: the value is not cut."""
+    assert redact_text(raw) == raw
+
+
+def test_review_digits_that_are_not_ascii_are_not_a_port() -> None:
+    """`str.isdigit()` is true for Arabic-Indic digits; the script reads only 0 to 9."""
+    raw = "redis://:\u0663\u0663/x@cache"
+
+    assert redact_text(raw) == "redis://:[REDACTED:connection_string]@cache"
+
+
+# --------------------------------------------------------------------------
 # Time: every new shape at 200,000 characters, with the limit of the existing tests
 # --------------------------------------------------------------------------
 
@@ -362,6 +504,15 @@ NEW_SHAPES = {
     "safe_value_long": lambda n: "token=$" + "a&" * (n // 2),
     "safe_value_then_run": lambda n: "token=$a&" + "b" * n,
     "safe_example_chain": lambda n: "token=example&" * (n // 14),
+    "empty_user_port_chain": lambda n: "http://:8080/cb?db=" * (n // 19),
+    "empty_user_safe_chain": lambda n: "redis://:$a/0?x=" * (n // 16),
+    "empty_user_slashes": lambda n: "redis://:" + "a/" * (n // 2),
+    "head_skip_chain": lambda n: "token_count=5&" * (n // 14),
+    "head_safe_key_chain": lambda n: "token=$a&password=" * (n // 18),
+    "head_safe_long": lambda n: "token=$" + "a" * n + "&password=x1y2z3",
+    "head_key_in_head_chain": lambda n: "token=${A_PASSWORD:-b}&" * (n // 23),
+    "cut_mixed_quotes": lambda n: "password='$a" + 'password="$a' * (n // 13),
+    "cut_words_chain": lambda n: 'password="$a ' * (n // 13),
 }
 
 
@@ -405,6 +556,28 @@ PARITY_CASES: list[str] = [
     "?token=$A&page=2&limit=10",
     "password=abcd&efgh",
     "token=Zq8rT5vX2mK9&x=1",
+    # The review of 2026-12-28.
+    *[raw for raw, _secret in REGRESSION_CASES],
+    '{"listen":"http://:8080","owner":"ann@example.org"}',
+    "http://:8080@host.example.org",
+    "http://:8080,owner@x",
+    "http://:8080 owner@x",
+    "redis://:123456@cache",
+    'token="$A&password=Zq8rT5vX2mK9"',
+    "token=process.env.T&password=Zq8rT5vX2mK9",
+    "token=os.environ.T&password=Zq8rT5vX2mK9",
+    "token=$A&x=1&password=Zq8rT5vX2mK9&y=2",
+    "token=$A&password=ab&cd=1234",
+    "token=${A_PASSWORD_FILE:-/run/secrets/x}&limit=10",
+    "token_count=5&limit=10",
+    # White space and digits that Python and ECMAScript read differently.
+    "redis://:\u0663\u0663/x@cache",
+    'cfg password="hunter2hunt\x85',
+    'cfg password="hunter2hunt\ufeff',
+    'cfg password="hunter2hunt\x1c',
+    "redis://:Zq8\x85rT5@h",
+    "redis://:Zq8\ufeffrT5@h",
+    "redis://:Zq8\x1crT5@h",
 ]
 
 

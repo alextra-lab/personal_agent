@@ -27,23 +27,6 @@ var SAFE_WORDS = {
 var SAFE_PREFIXES = ["os.environ", "os.getenv", "environ[", "getenv(", "process.env", "$", "{", "<",
   "[REDACTED:", "%("];
 var SAFE_EXAMPLE_PREFIXES = ["example", "your", "placeholder", "dummy", "sample", "xxx"];
-// The look-ahead for a value that starts like a safe one, as `_SAFE_PREFIX_AHEAD` in redaction.py:
-// the prefixes that do not start with a letter, and the example words. FRE-1800.
-function escapeRegExp(text) {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-var SAFE_PREFIX_AHEAD = (function () {
-  var parts = [];
-  for (var i = 0; i < SAFE_PREFIXES.length; i++) {
-    if (!/^[A-Za-z]/.test(SAFE_PREFIXES[i])) {
-      parts.push(escapeRegExp(SAFE_PREFIXES[i]));
-    }
-  }
-  for (var j = 0; j < SAFE_EXAMPLE_PREFIXES.length; j++) {
-    parts.push(escapeRegExp(SAFE_EXAMPLE_PREFIXES[j]));
-  }
-  return "(?:" + parts.join("|") + ")";
-})();
 var SCHEMA_WORDS = {
   string: 1, text: 1, str: 1, int: 1, integer: 1, "float": 1, number: 1, "boolean": 1, bool: 1,
   object: 1, array: 1, any: 1, type: 1, value: 1, input: 1, hidden: 1, required: 1, optional: 1
@@ -112,27 +95,6 @@ function groupDetector(name, index, accept, suffixIndex) {
   };
 }
 
-// connection_string (FRE-1800): group 1 is the password after an empty user name (it may hold a `/`),
-// group 2 the password after a user name (it holds none). A value with a `/` is not a password when
-// what stands before the first `/` is a port or the end of an IPv6 address (`http://:8080/path@x`,
-// `http://[::1]:9200/path@x`): the same rule as `_is_a_password_not_an_address_part`.
-function connectionString() {
-  var a = arguments;
-  var whole = a[0];
-  var secret = a[1] !== undefined ? a[1] : a[2];
-  var slash = secret.indexOf("/");
-  if (slash !== -1) {
-    var head = secret.substring(0, slash);
-    if (/^[0-9]+$/.test(head) || /[:\[\]]/.test(head)) {
-      return whole;
-    }
-  }
-  if (isSafeValue(secret)) {
-    return whole;
-  }
-  return replaceGroup("connection_string", whole, secret, whole.lastIndexOf(secret));
-}
-
 function looksLikeBase64Credential(value) {
   return /[0-9+\/=]/.test(value);
 }
@@ -167,7 +129,7 @@ function pairValueIsSecret(keyword, value) {
 function credentialPair() {
   var a = arguments;
   var whole = a[0];
-  var value = a[4] !== undefined ? a[4] : (a[6] !== undefined ? a[6] : (a[8] !== undefined ? a[8] : a[10]));
+  var value = a[4] !== undefined ? a[4] : a[6];
   if (endsInSkipWord(a[2])) {
     return whole;
   }
@@ -442,23 +404,17 @@ var DETECTORS = [
   ["github_pat", /\bgh[pousr]_[A-Za-z0-9]{20,}\b/g, replaceAll("github_pat")],
   ["slack_token", /\bxox[abposr]-[A-Za-z0-9-]{10,}\b/g, replaceAll("slack_token")],
   ["api_key", /\b(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}\b/g, replaceAll("api_key")],
-  ["connection_string",
-    // FRE-1800: an empty user name (`redis://:PASSWORD@host`) may be followed by a password with `/`
-    // (at most 256 characters after the first one). With a user name the password holds no `/`.
-    /\b[a-zA-Z][a-zA-Z0-9+.-]{0,31}:\/\/(?::([^\s@\/]+(?:\/[^\s@]{0,256})?)|[^\s:\/@]+:([^\s@\/]+))@/g,
-    connectionString],
+  ["connection_string", /\b[a-zA-Z][a-zA-Z0-9+.-]{0,31}:\/\/[^\s:\/@]+:([^\s@\/]+)@/g,
+    groupDetector("connection_string", 1)],
   ["credential_flag",
-    /--[a-z-]{0,40}(?:password|passwd|secret|api-?key|token|access-?key)[=\s]+(['"]?)([^\s'"]{4,})(?:\1|\s*$)/gi,
+    /--[a-z-]{0,40}(?:password|passwd|secret|api-?key|token|access-?key)[=\s]+(['"]?)([^\s'"]{4,})\1/gi,
     groupDetector("credential_flag", 2)],
   ["credential_assignment",
     // The suffix run is group 1, the quote group 2 and the value group 3 (FRE-1855).
     new RegExp(
       "(?:password|passwd|pwd|secret|api[_-]?key|apikey|token|access[_-]?key)" +
       "(" + SUFFIX_RUN + ")" +
-      // FRE-1800: the closing quote may be missing at the end of the text, and a value that starts like
-      // a safe one ends at `&` (the same look-ahead as `_SAFE_PREFIX_AHEAD`).
-      "\\s*[:=]\\s*(['\"]?)((?=" + SAFE_PREFIX_AHEAD + ")[^\\s'\",;)}\\]&]*" +
-      "|[^\\s'\",;)}\\]]{4,})(?:\\2|\\s*$)", "gi"),
+      "\\s*[:=]\\s*(['\"]?)([^\\s'\",;)}\\]]{4,})\\2", "gi"),
     groupDetector("credential_assignment", 3, null, 1)],
   ["bearer_token", /\bbearer\s+(?=[^\s'",;)}\[\]]*\d)([^\s'",;)}\[\]]{16,})/gi,
     groupDetector("bearer_token", 1)],
@@ -470,16 +426,194 @@ var DETECTORS = [
       "(password|passwd|pwd|secret_?key|secret|api[_-]?key|apikey|access[_-]?key|token)" +
       "(" + SUFFIX_RUN + ")" +
       "(?:(?:['\"]\\]?)?\\s*[:=]\\s*(['\"])((?:\\\\.|(?!\\3)[^\\\\\\n]){4,})\\3" +
-      "|\\\\['\"]\\]?\\s*[:=]\\s*\\\\(['\"])((?:(?!\\\\\\5)[^\\n]){4,})\\\\\\5" +
-      // FRE-1800: a value cut before its closing quote at the end of the text: a run with no space
-      // and no quote of its own kind. Plain (groups 7, 8) and escaped (groups 9, 10).
-      "|(?:['\"]\\]?)?\\s*[:=]\\s*(['\"])((?:(?!\\7)\\S){4,})\\s*$" +
-      "|\\\\['\"]\\]?\\s*[:=]\\s*\\\\(['\"])((?:(?!\\\\\\9)\\S){4,})\\s*$)", "gi"),
+      "|\\\\['\"]\\]?\\s*[:=]\\s*\\\\(['\"])((?:(?!\\\\\\5)[^\\n]){4,})\\\\\\5)", "gi"),
     credentialPair],
   ["email", /[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, replaceAll("email")]
 ];
 
 var OWN = {private_key: redactPrivateKey, jwt: redactJwt};
+
+// ---- The extra passes of FRE-1800 -----------------------------------------------------------------
+//
+// They stand AFTER the detector table, as `_EXTRA_PASSES` does in redaction.py, and give the same marker
+// names. The detectors of the table are unchanged, so what they remove is gone before an extra pass
+// reads the text. A match that an extra pass keeps (a safe value, a skip word, a port) does not hide a
+// later one: the search goes on at the start of the value and not at the end of the match, and every
+// pattern is bounded or ends at the end of the text. They are not rows of DETECTORS, because the
+// parity test reads the names of that table (FRE-1854). Their white space is explicit: Python `\s`
+// holds U+001C to U+001F and U+0085, ECMAScript `\s` holds U+FEFF, and the two files must read the same.
+var WS = "\\t\\n\\v\\f\\r \\x1c-\\x1f\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff";
+var WS_CHAR = new RegExp("^[" + WS + "]$");
+var NOT_PASSWORD = WS + "@'\"`,;(){}<>\\[\\]";
+
+// `scheme://:PASSWORD@host`: an empty user name. The password may hold `/` (256 characters after the
+// first one at most).
+var EMPTY_USER_ADDRESS = new RegExp(
+  "\\b[a-zA-Z][a-zA-Z0-9+.-]{0,31}://:" +
+  "([^" + NOT_PASSWORD + "/]{1,512}(?:/[^" + NOT_PASSWORD + "]{0,256})?)@", "g");
+
+// A value cut before its closing quote at the end of the text: one run with no white space and no
+// quote of its own kind (four characters at least).
+var CUT_ASSIGNMENT = new RegExp(
+  "(password|passwd|pwd|secret|api[_-]?key|apikey|token|access[_-]?key)" +
+  "(" + SUFFIX_RUN + ")" +
+  "[" + WS + "]*[:=][" + WS + "]*(['\"])((?:(?!\\3)[^" + WS + "]){4,})[" + WS + "]*$", "gi");
+var CUT_FLAG = new RegExp(
+  "--[a-z-]{0,40}(?:password|passwd|secret|api-?key|token|access-?key)[=" + WS + "]+" +
+  "(['\"])((?:(?!\\1)[^" + WS + "]){4,})[" + WS + "]*$", "gi");
+var CUT_PAIR = new RegExp(
+  "(password|passwd|pwd|secret_?key|secret|api[_-]?key|apikey|access[_-]?key|token)" +
+  "(" + SUFFIX_RUN + ")" +
+  "(?:(?:['\"]\\]?)?[" + WS + "]*[:=][" + WS + "]*(['\"])((?:(?!\\3)[^" + WS + "]){4,})" +
+  "|\\\\['\"]\\]?[" + WS + "]*[:=][" + WS + "]*\\\\(['\"])((?:(?!\\\\\\5)[^" + WS + "]){4,}))" +
+  "[" + WS + "]*$", "gi");
+
+// The head of an assignment value, up to `&`, a quote or a terminator.
+var VALUE_HEAD = new RegExp(
+  "(password|passwd|pwd|secret|api[_-]?key|apikey|token|access[_-]?key)" +
+  "(" + SUFFIX_RUN + ")" +
+  "[" + WS + "]*[:=][" + WS + "]*(['\"]?)([^" + WS + "'\",;)}\\]&]*)", "gi");
+
+// The old assignment pattern and its callback. goja has no sticky flag, so the pattern is anchored with
+// `^` and read on the window of the match: from the key to the next white space (the value cannot
+// run past it), so the cost of a read is the size of the match.
+var ASSIGNMENT_ROW = null;
+for (var r = 0; r < DETECTORS.length; r++) {
+  if (DETECTORS[r][0] === "credential_assignment") {
+    ASSIGNMENT_ROW = DETECTORS[r];
+  }
+}
+var ASSIGNMENT_ANCHORED = new RegExp("^(?:" + ASSIGNMENT_ROW[1].source + ")", "i");
+var ES_SPACE = /\s/;
+
+// The number of white space characters at the end of a text.
+function trailingSpace(text) {
+  var n = 0;
+  while (n < text.length && WS_CHAR.test(text.charAt(text.length - 1 - n))) {
+    n++;
+  }
+  return n;
+}
+
+// One extra pass. `decide(m, text)` gives [replacement, end of the span] or null (keep the match);
+// `resumeAt(m)` gives where the search goes on after a kept match.
+function extraPass(re, text, decide, resumeAt) {
+  var parts = [];
+  var copied = 0;
+  var position = 0;
+  for (;;) {
+    re.lastIndex = position;
+    var m = re.exec(text);
+    if (m === null) {
+      break;
+    }
+    var decision = decide(m, text);
+    if (decision === null) {
+      position = resumeAt(m);
+      continue;
+    }
+    parts.push(text.substring(copied, m.index));
+    parts.push(decision[0]);
+    copied = decision[1];
+    position = decision[1];
+  }
+  parts.push(text.substring(copied));
+  return parts.join("");
+}
+
+// The end of the value of a cut match: the match ends with the value and white space.
+function cutValueEnd(m) {
+  return m.index + m[0].length - trailingSpace(m[0]);
+}
+
+function cutDecision(m, value, name) {
+  var end = cutValueEnd(m);
+  var start = end - value.length;
+  return [text0(m, start) + marker(name), end];
+}
+
+function text0(m, start) {
+  return m[0].substring(0, start - m.index);
+}
+
+function decideEmptyUserAddress(m) {
+  var password = m[1];
+  var slash = password.indexOf("/");
+  if (slash !== -1) {
+    var head = password.substring(0, slash);
+    if (/^[0-9]+$/.test(head) || /[:\[\]]/.test(head)) {
+      return null;
+    }
+  }
+  if (/^[0-9]{1,5}$/.test(password) || isSafeValue(password)) {
+    return null;
+  }
+  return [m[0].substring(0, m[0].length - 1 - password.length) + marker("connection_string") + "@",
+    m.index + m[0].length];
+}
+
+function decideCutFlag(m) {
+  if (isSafeValue(m[2])) {
+    return null;
+  }
+  return cutDecision(m, m[2], "credential_flag");
+}
+
+function decideCutAssignment(m) {
+  if (endsInSkipWord(m[2]) || isSafeValue(m[4])) {
+    return null;
+  }
+  return cutDecision(m, m[4], "credential_assignment");
+}
+
+function decideCutPair(m) {
+  var value = m[4] !== undefined ? m[4] : m[6];
+  if (endsInSkipWord(m[2]) || isSafeValue(value) || !pairValueIsSecret(m[1], value)) {
+    return null;
+  }
+  return cutDecision(m, value, "credential_pair");
+}
+
+function decideValueHead(m, text) {
+  if (endsInSkipWord(m[2]) || isSafeValue(m[4])) {
+    return null;
+  }
+  var stop = m.index + m[0].length;
+  while (stop < text.length && !ES_SPACE.test(text.charAt(stop))) {
+    stop++;
+  }
+  var whole = ASSIGNMENT_ANCHORED.exec(text.substring(m.index, stop));
+  if (whole === null) {
+    return null;
+  }
+  var replaced = ASSIGNMENT_ROW[2].apply(null, whole);
+  if (replaced === whole[0]) {
+    return null;
+  }
+  return [replaced, m.index + whole[0].length];
+}
+
+function cutValueStart(m, group) {
+  return cutValueEnd(m) - group.length;
+}
+
+function applyExtraPasses(text) {
+  text = extraPass(EMPTY_USER_ADDRESS, text, decideEmptyUserAddress, function (m) {
+    return m.index + m[0].length - 1 - m[1].length;
+  });
+  text = extraPass(CUT_FLAG, text, decideCutFlag, function (m) {
+    return cutValueStart(m, m[2]);
+  });
+  text = extraPass(CUT_ASSIGNMENT, text, decideCutAssignment, function (m) {
+    return cutValueStart(m, m[4]);
+  });
+  text = extraPass(VALUE_HEAD, text, decideValueHead, function (m) {
+    return m.index + m[0].length;
+  });
+  return extraPass(CUT_PAIR, text, decideCutPair, function (m) {
+    return cutValueStart(m, m[4] !== undefined ? m[4] : m[6]);
+  });
+}
 
 function redactSecrets(text) {
   if (text.length < MIN_SCAN_LENGTH) {
@@ -494,7 +628,7 @@ function redactSecrets(text) {
       text = text.replace(row[1], row[2]);
     }
   }
-  return text;
+  return applyExtraPasses(text);
 }
 
 // The two log templates of the Signal adapter that print signal-cli error text.

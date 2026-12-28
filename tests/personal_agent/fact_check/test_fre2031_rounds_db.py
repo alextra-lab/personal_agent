@@ -304,7 +304,7 @@ async def test_a_long_turn_stops_the_check_and_the_next_run_goes_on_at_statement
     assert await store.unchecked_answers(sid, uid) == []
 
 
-async def test_a_restart_in_a_round_leaves_failed_with_the_list_and_never_checks_a_statement_twice(
+async def test_a_stop_in_a_round_leaves_failed_with_the_list_and_the_run_goes_on_at_the_next_statement(
     maker: async_sessionmaker[AsyncSession],
 ) -> None:
     uid = await _user(maker)
@@ -332,10 +332,14 @@ async def test_a_restart_in_a_round_leaves_failed_with_the_list_and_never_checks
         _job(sid, uid, runner.Run(sid, total=1)), _model(14), second, idle=_no_wait
     )
     check, items = await _one(uid)
+    # Known limit: the stop came in the middle of statement 5, after its search and before its item. The run
+    # searches statement 5 again. The cap absorbs the cost: 12 searches, 11 items, and the cap is never passed.
     # The search of statement 5 was made before the stop, so it counts against the cap: the 12th search is the
     # last one, and the check ends with 11 items and one statement counted as not checked.
     assert check.state == "done" and check.searches == 12 and len(items) == 11
-    assert len({i.statement for i in items}) == 11, "the stored statement is not stored twice"
+    assert len({i.statement for i in items}) == 11, (
+        "no statement is stored twice (one search was repeated)"
+    )
     assert len(second.queries) == 7 and items[3].round == 2 and items[4].round == 2
     assert check.not_checked == {"cap": {"core": 0, "act": 3, "detail": 0}}
 

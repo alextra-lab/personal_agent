@@ -301,6 +301,8 @@ It makes 60 judge calls on the local model and nothing else.
 * "Check this" has its own counter (one search each, at most 10 for a conversation and day). Only the daily USD limit of the user (when set) also stops it.
 * The list can still hold a trivial or a near-duplicate statement, and an invented or pasted scenario can still give
   statements. The relevance limit `act` keeps most of the trivial ones out.
+* A stop in the middle of a statement (after its search, before its item) means that the next run searches that statement
+  again. The cap absorbs the cost, so the cap is never passed, and the answer can end with one item less.
 * One job holds the worker for the whole answer (about 2 minutes for 12 statements). A new answer waits behind it.
 * No fact-check search goes through the cost gate (`CostGate.reserve`): the cost is recorded with
   `record_vendor_cost` (purpose `fact_check`) and no lane of `config/governance/budget.yaml` names it. The cap and

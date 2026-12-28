@@ -6,6 +6,9 @@ import { useRouter } from 'next/navigation';
 
 import { listSessions } from '@/lib/agui-client';
 import type { SessionSummary } from '@/lib/agui-client';
+import { COPY_FORMAT, getCopyStore, toStoredSession, type StoredSession } from '@/lib/conversation-copy';
+import { formatSavedAt, resolveOwner } from '@/lib/copy-session';
+import { copyEnabled } from '@/lib/copy-policy';
 import { VisibilityIcon } from './ConversationVisibility';
 import { getSessionSeenAt, markSessionSeen, sessionStateOf } from '@/lib/session-seen';
 import type { SessionState } from '@/lib/session-seen';
@@ -42,6 +45,48 @@ const POLL_MS = 20_000;
 /** The shortest time between two requests of the list, whatever starts them. */
 const MIN_GAP_MS = 15_000;
 
+/** A conversation of the stored list, in the form of the list of the server. The states need the server. */
+function fromStored(s: StoredSession): SessionSummary {
+  return {
+    ...s,
+    created_at: s.last_active_at,
+    mode: '',
+    primary_selection: '',
+    selection_provenance: '',
+    message_count: 0,
+  };
+}
+
+/**
+ * Keep the list that the server sent (FRE-2025), when the copy is on. Search results are not kept: only
+ * the list of recent conversations is.
+ */
+async function keepList(data: SessionSummary[]): Promise<void> {
+  if (!copyEnabled()) return;
+  const owner = await resolveOwner();
+  if ((owner.kind !== 'known' && owner.kind !== 'unverified') || owner.userId === null) return;
+  await getCopyStore().putList({
+    format: COPY_FORMAT,
+    owner: owner.userId,
+    savedAt: Date.now(),
+    sessions: data.map(toStoredSession),
+  });
+}
+
+/**
+ * The list as last seen on this device, for a list that cannot be read. `null` when the copy is off,
+ * the list was never kept, or it belongs to no known user.
+ */
+async function readStoredList(): Promise<{ sessions: SessionSummary[]; savedAt: number; withCopy: Set<string> } | null> {
+  if (!copyEnabled()) return null;
+  const owner = await resolveOwner();
+  if ((owner.kind !== 'known' && owner.kind !== 'unverified') || owner.userId === null) return null;
+  const store = getCopyStore();
+  const [list, ids] = await Promise.all([store.getList(owner.userId), store.ids()]);
+  if (list === null || list.sessions.length === 0) return null;
+  return { sessions: list.sessions.map(fromStored), savedAt: list.savedAt, withCopy: new Set(ids) };
+}
+
 /** The label and colour of each state a conversation can show. */
 const STATE_LABELS: Record<SessionState, { text: string; className: string }> = {
   waits: { text: 'Waits for you', className: 'text-amber-500' },
@@ -56,6 +101,9 @@ export function SessionList({ currentSessionId, onSelect }: SessionListProps) {
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const term = query.trim();
+  // FRE-2025: the list could not be read, and the list as last seen is shown. A conversation that
+  // has no copy cannot be opened then, so it is greyed out.
+  const [stored, setStored] = useState<{ savedAt: number; withCopy: Set<string> } | null>(null);
   const lastFetchAt = useRef(0);
   // FRE-2011: open facts of all conversations. Null while unknown or when the server switch is off.
   const [openFacts, setOpenFacts] = useState<OpenFacts | null>(null);
@@ -85,10 +133,20 @@ export function SessionList({ currentSessionId, onSelect }: SessionListProps) {
       lastFetchAt.current = Date.now();
       return (term ? listSessions(SEARCH_LIMIT, term) : listSessions(RECENT_LIMIT))
         .then((data) => {
-          if (!cancelled) setSessions(data);
+          if (cancelled) return;
+          setSessions(data);
+          setStored(null);
+          if (!term) void keepList(data);
         })
-        .catch(() => {
-          if (!cancelled) setError('Could not load sessions.');
+        .catch(async () => {
+          const last = term ? null : await readStoredList();
+          if (cancelled) return;
+          if (last === null) {
+            setError('Could not load sessions.');
+          } else {
+            setSessions(last.sessions);
+            setStored({ savedAt: last.savedAt, withCopy: last.withCopy });
+          }
         })
         .finally(() => {
           if (!cancelled) setLoading(false);
@@ -115,7 +173,10 @@ export function SessionList({ currentSessionId, onSelect }: SessionListProps) {
       lastFetchAt.current = Date.now();
       (term ? listSessions(SEARCH_LIMIT, term) : listSessions(RECENT_LIMIT))
         .then((data) => {
-          if (!cancelled) setSessions(data);
+          if (cancelled) return;
+          setSessions(data);
+          setStored(null);
+          if (!term) void keepList(data);
         })
         .catch(() => {
           // Keep the list that the owner sees.
@@ -165,6 +226,8 @@ export function SessionList({ currentSessionId, onSelect }: SessionListProps) {
       <ul className="overflow-y-auto flex-1">
         {sessions.map((s) => {
           const isActive = s.session_id === currentSessionId;
+          // FRE-2025: with the stored list on screen, a conversation with no copy cannot be opened.
+          const unavailable = stored !== null && !stored.withCopy.has(s.session_id);
           // The open conversation is read by definition: only a card or a turn is news for it.
           const state = sessionStateOf(
             isActive ? { activity: s.activity } : s,
@@ -174,8 +237,11 @@ export function SessionList({ currentSessionId, onSelect }: SessionListProps) {
             <li key={s.session_id}>
               <button
                 onClick={() => handleSelect(s.session_id)}
+                disabled={unavailable}
+                data-unavailable={unavailable ? 'true' : undefined}
                 className={[
                   'relative block w-full text-left px-4 py-3 border-b border-line hover:bg-surface transition-colors',
+                  unavailable ? 'opacity-40 cursor-not-allowed' : '',
                   isActive ? 'bg-surface' : '',
                   openFacts?.counts[s.session_id] ? 'pr-16' : '',
                 ].join(' ')}
@@ -213,6 +279,7 @@ export function SessionList({ currentSessionId, onSelect }: SessionListProps) {
                 </p>
                 <p className="text-xs text-ink-muted mt-0.5">
                   {formatRelativeTime(s.last_active_at)} · {s.turn_count ?? 0} {(s.turn_count ?? 0) === 1 ? 'turn' : 'turns'}
+                  {unavailable && <span className="ml-2">Not saved on this device</span>}
                   {state && (
                     <span
                       data-testid="session-state"
@@ -250,6 +317,11 @@ export function SessionList({ currentSessionId, onSelect }: SessionListProps) {
           className="w-full rounded-md border border-line bg-surface px-3 py-1.5 text-base text-ink placeholder:text-ink-muted focus:outline-none focus:ring-1 focus:ring-line"
         />
       </div>
+      {stored !== null && (
+        <p role="status" data-testid="list-offline-line" className="px-4 py-1.5 text-xs text-ink-muted border-b border-line">
+          Offline. List saved {formatSavedAt(stored.savedAt)}.
+        </p>
+      )}
       {results}
     </div>
   );

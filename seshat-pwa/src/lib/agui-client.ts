@@ -792,6 +792,90 @@ export function connectWebSocket(
 }
 
 // --------------------------------------------------------------------------
+// Failed loads (FRE-2025)
+// --------------------------------------------------------------------------
+
+/**
+ * Why a read of the server failed. Only `offline` means that no answer came. The others are
+ * answers, and none of them is "offline":
+ *
+ * - `login`: the sign-in ran out. The edge answers with a redirect, a page, or a 401. A page in place
+ *   of data is never data.
+ * - `denied`: the server says that this user may not read it (403 with a JSON body).
+ * - `rateLimited`: 429.
+ * - `server`: any other error status.
+ */
+export type LoadErrorKind = 'offline' | 'login' | 'denied' | 'rateLimited' | 'server';
+
+/** A read of the server failed. `message` keeps the form `<call> failed: <status>`. */
+export class LoadError extends Error {
+  readonly kind: LoadErrorKind;
+  readonly status: number | undefined;
+
+  constructor(kind: LoadErrorKind, label: string, status?: number) {
+    super(`${label} failed: ${status ?? kind}`);
+    this.name = 'LoadError';
+    this.kind = kind;
+    this.status = status;
+  }
+}
+
+/**
+ * Decide what a response is. A 404 is not an error here: the caller decides what it means.
+ *
+ * `navigator.onLine` is not used anywhere: a failed request decides.
+ */
+function classifyResponse(resp: Response): LoadErrorKind | 'ok' | 'notFound' {
+  // `redirect: 'manual'` makes a cross-origin redirect an opaque response with status 0.
+  if (resp.type === 'opaqueredirect' || (resp.status >= 300 && resp.status < 400)) return 'login';
+  const type = resp.headers?.get?.('content-type') ?? '';
+  // A page in place of data (the login of the edge, with 200 or 403) is not data.
+  if (type !== '' && /text\/html/i.test(type)) return 'login';
+  if (resp.status === 401) return 'login';
+  if (resp.status === 404) return 'notFound';
+  if (resp.status === 403) return 'denied';
+  if (resp.status === 429) return 'rateLimited';
+  if (!resp.ok) return 'server';
+  if (type !== '' && !/json/i.test(type)) return 'login';
+  return 'ok';
+}
+
+/**
+ * GET a JSON path of the gateway for a read that can fail in the way of {@link LoadErrorKind}.
+ *
+ * A request that does not return throws `offline`. A redirect is not followed, so that a login of the
+ * edge (a different origin, with no CORS headers) is told from a lost connection.
+ *
+ * @returns The response, which is `ok` or a 404 (the caller decides).
+ * @throws LoadError for every other outcome.
+ */
+async function loadJson(path: string, label: string): Promise<Response> {
+  let resp: Response;
+  try {
+    resp = await fetch(`${SESHAT_API}${path}`, { headers: authHeaders(), redirect: 'manual' });
+  } catch {
+    throw new LoadError('offline', label);
+  }
+  const kind = classifyResponse(resp);
+  if (kind === 'ok' || kind === 'notFound') return resp;
+  throw new LoadError(kind, label, resp.status || undefined);
+}
+
+/**
+ * The stable id of the signed-in user (`GET /api/v1/me`). The id is a UUID. The server sends no email
+ * and no name.
+ *
+ * @throws LoadError when the read fails.
+ */
+export async function fetchMe(): Promise<string> {
+  const resp = await loadJson('/api/v1/me', 'fetchMe');
+  if (resp.status === 404) throw new LoadError('server', 'fetchMe', 404);
+  const body = (await resp.json()) as { user_id?: unknown };
+  if (typeof body.user_id !== 'string' || body.user_id === '') throw new LoadError('server', 'fetchMe');
+  return body.user_id;
+}
+
+// --------------------------------------------------------------------------
 // Session history
 // --------------------------------------------------------------------------
 
@@ -866,16 +950,14 @@ export interface ServerMessage {
  * @param query - Text to find in the user's own messages. A missing or blank
  *   query sends no `q`, so the call lists the recent sessions.
  * @returns Array of session summaries, most-recent first.
- * @throws Error when the backend returns a non-2xx status.
+ * @throws LoadError when the read fails: `offline` when no answer came, and the kind that names any other
+ *   failure (a login that ran out is `login`, never `offline`).
  */
 export async function listSessions(limit = 20, query?: string): Promise<SessionSummary[]> {
   const term = query?.trim();
   const search = term ? `&q=${encodeURIComponent(term)}` : '';
-  const resp = await fetch(
-    `${SESHAT_API}/api/v1/sessions?limit=${limit}${search}`,
-    { headers: authHeaders() },
-  );
-  if (!resp.ok) throw new Error(`listSessions failed: ${resp.status}`);
+  const resp = await loadJson(`/api/v1/sessions?limit=${limit}${search}`, 'listSessions');
+  if (resp.status === 404) throw new LoadError('server', 'listSessions', 404);
   return resp.json() as Promise<SessionSummary[]>;
 }
 
@@ -888,18 +970,18 @@ export async function listSessions(limit = 20, query?: string): Promise<SessionS
  * @param sessionId - The session to fetch messages for.
  * @param limit     - Maximum number of messages to return (default 200).
  * @returns Array of server messages in chronological order.
- * @throws Error when the backend returns a non-2xx, non-404 status.
+ * @throws LoadError when the read fails: `offline` when no answer came, and the kind that names any other
+ *   failure (a login that ran out is `login`, never `offline`).
  */
 export async function getSessionMessages(
   sessionId: string,
   limit = 200,
 ): Promise<ServerMessage[]> {
-  const resp = await fetch(
-    `${SESHAT_API}/api/v1/sessions/${encodeURIComponent(sessionId)}/messages?limit=${limit}`,
-    { headers: authHeaders() },
+  const resp = await loadJson(
+    `/api/v1/sessions/${encodeURIComponent(sessionId)}/messages?limit=${limit}`,
+    'getSessionMessages',
   );
   if (resp.status === 404) return [];
-  if (!resp.ok) throw new Error(`getSessionMessages failed: ${resp.status}`);
   return resp.json() as Promise<ServerMessage[]>;
 }
 
@@ -910,15 +992,12 @@ export async function getSessionMessages(
  *
  * @param sessionId - The session to fetch.
  * @returns The session detail, or null when it does not exist yet (404).
- * @throws Error when the backend returns a non-2xx, non-404 status.
+ * @throws LoadError when the read fails: `offline` when no answer came, and the kind that names any other
+ *   failure (a login that ran out is `login`, never `offline`).
  */
 export async function getSession(sessionId: string): Promise<SessionSummary | null> {
-  const resp = await fetch(
-    `${SESHAT_API}/api/v1/sessions/${encodeURIComponent(sessionId)}`,
-    { headers: authHeaders() },
-  );
+  const resp = await loadJson(`/api/v1/sessions/${encodeURIComponent(sessionId)}`, 'getSession');
   if (resp.status === 404) return null;
-  if (!resp.ok) throw new Error(`getSession failed: ${resp.status}`);
   return resp.json() as Promise<SessionSummary>;
 }
 

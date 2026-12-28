@@ -58,6 +58,7 @@ import {
 } from '@/lib/agui-client';
 import { LAST_SESSION_KEY, resolveLastSessionId } from '@/lib/session';
 import { FactCheckSetting } from './FactCheckSetting';
+import { OfflineCopySetting } from './OfflineCopySetting';
 import type { SeshatEffort, SettingRow, SettingsGroup, SettingsMenu, SettingValue } from '@/lib/types';
 
 const SAVED_CHOICE_PREFIX = 'saved_choice.';
@@ -653,6 +654,9 @@ export function SettingsView({ view }: { view: 'menu' | 'system' }) {
             Could not load the settings. Reload the page to try again.
           </p>
         )}
+        {/* FRE-2025: the copy of conversations on this device. It belongs to the device, not to the
+            server, so it shows also when the menu cannot be read. */}
+        {view === 'menu' && <OfflineCopySetting />}
         {!menu && !loadFailed && <ListSkeleton />}
         {menu && view === 'menu' && (
           <>

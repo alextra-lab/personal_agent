@@ -234,9 +234,12 @@ describe('a row with no edit field has no control (AC-5)', () => {
     await openGroup('Saved choices');
     await screen.findByText('saved_choice.artifact_builder');
 
-    expect(container.querySelectorAll('input, select, textarea')).toHaveLength(0);
-    expect(screen.queryAllByRole('switch')).toHaveLength(0);
-    expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
+    // The copy of conversations on this device (FRE-2025) has its own switch. It is not a row.
+    const inRows = (selector: string) =>
+      [...container.querySelectorAll(selector)].filter((el) => !el.closest('[data-testid="offline-copy-setting"]'));
+    expect(inRows('input, select, textarea')).toHaveLength(0);
+    expect(inRows('[role="switch"]')).toHaveLength(0);
+    expect(inRows('[type="checkbox"]')).toHaveLength(0);
     expect(screen.queryAllByRole('combobox')).toHaveLength(0);
   });
 

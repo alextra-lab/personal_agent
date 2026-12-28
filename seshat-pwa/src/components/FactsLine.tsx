@@ -47,8 +47,10 @@ export function FactsLine({ traceId }: { traceId: string | undefined }) {
           <UnclearGlyph size={14} />
         </span>
       )}
-      <span>{line}</span>
-      {at !== null && <span data-testid="facts-line-time">· {formatSavedAt(at)}</span>}
+      <span>
+        {line}
+        {at !== null && ` · ${formatSavedAt(at)}`}
+      </span>
     </Link>
   );
 }

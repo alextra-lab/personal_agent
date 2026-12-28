@@ -510,7 +510,7 @@ test('the sign stays when the main fact is not clear, and the page says when the
   await page.goto(CHAT_URL);
   const icon = page.getByTestId('facts-icon');
   await expect(icon).toHaveAttribute('data-state', 'unclear');
-  await expect(page.getByTestId('facts-line')).toHaveText(/^3 facts checked: 2 confirmed, 1 unclear· .+ at \d\d:\d\d$/);
+  await expect(page.getByTestId('facts-line')).toHaveText(/^3 facts checked: 2 confirmed, 1 unclear · .+ at \d\d:\d\d$/);
   const colour = await icon.evaluate((n) => getComputedStyle(n).color);
   expect(contrastRatio(colour, await pageBackground(page))).toBeGreaterThanOrEqual(4.5);
   await shot(page, 'sign-unclear');

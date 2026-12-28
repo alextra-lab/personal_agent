@@ -43,6 +43,8 @@ import { FactsHeaderIcon } from './FactsHeaderIcon';
 import { LocationConsent } from './LocationConsent';
 import { ObserveLink } from './ObserveLink';
 import { OutlineTab } from './OutlineTab';
+import { PullSign, RefreshNotice, type RefreshNoticeData } from './PullSign';
+import { usePullToRefresh } from '@/hooks/usePullToRefresh';
 import { PhaseIndicator } from './PhaseIndicator';
 import { QueuedMessages } from './QueuedMessages';
 import { itemsNotInConversation } from '@/lib/queued-messages';
@@ -252,16 +254,16 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
     seedTurnStatus(loadTurnStatus(sessionId));
   }, [sessionId, seedTurnStatus]);
 
-  // Hydrate the session's title and cost. Model-selection hydration is handled separately by
-  // useSessionConfig (ADR-0121 §4).
-  useEffect(() => {
-    if (!sessionId) return;
-    let cancelled = false;
-
-    // FRE-426: also hydrate turn/cost status.
-    getSession(sessionId)
-      .then((s) => {
-        if (cancelled || s === null) return;
+  // Read the session's title and cost. Model-selection hydration is handled separately by
+  // useSessionConfig (ADR-0121 §4). It runs when the conversation opens and at each refresh.
+  const sessionIdRef = useRef(sessionId);
+  sessionIdRef.current = sessionId;
+  const loadInfo = useCallback(
+    async (sid: string) => {
+      try {
+        // FRE-426: also hydrate turn/cost status.
+        const s = await getSession(sid);
+        if (sessionIdRef.current !== sid || s === null) return;
         if (s.turn_count !== undefined) setSessionTurnCount(s.turn_count);
         setSessionTitle(s.session_label ?? s.title ?? null);
         noteSession({
@@ -280,19 +282,19 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
         // value) — a live turn_status can land before this REST call returns, and this
         // must not stomp it.
         seedTurnStatus((prev) => ({
-          ...(prev ?? loadTurnStatus(sessionId)),
+          ...(prev ?? loadTurnStatus(sid)),
           turn_cost_usd: s.cost_usd ?? 0,
           session_cost_usd: s.cost_usd ?? 0,
         }));
-      })
-      .catch(() => {
+      } catch {
         // Keep the cached pill on a transient fetch error.
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [sessionId, seedTurnStatus, noteSession]);
+      }
+    },
+    [seedTurnStatus, noteSession],
+  );
+  useEffect(() => {
+    if (sessionId) void loadInfo(sessionId);
+  }, [sessionId, loadInfo]);
 
   // FRE-1953: true while the turn in flight has notes. Its tool steps then show between the
   // notes, in the message, and not in the footer.
@@ -488,6 +490,73 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
     [messages, fitSpacer, pinAnchorToTop, isAtEnd],
   );
 
+  // FRE-2025: refresh the open conversation: the messages, the title and the outline from the server.
+  // It is the same function after an opening, a pull down at the top, a return to the front after more
+  // than a minute, and the "Refresh" entry of the drawer. The page keeps its place, and a running
+  // answer is never touched (the refresh does nothing while a turn runs).
+  const [notice, setNotice] = useState<RefreshNoticeData | null>(null);
+  const noticeTimerRef = useRef<number | undefined>(undefined);
+  const showNotice = useCallback((next: RefreshNoticeData) => {
+    setNotice(next);
+    window.clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = window.setTimeout(() => setNotice(null), 2000);
+  }, []);
+  useEffect(() => () => window.clearTimeout(noticeTimerRef.current), []);
+  const { refresh: refreshMessages } = load;
+  const { refresh: refreshOutline } = outline;
+  const doRefresh = useCallback(
+    async (quiet = false) => {
+      const outcome = await refreshMessages();
+      if (outcome.kind === 'ok') {
+        if (sessionIdRef.current) void loadInfo(sessionIdRef.current);
+        refreshOutline();
+        if (outcome.added > 0) {
+          showNotice({
+            text: outcome.added === 1 ? '1 new message' : `${outcome.added} new messages`,
+            onTap: () => {
+              scrollModeRef.current = 'follow';
+              scrollToEnd('auto');
+              setNotice(null);
+            },
+          });
+        } else if (!quiet) {
+          showNotice({ text: 'Up to date' });
+        }
+      } else if (outcome.kind === 'failed' && !quiet) {
+        showNotice({ text: outcome.error === 'login' ? 'Signed out. Sign in again.' : 'Offline.' });
+      }
+      return outcome;
+    },
+    [refreshMessages, refreshOutline, loadInfo, showNotice, scrollToEnd],
+  );
+  const doRefreshRef = useRef(doRefresh);
+  doRefreshRef.current = doRefresh;
+  const loadPhaseRef = useRef(load.phase);
+  loadPhaseRef.current = load.phase;
+
+  // A return to the front after more than a minute refreshes, so that a pull is seldom needed.
+  useEffect(() => {
+    let hiddenAt = 0;
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        hiddenAt = Date.now();
+      } else if (hiddenAt !== 0 && Date.now() - hiddenAt > 60_000) {
+        hiddenAt = 0;
+        if (loadPhaseRef.current === 'ready') void doRefreshRef.current(true);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, []);
+
+  const pullSignRef = useRef<HTMLDivElement>(null);
+  usePullToRefresh({
+    containerRef: listRef,
+    indicatorRef: pullSignRef,
+    onRefresh: () => doRefreshRef.current(),
+    disabled: isDrawerOpen || loadPhaseRef.current !== 'ready',
+  });
+
   const handleScrollToEnd = () => {
     scrollModeRef.current = 'follow';
     scrollToEnd('auto');
@@ -638,6 +707,18 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
                 ✕
               </button>
             </div>
+            {/* FRE-2025: refresh the open conversation, for a keyboard or a mouse (the pull is for touch) */}
+            <button
+              type="button"
+              onClick={() => {
+                setIsDrawerOpen(false);
+                void doRefresh();
+              }}
+              className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-sm text-ink-muted hover:text-ink hover:bg-surface border-b border-line/50 transition-colors"
+            >
+              <span aria-hidden="true">↻</span>
+              Refresh this conversation
+            </button>
             {/* Artifacts nav link — FRE-368 */}
             <Link
               href="/artifacts"
@@ -720,7 +801,7 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
           className="flex flex-col items-center min-w-0 px-2"
         >
           <h1 className="text-sm font-semibold text-ink truncate max-w-[55vw]">
-            {sessionTitle ?? load.copy?.title ?? 'New conversation'}
+            {sessionTitle ?? load.copy?.title ?? (loadFailed ? 'Conversation' : 'New conversation')}
           </h1>
           <span className="inline-flex items-center gap-1 text-xs text-ink-muted">
             {/* FRE-674: the fixed mark, once the first message left (or the conversation exists). */}
@@ -753,6 +834,8 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
         )}
         </div>
       </header>
+
+      <PullSign ref={pullSignRef} />
 
       {visibility.refusal !== null && <VisibilityRefusalLine stored={visibility.refusal.stored} />}
 
@@ -813,7 +896,7 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
         // overflow-anchor: none — Chrome moves the scroll position to keep a card in place when text
         // grows above it. The answered card stands after the answer, so the view would follow the
         // text by itself. The code above decides when the list moves.
-        className="relative flex-1 min-h-0 [overflow-anchor:none] overflow-y-auto overflow-x-hidden scrollbar-thin scrollbar-thumb-slate-700 scrollbar-track-transparent"
+        className="relative flex-1 min-h-0 [overflow-anchor:none] [overscroll-behavior-y:contain] overflow-y-auto overflow-x-hidden scrollbar-thin scrollbar-thumb-slate-700 scrollbar-track-transparent"
       >
         {/* FRE-2015: the outline tab. First in the list, so that it sticks below the header and a scroll that starts on it scrolls the list. */}
         <OutlineTab items={outline.items} hidden={isDrawerOpen} onJump={jumpToTurn} />
@@ -1024,6 +1107,8 @@ export function StreamingChat({ sessionId }: StreamingChatProps) {
         <div ref={bottomRef} />
         {/* FRE-1995: space below the content, so that a sent message can reach the top. */}
         <div ref={spacerRef} aria-hidden="true" />
+        {/* FRE-2025: the line after a refresh, for two seconds. */}
+        <RefreshNotice notice={notice} />
         {/* FRE-1995: the way back to the end. It sticks to the bottom edge of the list, with no
             height of its own, so it never covers the composer and takes no room. It shows only
             while the end is out of the view. */}

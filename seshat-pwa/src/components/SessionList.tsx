@@ -13,6 +13,8 @@ import { VisibilityIcon } from './ConversationVisibility';
 import { getSessionSeenAt, markSessionSeen, sessionStateOf } from '@/lib/session-seen';
 import type { SessionState } from '@/lib/session-seen';
 import { FactsNavLink } from './FactsNavLink';
+import { PullSign } from './PullSign';
+import { usePullToRefresh } from '@/hooks/usePullToRefresh';
 import { WarnGlyph } from './FactIcons';
 import { getOpenFacts } from '@/lib/facts';
 import type { OpenFacts } from '@/lib/facts';
@@ -105,6 +107,33 @@ export function SessionList({ currentSessionId, onSelect }: SessionListProps) {
   // has no copy cannot be opened then, so it is greyed out.
   const [stored, setStored] = useState<{ savedAt: number; withCopy: Set<string> } | null>(null);
   const lastFetchAt = useRef(0);
+  // FRE-2025: a pull down at the top of the list reads it again, with the same rule as a conversation.
+  const rootRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLUListElement>(null);
+  const signRef = useRef<HTMLDivElement>(null);
+  const [upToDate, setUpToDate] = useState(false);
+  const pullRefresh = async () => {
+    lastFetchAt.current = Date.now();
+    try {
+      const data = await (term ? listSessions(SEARCH_LIMIT, term) : listSessions(RECENT_LIMIT));
+      setSessions(data);
+      setStored(null);
+      if (!term) void keepList(data);
+      setUpToDate(true);
+      window.setTimeout(() => setUpToDate(false), 2000);
+    } catch {
+      // The list that the owner sees stays, and so does the line that says why.
+    }
+  };
+  const pullRefreshRef = useRef(pullRefresh);
+  pullRefreshRef.current = pullRefresh;
+  usePullToRefresh({
+    containerRef: rootRef,
+    scrollerRef: listRef,
+    indicatorRef: signRef,
+    onRefresh: () => pullRefreshRef.current(),
+  });
+
   // FRE-2011: open facts of all conversations. Null while unknown or when the server switch is off.
   const [openFacts, setOpenFacts] = useState<OpenFacts | null>(null);
   useEffect(() => {
@@ -223,7 +252,7 @@ export function SessionList({ currentSessionId, onSelect }: SessionListProps) {
     );
   } else {
     results = (
-      <ul className="overflow-y-auto flex-1">
+      <ul ref={listRef} className="overflow-y-auto flex-1 [overscroll-behavior-y:contain]">
         {sessions.map((s) => {
           const isActive = s.session_id === currentSessionId;
           // FRE-2025: with the stored list on screen, a conversation with no copy cannot be opened.
@@ -305,7 +334,8 @@ export function SessionList({ currentSessionId, onSelect }: SessionListProps) {
   // The search box sits outside every state branch, so it stays mounted (and focused) while
   // results load.
   return (
-    <div className="flex flex-col flex-1 min-h-0">
+    <div ref={rootRef} className="flex flex-col flex-1 min-h-0">
+      <PullSign ref={signRef} />
       <FactsNavLink open={openFacts} sessionId={currentSessionId} onNavigate={onSelect} />
       <div className="px-4 py-2 border-b border-line">
         <input
@@ -317,6 +347,11 @@ export function SessionList({ currentSessionId, onSelect }: SessionListProps) {
           className="w-full rounded-md border border-line bg-surface px-3 py-1.5 text-base text-ink placeholder:text-ink-muted focus:outline-none focus:ring-1 focus:ring-line"
         />
       </div>
+      {upToDate && (
+        <p role="status" data-testid="list-refresh-notice" className="px-4 py-1 text-xs text-ink-muted">
+          Up to date
+        </p>
+      )}
       {stored !== null && (
         <p role="status" data-testid="list-offline-line" className="px-4 py-1.5 text-xs text-ink-muted border-b border-line">
           Offline. List saved {formatSavedAt(stored.savedAt)}.

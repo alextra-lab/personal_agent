@@ -67,6 +67,24 @@ A conversation that the server no longer has (404), or that the user may not rea
 the next read of it. The app does not delete a copy because it is missing from the 20 most recent
 conversations: it may only be older.
 
+## Refresh: pull down, return to the front, menu
+
+All ways use the same refresh as after an opening: messages, title and outline come from the server, and the
+page keeps its place. A running answer is never touched, and the page never reloads.
+
+- **Pull down.** Only when the conversation (or the list) stands at its very top when the finger goes down,
+  and the finger moves down more than sideways. A small sign follows the finger. Past 70 px, letting go
+  refreshes. A shorter pull does nothing. A scroll that arrives at the top with speed never refreshes (the
+  hook ignores a pull within 200 ms of a scroll). The pull does not start on the outline card, in a dialog,
+  or on the composer (`data-no-pull` marks other places). While a refresh runs, a second pull does nothing.
+  The listener is native and not passive. It calls `preventDefault` only for a pull that really started at
+  the top and goes down.
+- **At the end**, one line for 2 seconds: "Up to date", or "N new messages" with a tap to the end, or the
+  offline line.
+- **Return to the front.** The app refreshes when it comes back to the front after more than 1 minute.
+- **Menu.** The drawer has "Refresh this conversation", for keyboard and mouse.
+- **Reduced motion.** No moving sign, only the line.
+
 ## The service worker
 
 The service worker still never touches the API (`/api/*`, `/chat*`) and holds no text. A cache of API
@@ -89,4 +107,4 @@ it when it saves a copy (`seshat-warm`), and asks to drop all of them when the c
 
 `seshat-pwa/src/__tests__/` : `conversation-copy`, `copy-policy`, `copy-session`, `history-merge`,
 `agui-client.load-errors`, `StreamingChat.offline`, `SessionList.offline`, `OfflineCopySetting`,
-`sw-cache-name`. Browser: `seshat-pwa/e2e/offline-copy.spec.ts`. Server: `tests/personal_agent/gateway/test_fre2025_me.py`.
+`sw-cache-name`, `usePullToRefresh`. Browser: `seshat-pwa/e2e/offline-copy.spec.ts`, `seshat-pwa/e2e/pull-to-refresh.spec.ts`. Server: `tests/personal_agent/gateway/test_fre2025_me.py`.

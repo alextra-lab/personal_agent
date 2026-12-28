@@ -132,6 +132,8 @@ export function useConversationLoad({
   const infoRef = useRef<{ title: string | null; visibility: string | null; turnCount: number | null } | null>(null);
   const outlineRef = useRef<OutlineItem[] | null | undefined>(undefined);
   const savedAtRef = useRef<number | null>(null);
+  // The page shows what the server said (not only a copy). A refresh that fails keeps it.
+  const loadedRef = useRef(false);
   const refreshingRef = useRef(false);
   const apiRef = useRef({ seedMessages, mergeMessages, attach });
   apiRef.current = { seedMessages, mergeMessages, attach };
@@ -163,6 +165,7 @@ export function useConversationLoad({
         // Nothing on the server. A page that showed a copy shows the page of a new conversation.
         if (pageIsCopyRef.current) api.seedMessages([]);
         pageIsCopyRef.current = false;
+        loadedRef.current = true;
         return { kind: 'ok', added: 0 };
       }
       let added = fresh.length;
@@ -190,7 +193,8 @@ export function useConversationLoad({
         turnCount: infoRef.current?.turnCount ?? draft?.turnCount ?? null,
         outline: outlineRef.current === undefined ? (draft?.outline ?? null) : outlineRef.current,
       };
-      savedAtRef.current = now;
+      savedAtRef.current = copyEnabled() ? now : null;
+      loadedRef.current = true;
       persist();
       if (attachedRef.current !== sid) {
         attachedRef.current = sid;
@@ -214,6 +218,7 @@ export function useConversationLoad({
       infoRef.current = null;
       outlineRef.current = undefined;
       savedAtRef.current = null;
+      loadedRef.current = false;
       ownerRef.current = null;
 
       let record: ConversationRecord | null = null;
@@ -343,10 +348,11 @@ export function useConversationLoad({
           setPhase('failed');
         } else if (savedAtRef.current !== null) {
           setLine({ kind: lineKind(kind), savedAt: savedAtRef.current });
-        } else {
+        } else if (!loadedRef.current) {
           setFailure(kind);
           setPhase('failed');
         }
+        // A page that shows the answer of the server keeps it: the caller says that the refresh failed.
         return { kind: 'failed', error: kind };
       }
       if (generation !== generationRef.current) return { kind: 'busy' };

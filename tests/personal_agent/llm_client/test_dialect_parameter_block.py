@@ -351,7 +351,10 @@ class TestAcceptedCallSitesStillWork:
     async def test_openai_gpt5_still_takes_a_call_site_temperature(
         self, temperature: float
     ) -> None:
-        """entity_extraction (0.0) and context_compressor (0.2) both bind gpt-5.4-mini."""
+        """A call-site temperature on an openai_gpt5 deployment (0.0 and 0.2) still travels.
+
+        entity_extraction binds gpt-5.4-mini. The compressor sent 0.2 until FRE-2029.
+        """
         captured = await _capture_from_key("gpt-5.4-mini", temperature=temperature)
 
         assert captured["temperature"] == temperature

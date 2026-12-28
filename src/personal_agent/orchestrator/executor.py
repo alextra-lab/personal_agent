@@ -8541,12 +8541,13 @@ async def _compact_within_turn_if_needed(ctx: "ExecutionContext") -> None:
     _trigger = hard_compression_trigger(_window, _reserve)
     _target = int(_trigger * _COMPACTION_TARGET_RATIO)
     # FRE-1990: results that an earlier turn left in the history go first, as stubs. They are
-    # stored data that the owner can fetch again, and the compressor is a paid call. The
-    # compaction runs only when the stubs are not enough.
+    # stored data that the owner can fetch again, and a compaction takes tens of seconds (FRE-2029: the
+    # compressor is local Glimmer, 41 to 51 s for 13,000 input tokens). The compaction runs only when
+    # the stubs are not enough.
     if _evict_replayed_results(ctx, _target, _trigger):
         return
-    # The compressor is a paid call. It reads the history of today, not the stored rows or the
-    # replayed pairs. When that cut is enough, no compressor call is needed.
+    # The compressor reads the history of today, not the stored rows or the replayed pairs. When
+    # that cut is enough, no compressor call is needed (a call takes tens of seconds).
     if _withhold_history(ctx, "compressor") and (
         ctx.prompt_overhead_tokens + estimate_messages_tokens(ctx.messages) < _trigger
     ):

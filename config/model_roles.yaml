@@ -139,7 +139,17 @@ bindings:
   # terminal. Rollback: set this back to { deployment: claude_sonnet }.
   session_summary:    { deployment: qwen4-35b-a3b, mode: worker }
   insights:           { deployment: claude_sonnet }
-  compressor:         { deployment: gpt-5.4-mini }
+  # FRE-2029 (owner, 2026-12-28: "I vote investing in the best compaction we can provide"):
+  # local Glimmer in its `worker` mode (effort low). On 27 questions about facts in the
+  # summarised part (FRE-2021) it was right on 25, Qwen4 in `worker` on 20 and gpt-5.4-mini on 20,
+  # with no invented value. In `default` mode (effort medium) the thinking used up the 1,500 output
+  # tokens: 16 of 27 right and one failed compaction. It needs 41 to 51 s for 13,000 input tokens
+  # (gpt-5.4-mini 3 to 10 s), so the call has a limit of 120 s. The conversation text of a
+  # compaction now stays on the owner's Mac; it no longer goes to OpenAI. When the model server
+  # does not answer, the compaction falls back to shortened results with no summary. The call reads
+  # this mode from the binding, not from the catalogue's default_mode (test_fre2029_compressor_glimmer.py).
+  # Rollback: set this back to `{ deployment: gpt-5.4-mini }`.
+  compressor:         { deployment: muse-glimmer-1.5, mode: worker }
   # ADR-0138 D1 (FRE-1281): span classification is "a named component, not a regex".
   # Bound to claude_sonnet on MEASURED grounds, not by preference. Scored over the
   # FRE-1281 corpus, 3 samples, 156 document-scorings:

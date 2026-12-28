@@ -106,7 +106,7 @@ providers:
     auth_env: openai_api_key
     placement: cloud
     max_concurrency: 50
-    summary: "OpenAI — structured extraction and compression"
+    summary: "OpenAI — structured extraction"
     dialect: openai_gpt5  # ADR-0145 D3a (FRE-1430 F1)
   anthropic:
     auth_env: anthropic_api_key

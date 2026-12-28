@@ -18,9 +18,9 @@
     },
     "compressor": {
       "default_timeout": null,
-      "deployment": "gpt-5.4-mini",
+      "deployment": "muse-glimmer-1.5",
       "max_tokens": null,
-      "mode": null,
+      "mode": "worker",
       "open": false,
       "priority": "USER_FACING"
     },
@@ -454,17 +454,32 @@
     },
     "binding|compressor": {
       "definition": {
-        "context_length": 128000,
-        "default_timeout": 60,
-        "dialect": null,
-        "endpoint": null,
-        "id": "gpt-5.4-mini",
-        "input_cost_per_token": 7.5e-07,
+        "context_length": 131072,
+        "default_timeout": 600,
+        "dialect": "splash_glimmer",
+        "endpoint": "http://localhost:9099/v1",
+        "id": "unsloth/muse-glimmer-1.5-ud-iq4-xs",
+        "input_cost_per_token": null,
         "input_cost_per_token_eur": null,
-        "max_concurrency": 10,
-        "max_tokens": 8192,
+        "max_concurrency": 3,
+        "max_tokens": 16384,
         "min_concurrency": 1,
         "modes": {
+          "deep": {
+            "budget_tokens": null,
+            "effort": null,
+            "enable_thinking": null,
+            "frequency_penalty": null,
+            "min_p": null,
+            "presence_penalty": null,
+            "reasoning_effort": "high",
+            "repeat_penalty": null,
+            "seed": null,
+            "temperature": 1.0,
+            "thinking_budget_tokens": null,
+            "top_k": 64,
+            "top_p": 0.95
+          },
           "default": {
             "budget_tokens": null,
             "effort": null,
@@ -472,13 +487,28 @@
             "frequency_penalty": null,
             "min_p": null,
             "presence_penalty": null,
-            "reasoning_effort": "none",
+            "reasoning_effort": "medium",
             "repeat_penalty": null,
             "seed": null,
-            "temperature": 0.0,
+            "temperature": 1.0,
             "thinking_budget_tokens": null,
-            "top_k": null,
-            "top_p": null
+            "top_k": 64,
+            "top_p": 0.95
+          },
+          "fast": {
+            "budget_tokens": null,
+            "effort": null,
+            "enable_thinking": null,
+            "frequency_penalty": null,
+            "min_p": null,
+            "presence_penalty": null,
+            "reasoning_effort": "low",
+            "repeat_penalty": null,
+            "seed": null,
+            "temperature": 1.0,
+            "thinking_budget_tokens": null,
+            "top_k": 64,
+            "top_p": 0.95
           },
           "worker": {
             "budget_tokens": null,
@@ -487,26 +517,26 @@
             "frequency_penalty": null,
             "min_p": null,
             "presence_penalty": null,
-            "reasoning_effort": "none",
+            "reasoning_effort": "low",
             "repeat_penalty": null,
             "seed": null,
-            "temperature": null,
+            "temperature": 1.0,
             "thinking_budget_tokens": null,
-            "top_k": null,
-            "top_p": null
+            "top_k": 64,
+            "top_p": 0.95
           }
         },
-        "output_cost_per_token": 4.5e-06,
+        "output_cost_per_token": null,
         "parallel_tool_calls": true,
-        "placement": "cloud",
-        "provider": "openai",
-        "quantization": null,
+        "placement": "local",
+        "provider": "slm_local",
+        "quantization": "UD-IQ4_XS",
         "supports_function_calling": true,
         "supports_pdf_document": false,
-        "supports_vision": false,
+        "supports_vision": true,
         "tool_calling_strategy": "native"
       },
-      "key": "gpt-5.4-mini"
+      "key": "muse-glimmer-1.5"
     },
     "binding|embedding": {
       "definition": {

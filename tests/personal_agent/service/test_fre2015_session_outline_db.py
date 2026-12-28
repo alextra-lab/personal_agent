@@ -335,3 +335,176 @@ async def test_no_log_line_holds_an_item_text(maker: async_sessionmaker[AsyncSes
         await outline_executor(ctx=ctx, op="remove", n="all")
     assert logs, "the tool logs counts"
     assert "Wilma" not in json.dumps(logs, default=str)
+
+
+# -- FRE-2024: the link of a covered item to the turn where its subject began -----------------------------
+
+TURNS = [f"fre2024-turn-{i}" for i in range(1, 7)]
+QUESTIONS = [
+    "Make me an outline of ancient Egypt",
+    "How were the pyramids built?",
+    "And who did the work",
+    "Now what about their gods",
+    "Tell me about the Nile",
+    "What did people eat",
+]
+
+
+async def _say(
+    maker: async_sessionmaker[AsyncSession],
+    session: UUID,
+    upto: int,
+    questions: list[str] | None = None,
+) -> None:
+    """Store the questions and answers of the first ``upto`` turns, as the app stores them."""
+    rows: list[dict[str, Any]] = []
+    for turn, question in list(zip(TURNS, questions or QUESTIONS, strict=True))[:upto]:
+        rows.append({"role": "user", "content": question, "trace_id": turn})
+        rows.append({"role": "assistant", "content": "An answer.", "trace_id": turn})
+    async with maker() as db, db.begin():
+        await db.execute(
+            text("UPDATE sessions SET messages = CAST(:m AS jsonb) WHERE session_id = :s"),
+            {"m": json.dumps(rows), "s": session},
+        )
+
+
+def _turn_ctx(turn: str, session: UUID = ALICE_SESSION) -> TraceContext:
+    return TraceContext(trace_id=turn, user_id=ALICE, session_id=str(session))
+
+
+def _links(stored: Any) -> list[Any]:
+    items = stored["items"] if isinstance(stored, dict) else stored
+    return [(i.get("turn"), [s.get("turn") for s in i["sub"]]) for i in items]
+
+
+async def test_a_mark_links_the_item_to_the_turn_where_its_subject_began(
+    maker: async_sessionmaker[AsyncSession], events: list[dict[str, Any]]
+) -> None:
+    await _say(maker, ALICE_SESSION, 4)
+    await outline_executor(
+        ctx=_turn_ctx(TURNS[0]), op="build", items=["Pyramids", "- Blocks", "Gods", "Nile"]
+    )
+    # Turn 4 covers the pyramids, which began with the question of turn 2.
+    marked = await outline_executor(ctx=_turn_ctx(TURNS[3]), op="mark", n="1, 1.1")
+    assert marked["lines"] == ["Covered 1: Pyramids", "Covered 1.1: Blocks"]
+    stored = await _stored(maker, ALICE_SESSION)
+    assert _links(stored) == [(TURNS[1], [TURNS[1]]), (None, []), (None, [])]
+    # The state event holds the link, and the text for the model does not.
+    assert events[-1]["items"][0]["turn"] == TURNS[1]
+    assert (await outline_executor(ctx=_turn_ctx(TURNS[3]), op="show"))["list"].count(TURNS[1]) == 0
+    block = await _load_outline_block(_ctx_for_turn(ALICE, ALICE_SESSION))
+    assert "fre2024" not in block
+    # A second mark in the same turn leads to the same place.
+    await outline_executor(ctx=_turn_ctx(TURNS[3]), op="mark", n="2")
+    assert _links(await _stored(maker, ALICE_SESSION))[1] == (TURNS[1], [])
+
+
+async def test_the_next_subject_starts_after_the_turn_of_the_mark_before(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    await _say(maker, ALICE_SESSION, 6)
+    await outline_executor(ctx=_turn_ctx(TURNS[0]), op="build", items=["Pyramids", "Nile"])
+    await outline_executor(ctx=_turn_ctx(TURNS[3]), op="mark", n="1")
+    await outline_executor(ctx=_turn_ctx(TURNS[5]), op="mark", n="2")
+    assert [t for t, _ in _links(await _stored(maker, ALICE_SESSION))] == [TURNS[1], TURNS[4]]
+
+
+async def test_open_again_removes_the_link_and_the_route_serves_the_link(
+    maker: async_sessionmaker[AsyncSession], as_user: list[RequestUser]
+) -> None:
+    await _say(maker, ALICE_SESSION, 3)
+    await outline_executor(ctx=_turn_ctx(TURNS[0]), op="build", items=["Pyramids", "Gods"])
+    await outline_executor(ctx=_turn_ctx(TURNS[2]), op="mark", n="1, 2")
+    transport_ = httpx.ASGITransport(app=app_module.app)
+    async with httpx.AsyncClient(transport=transport_, base_url="http://test") as client:
+        as_user[:] = [RequestUser(user_id=ALICE, email="a@test.invalid")]
+        body = (await client.get(f"/api/sessions/{ALICE_SESSION}/outline")).json()
+        assert [i["turn"] for i in body["items"]] == [TURNS[1], TURNS[1]]
+    await outline_executor(ctx=_turn_ctx(TURNS[2]), op="mark", n="2", done=False)
+    await outline_executor(ctx=_turn_ctx(TURNS[2]), op="change", n="1", text="Great pyramids")
+    assert [t for t, _ in _links(await _stored(maker, ALICE_SESSION))] == [TURNS[1], None]
+
+
+async def test_start_picks_the_turn_when_one_question_matches_and_the_rule_decides_otherwise(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    await _say(maker, ALICE_SESSION, 6)
+    await outline_executor(ctx=_turn_ctx(TURNS[0]), op="build", items=["A", "B", "C"])
+    await outline_executor(ctx=_turn_ctx(TURNS[5]), op="mark", n="1", start="now what about their")
+    await outline_executor(ctx=_turn_ctx(TURNS[5]), op="mark", n="2", start="words nobody said")
+    assert [t for t, _ in _links(await _stored(maker, ALICE_SESSION))] == [
+        TURNS[3],
+        TURNS[1],
+        None,
+    ]
+
+
+async def test_a_turn_of_another_conversation_is_never_linked_or_kept(
+    maker: async_sessionmaker[AsyncSession], as_user: list[RequestUser]
+) -> None:
+    await _say(maker, ALICE_SESSION, 3)
+    other = [f"{q} (other)" for q in QUESTIONS]
+    await _say(maker, ALICE_GROUP, 6, other)
+    ctx = _turn_ctx(TURNS[0])
+    await outline_executor(ctx=ctx, op="build", items=["A", "B"])
+    # The words of a question of ANOTHER conversation match nothing here.
+    await outline_executor(
+        ctx=_turn_ctx(TURNS[2]), op="mark", n="1", start="tell me about the nile"
+    )
+    # A turn that no stored question of this conversation holds (the group conversation has turn 6).
+    await outline_executor(ctx=_turn_ctx(TURNS[5]), op="mark", n="2")
+    assert [t for t, _ in _links(await _stored(maker, ALICE_SESSION))] == [TURNS[1], None]
+    # A link planted in the row, to a turn that is not in this conversation, is not served and not kept.
+    planted = [
+        {"text": "A", "done": True, "turn": TURNS[5], "sub": []},
+        {"text": "B", "done": True, "turn": TURNS[1], "sub": []},
+    ]
+    async with maker() as db, db.begin():
+        await db.execute(
+            text("UPDATE sessions SET outline = CAST(:o AS jsonb) WHERE session_id = :s"),
+            {"o": json.dumps(planted), "s": ALICE_SESSION},
+        )
+    transport_ = httpx.ASGITransport(app=app_module.app)
+    async with httpx.AsyncClient(transport=transport_, base_url="http://test") as client:
+        as_user[:] = [RequestUser(user_id=ALICE, email="a@test.invalid")]
+        body = (await client.get(f"/api/sessions/{ALICE_SESSION}/outline")).json()
+    assert ["turn" in i for i in body["items"]] == [False, True]
+    await outline_executor(ctx=_turn_ctx(TURNS[2]), op="add", items=["C"])
+    assert [t for t, _ in _links(await _stored(maker, ALICE_SESSION))] == [None, TURNS[1], None]
+
+
+async def test_a_turn_whose_question_is_not_stored_gets_no_link(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    await _say(maker, ALICE_SESSION, 2)
+    await outline_executor(ctx=_turn_ctx(TURNS[0]), op="build", items=["A"])
+    await outline_executor(ctx=_turn_ctx("fre2024-not-stored"), op="mark", n="1")
+    assert _links(await _stored(maker, ALICE_SESSION)) == [(None, [])]
+
+
+async def test_an_old_outline_without_links_still_marks_and_shows(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    await _say(maker, ALICE_SESSION, 3)
+    old = [{"text": "Old topic", "done": False, "sub": [{"text": "Old sub", "done": False}]}]
+    async with maker() as db, db.begin():
+        await db.execute(
+            text("UPDATE sessions SET outline = CAST(:o AS jsonb) WHERE session_id = :s"),
+            {"o": json.dumps(old), "s": ALICE_SESSION},
+        )
+    shown = await outline_executor(ctx=_turn_ctx(TURNS[2]), op="show")
+    assert shown["list"] == "1. Old topic\n   - 1.1 Old sub"
+    await outline_executor(ctx=_turn_ctx(TURNS[2]), op="mark", n="1.1")
+    # No earlier point: the link is the turn of the mark.
+    assert _links(await _stored(maker, ALICE_SESSION)) == [(None, [TURNS[2]])]
+
+
+async def test_no_log_line_holds_the_words_of_start_or_of_a_question(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    await _say(maker, ALICE_SESSION, 3, [SECRET, SECRET + " more", "x"] + ["y"] * 3)
+    ctx = _turn_ctx(TURNS[2])
+    with structlog.testing.capture_logs() as logs:
+        await outline_executor(ctx=_turn_ctx(TURNS[0]), op="build", items=["A"])
+        await outline_executor(ctx=ctx, op="mark", n="1", start=SECRET)
+    assert logs and "Wilma" not in json.dumps(logs, default=str)

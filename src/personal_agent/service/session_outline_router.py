@@ -1,8 +1,9 @@
 """The route of the outline of a conversation (FRE-2015).
 
 ``GET /api/sessions/{session_id}/outline`` returns the list that the app shows in its outline tab:
-``{"items": [{"text", "done", "sub": [{"text", "done"}]}]}``, or ``{"items": null}`` when the
-conversation has no outline. The route only reads. Every change goes by words, through the tool.
+``{"items": [{"text", "done", "turn"?, "sub": [{"text", "done", "turn"?}]}]}``, or ``{"items": null}``
+when the conversation has no outline. ``turn`` (FRE-2024) is the ``trace_id`` of the turn where a covered
+item began: the app jumps to it. The route sends only turns that belong to this conversation. The route only reads. Every change goes by words, through the tool.
 
 Only the owner of the conversation reads it. For any other caller the conversation does not exist:
 the answer is 404, as for a conversation that was never made. A probe identity reaches the route
@@ -48,7 +49,7 @@ async def get_outline(
     except ValueError:
         raise HTTPException(status_code=404, detail="Conversation not found") from None
     try:
-        outline = await session_outline.read(sid, request_user.user_id)
+        outline = await session_outline.read(sid, request_user.user_id, confined=True)
     except session_outline.NoSession:
         raise HTTPException(status_code=404, detail="Conversation not found") from None
     return {"items": None if outline is None else to_json(outline)}

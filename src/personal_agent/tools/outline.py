@@ -6,7 +6,7 @@ the model shows the list word for word and never rewrites it.
 
 The tool is skill-provided: the model sees it after it loads the ``outline`` skill. The text of the
 arguments is private (FRE-1941): the log and the turn capture hold type and length, never the words.
-No log line of this module holds an item text. A result stays in the conversation for the turn only
+No log line of this module holds an item text or the words of ``start``. A result stays in the conversation for the turn only
 (``result_retention="turn"``): the present list rides every later turn by itself.
 """
 
@@ -50,23 +50,24 @@ def _operation(
     under: object,
     at: object,
     done: object,
-) -> Callable[[ol.Outline | None], ol.Change]:
+    start: object,
+) -> Callable[[ol.Outline | None, ol.Talk], ol.Change]:
     """Return the pure function that does one operation on the present list."""
     match op:
         case "show":
-            return lambda o: ol.Change(ol._need(o))
+            return lambda o, _t: ol.Change(ol._need(o))
         case "build":
-            return lambda o: ol.build(o, items)
+            return lambda o, t: ol.build(o, items, t)
         case "add":
-            return lambda o: ol.add(o, items if items is not None else text, under, at)
+            return lambda o, _t: ol.add(o, items if items is not None else text, under, at)
         case "change":
-            return lambda o: ol.change(o, n, text)
+            return lambda o, _t: ol.change(o, n, text)
         case "move":
-            return lambda o: ol.move(o, n, under, at)
+            return lambda o, _t: ol.move(o, n, under, at)
         case "mark":
-            return lambda o: ol.mark(o, n, True if done is None else done)
+            return lambda o, t: ol.mark(o, n, True if done is None else done, t, start)
         case "remove":
-            return lambda o: ol.remove(o, n)
+            return lambda o, _t: ol.remove(o, n)
         case _:
             raise OutlineToolError(
                 "invalid_arguments",
@@ -99,6 +100,7 @@ async def outline_executor(
     under: str | int | float | None = None,
     at: int | None = None,
     done: bool | None = None,
+    start: str | None = None,
 ) -> dict[str, Any]:
     """Do one operation on the outline of the conversation of this call.
 
@@ -112,6 +114,9 @@ async def outline_executor(
         under: For ``add`` and ``move``: the number of the top item that becomes the parent.
         at: For ``add`` and ``move``: the place among the siblings, from 1. Left out: the end.
         done: For ``mark``: ``True`` (default) covered, ``False`` open again.
+        start: For ``mark``: the first words of the message of the person where the subject began. The
+            program finds that message and links the item to its turn (FRE-2024). With no single match,
+            it uses its own rule.
 
     Returns:
         ``lines``: one short line for each change. ``list``: the whole list, as Markdown, for ``show`` and
@@ -131,9 +136,9 @@ async def outline_executor(
             retryable=False,
             next_action="Tell the person that the outline is not available here.",
         )
-    operation = _operation(op, n, text, items, under, at, done)
+    operation = _operation(op, n, text, items, under, at, done, start)
     try:
-        change = await store.update(session_id, ctx.user_id, operation)
+        change = await store.update(session_id, ctx.user_id, operation, current_turn=ctx.trace_id)
     except ol.OutlineRefused as exc:
         raise _refusal(exc) from exc
     except store.NoSession as exc:
@@ -157,6 +162,7 @@ async def outline_executor(
         trace_id=ctx.trace_id,
         op=op,
         items=0 if change.outline is None else ol.count(change.outline),
+        linked=0 if change.outline is None else len(ol.turns_of(change.outline)),
     )
     if op != "show":
         await _announce(ctx, session_id, change.outline)
@@ -197,7 +203,9 @@ outline_tool = ToolDefinition(
         "op=add: add `items` at the end, or `under` a top item, or at place `at`. "
         "op=change: new `text` for item `n`. "
         "op=move: item `n` goes `under` another top item, or to place `at`. "
-        "op=mark: item or items `n` are covered (`done` false: open again). "
+        "op=mark: item or items `n` are covered (`done` false: open again). The program links a "
+        "covered item to the place in the talk where its subject began. If you know the message of "
+        "the person where it began, give its first words as `start`; if you do not, leave `start` out. "
         "op=remove: item or items `n`, or n=all for the whole outline. "
         "op=show: the whole list. "
         "Numbers are text: '2' or '2.1'. The result holds `list` or `lines`: give them to the person "
@@ -259,6 +267,16 @@ outline_tool = ToolDefinition(
             type="boolean",
             description="For mark: true (default) covered, false open again.",
             required=False,
+        ),
+        ToolParameter(
+            name="start",
+            type="string",
+            description=(
+                "For mark: the first words of the message of the person where the subject began, "
+                "copied from the talk. Left out when you are not sure."
+            ),
+            required=False,
+            private=True,
         ),
     ],
     risk_level="low",

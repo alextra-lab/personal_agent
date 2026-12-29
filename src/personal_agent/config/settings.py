@@ -434,9 +434,14 @@ class AppConfig(BaseSettings):
         ),
     )
     prefix_warmup_timeout_seconds: int = Field(
-        default=90,
+        default=300,
         ge=5,
-        description="FRE-1815: wall-clock bound of one warm-up request. A cold read takes about 15 s.",
+        description=(
+            "FRE-1815: wall-clock bound of one warm-up request, in seconds. A cold read of the prompt "
+            "start takes about 15 s. The early read of a long conversation on Splash (FRE-2033) "
+            "reads up to about 70,000 tokens at about 300 tokens per second, which is about "
+            "240 s, so the default leaves room for it."
+        ),
     )
     llm_no_think_suffix: str = Field(
         default="/no_think",
@@ -3466,13 +3471,15 @@ class AppConfig(BaseSettings):
         ),
     )
     url_guard_cache_ttl_seconds: int = Field(
-        default=3600,
+        default=21600,
         ge=60,
         alias="AGENT_URL_GUARD_CACHE_TTL_SECONDS",
         description=(
             "Seconds before the domain blocklist cache is refreshed from URLhaus. "
             "The guard never refreshes more often than every 300 s (abuse.ch limit), "
-            "so a value below 300 acts as 300. Env var: AGENT_URL_GUARD_CACHE_TTL_SECONDS"
+            "so a value below 300 acts as 300. The default is 6 hours (FRE-2032): the "
+            "provider allows about 5 downloads of the full feed per UTC day, and 6 hours "
+            "makes at most 4 a day. Env var: AGENT_URL_GUARD_CACHE_TTL_SECONDS"
         ),
     )
     abuse_ch_auth_key: str | None = Field(

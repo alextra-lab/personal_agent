@@ -486,7 +486,8 @@ def test_the_stream_queues_a_check_only_after_a_good_answer() -> None:
     from personal_agent.service import app
 
     stream = inspect.getsource(app._process_chat_stream_background)
-    assert stream.count("answer_ok") == 3
+    # Three uses for the check, and two in the call of the early read after it (FRE-2033).
+    assert stream.count("answer_ok") == 5
     start = stream.index("answer_ok = False")
     good = stream.index('answer_ok = not result.get("error_category")')
     caught = stream.index("chat_stream.orchestrator_failed")

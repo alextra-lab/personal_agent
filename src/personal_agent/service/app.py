@@ -49,6 +49,10 @@ from personal_agent.observability.route_trace import get_route_trace_ledger
 from personal_agent.observability.route_trace.types import RouteTraceRow
 from personal_agent.observability.topology.es_projection import project_route_trace_to_es
 from personal_agent.observability.topology.seam import topology_label
+from personal_agent.orchestrator.early_read import (
+    note_turn_start,
+    schedule_early_read_after_answer,
+)
 from personal_agent.orchestrator.types import (
     AttachmentRef,
     MidTurnBatch,
@@ -524,6 +528,8 @@ async def _process_chat_stream_background(
     # FRE-1993: a new turn cancels the writer of the short versions, so the turn never waits for
     # a slot of the model server behind it. The work stays in the table.
     cancel_version_writer()
+    # FRE-2033: a question wins over the early read of this conversation, while it waits or builds.
+    note_turn_start(session_id, trace_id)
     # ADR-0154 D6: the first-token clock runs from request receipt, not from this task.
     received = start_first_token_clock(received_monotonic)
     # ADR-0107 D5: bind once for the whole live request instead of threading
@@ -1003,6 +1009,12 @@ async def _process_chat_stream_background(
             # it starts (the user's setting, an eval conversation).
             if answer_ok:
                 schedule_fact_check(session_uuid, user_id, trace_id, probe_turn=probe_turn)
+
+            # FRE-2033: the primary reads the conversation before the next question, once the writer and
+            # the check above ended. It never reaches the turn, and a new turn of the session cancels it.
+            schedule_early_read_after_answer(
+                session_uuid, user_id, trace_id, probe_turn=probe_turn, answer_ok=answer_ok
+            )
 
             # FRE-1997: the very last statement of the try. A cancel (Stop, a gateway shutdown) leaves
             # no stamp on the record, so "no stamp" alone would read as "ended well" and start a
@@ -3415,6 +3427,8 @@ async def _chat_impl(
     )
     # FRE-1993: a new turn cancels the writer of the short versions (see the stream path).
     cancel_version_writer()
+    if session_id:
+        note_turn_start(session_id, trace_id)  # FRE-2033: see the stream path
 
     # Idempotency guard: reject duplicate submissions within the TTL window
     # (FRE-392).  Only meaningful when a session_id is provided — new-session
@@ -3736,6 +3750,14 @@ async def _chat_impl(
 
     # FRE-1993: the writer of the short versions starts at the end of the turn (see the stream path).
     schedule_version_writer(session.session_id, trace_id)
+    # FRE-2033: the early read of the conversation (see the stream path).
+    schedule_early_read_after_answer(
+        session.session_id,
+        request_user.user_id,
+        trace_id,
+        probe_turn=request_user.is_probe,
+        answer_ok=bool(result) and not result.get("error_category"),
+    )
 
     return {
         "session_id": str(session.session_id),

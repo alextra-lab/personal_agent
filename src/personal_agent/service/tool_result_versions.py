@@ -60,6 +60,25 @@ _ANSWER_POLL_SECONDS = 0.5
 
 #: The running writer. One at a time, and a strong reference so that the task is not collected.
 _task: asyncio.Task[None] | None = None
+#: The trace of the turn that the running writer belongs to.
+_task_trace_id: str | None = None
+
+
+def running_version_writer(trace_id: str) -> asyncio.Task[None] | None:
+    """Return the writer that was started for a turn, while it runs (FRE-2033).
+
+    Args:
+        trace_id: The trace of the turn.
+
+    Returns:
+        The task, or ``None`` when no writer runs for this turn: the switches are off, the primary
+        or the reader is paid, a later turn replaced it, or it ended. A caller that waits for it
+        must not cancel it.
+    """
+    task = _task
+    if task is None or task.done() or _task_trace_id != trace_id:
+        return None
+    return task
 
 
 def versions_enabled() -> bool:
@@ -99,7 +118,7 @@ def schedule_version_writer(session_id: UUID, trace_id: str) -> None:
         session_id: The session whose results get versions.
         trace_id: The trace of the turn that just ended.
     """
-    global _task
+    global _task, _task_trace_id
     if not versions_enabled():
         return
     try:
@@ -111,6 +130,7 @@ def schedule_version_writer(session_id: UUID, trace_id: str) -> None:
             return
         cancel_version_writer()
         _task = asyncio.create_task(_run(session_id, reader.deployment_key, trace_id))
+        _task_trace_id = trace_id
     except Exception as exc:  # noqa: BLE001 - the writer is an extra, the turn goes on
         log.warning(
             "short_version_writer_not_started",

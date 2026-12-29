@@ -346,8 +346,9 @@ tool after it. It now follows the base tools (`orchestrator/prompt_prefix.py`). 
 When a page attaches to a session, or a session changes its effort level, the gateway sends one
 prefill-only request (`max_tokens` 1) with the prompt start of that level
 (`orchestrator/prefix_warmup.py`). The request is built by the same builders as a turn. An attach of
-a session that already has turns sends nothing: that session holds its own slot with its history, and
-a warm-up would match the slot and cut the history. A level change is still warmed. It is skipped
+a session that already has turns sends nothing on llama.cpp: that session holds its own slot with its
+history, and a warm-up would match the slot and cut the history. (On Splash it reads the conversation:
+see the section on the early read below.) A level change is still warmed. It is skipped
 for a cloud primary, while any call runs on the deployment, when a turn or a warm-up used the same
 deployment and mode within `AGENT_PREFIX_WARMUP_WINDOW_MINUTES`, and when as many other sessions are
 active as the deployment has slots. A real user-facing call cancels a running warm-up. It takes no
@@ -361,6 +362,73 @@ server source and was not checked on b13000. A warm-up with the start that an ac
 that slot, and a hybrid model cannot keep its state past the cut. So a prompt start that was used in
 the window is never warmed again. This is the gateway's estimate of the server's cache, not a reading
 of it, and the server's `--parallel`, `--cache-ram` and `--cache-idle-slots` settings are the owner's.
+
+## The early read of a conversation on Splash (FRE-2033)
+
+Glimmer on Splash reads new text at 300 to 400 tokens per second, so a conversation of 60,000
+tokens that the server no longer holds takes 150 s or more before the first token. Splash caches
+by content (the longest common prefix), not by slot; a read of text that is cached costs about
+0.3 s (measured on 1.9.2). The gateway therefore reads the conversation before the next question
+(`orchestrator/early_read.py`). It does so for the `splash_glimmer` dialect only. The llama.cpp rules
+above stay for the other dialects.
+
+**When.** (a) `after_answer`: after an answer ended, once the writer of the short versions and the
+fact check of that turn ended (each wait has the bound `_AFTER_ANSWER_WAIT_S` of 300 s, and the jobs
+are never cancelled by it; with the fact check off, nothing is waited for). (b) `open_history`: a page
+attaches to a session that has turns. The read does not guess whether the cache is cold. A limit
+against repeats serves the open: one read for each session at a time, none for
+`AGENT_PREFIX_WARMUP_WINDOW_MINUTES` after the last one, and a new answer always allows a new read.
+A paid primary, a llama.cpp primary, a probe user, a probe turn and a turn that ended with an error
+send nothing.
+
+**What.** The request holds the history exactly as the next turn builds it, then one short user
+message (`ready`) where the question will stand. It uses the functions of the turn:
+`_history_for_orchestrator` (with an empty question, so the removal limit is the one of a turn that
+searches the removed results; the load stores the marks of the results that it removes, in one
+transaction, so a turn never sees half a change), `history_with_turn_notes` and `stamp_replayed_turns`
+(the two steps of `step_init`), `_build_start` with the tools that the session revealed, the role fixer,
+and the one builder of the local wire request. `tests/personal_agent/orchestrator/test_fre2033_early_read_bytes.py`
+sends the early read and the next real turn through the real client and compares every wire message
+before the new user message, whole, for plain history, several calls in a round, notes, a history over
+the limit (with the search on and off), short versions and a revealed tool. The request also carries
+`priority: background` in the body (the router accepts `foreground`, `normal` and `background`, and
+answers HTTP 400 for another value); no other request carries it. It is `max_tokens` 1, takes no
+concurrency slot, and emits no `model_call_completed`, no cost row and no turn row. The events are the
+`prefix_warmup_*` ones with `trigger` `after_answer` or `open_history`; `prefix_warmup_completed` carries
+`input_tokens` and `cache_read_tokens`. No text of the conversation is logged.
+
+**A question wins.** Every turn calls `note_turn_start`: a read that still waits or builds is cancelled
+at once, and a read that finds a newer turn is not sent. A read that was sent runs until the primary
+call of the turn cancels it (`PrefixWarmState.cancel_warmups`, in `_respond_local`). The stop stays at
+the primary call, not at the start of the turn, because the read helps while the turn prepares. A
+cancelled read keeps the parts that the server finished, in steps of 4,096 tokens. Without the stop a
+question beside a running read is slow (measured). A call in flight (a job of the memory) delays the
+read, with the bound of 240 s, and does not end it. The timeout of the request is
+`AGENT_PREFIX_WARMUP_TIMEOUT_SECONDS`, 300 s since FRE-2033: 70,000 tokens at 300 tokens per second
+take about 240 s.
+
+**What can still make the next turn differ from the read** (the read is then less useful, never
+wrong):
+
+* The first call of a turn can compact or evict replayed results inside the turn when the history and
+  the new message are large. The read skips when the compaction trigger would fire with a margin of
+  2,000 tokens (`skipped_compaction_expected`); the margin is an estimate, so it is not proved.
+* The read is skipped when the last stored row is not an assistant row, because the role fixer would
+  merge the question into it.
+* A probe turn sends another tool list; it is not read.
+* The gateway path of a turn does not reach `apply_context_window` or the frozen reset, so the read
+  does not reproduce them either.
+* A writer of short versions that ends after the bound changes bytes only at an eviction, and the read
+  has marked the eviction first (the guard of `add_short_version`).
+* The `Current date` line of the system block comes from the server clock: the first request after
+  midnight misses once.
+* An `effort_change` of a session with history still reads only the static start (the caller passes no
+  `has_history`).
+* Not proved offline: that the router honours `priority` in the body as measured; that a read of
+  70,000 tokens finishes inside the tunnel; whether a request with no `X-Session-Id` header changes
+  anything on Splash; the share of cached history tokens of a live turn after a read (the check after
+  a deploy: the `cache_read_tokens` of the first `model_call_completed` after a read is at least 90%
+  of its `input_tokens` minus the new message).
 
 ## References
 

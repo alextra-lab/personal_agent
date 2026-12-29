@@ -375,7 +375,7 @@ class BrainstemScheduler:
         # scales with a non-default TTL instead of over/under-polling it: capped to
         # [30s, 300s], targeting a quarter of the TTL in between.
         self._last_domain_guard_warm_run: datetime | None = None
-        _domain_guard_ttl = float(getattr(settings, "url_guard_cache_ttl_seconds", 3600))
+        _domain_guard_ttl = float(getattr(settings, "url_guard_cache_ttl_seconds", 21600))
         self.domain_guard_warm_interval_seconds = min(300.0, max(30.0, _domain_guard_ttl / 4))
 
     async def start(self) -> None:

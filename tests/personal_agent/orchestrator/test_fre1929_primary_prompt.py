@@ -325,3 +325,13 @@ def test_the_perplexity_query_description_is_the_reviewed_text() -> None:
     """AC-3."""
     assert perplexity_query_tool.description == _PERPLEXITY.strip()
     assert "background" in perplexity_query_tool.description
+
+
+def test_the_prompt_does_not_say_that_the_workers_share_the_model(registry: ToolRegistry) -> None:
+    """FRE-2032: since FRE-2028 the role ``sub_agent`` can name another model than ``primary``."""
+    text = _render(_all_names(registry))
+    assert "same model as you" not in text
+    assert (
+        "Your workers can run on another model than you: the role `sub_agent` in "
+        "`config/model_roles.yaml` names it." in text
+    )

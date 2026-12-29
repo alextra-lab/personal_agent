@@ -72,7 +72,10 @@ from personal_agent.tools.types import ToolDefinition, ToolParameter, ToolResult
 # before and 62,809 after. The tool is skill-provided, so its definition is not in the first call. The limit
 # is the new size plus 3.
 # Both together (FRE-2015 outline skill, 168; FRE-2006 pictures skill, 152) measure 62,759, so the limit is 62,762.
-LIMIT_CHARS = 62_762
+# FRE-2032: the sentence on the workers was false since FRE-2028 ("run on the same model as you"). The true
+# sentence ("can run on another model than you: the role `sub_agent` ... names it") is 62 characters longer, about
+# 16 tokens on every call. The text is the owner's choice in the ticket. Measured 62,824, so the limit is 62,827.
+LIMIT_CHARS = 62_827
 
 # Measured on 2026-12-22 (FRE-1944): the production configuration (this start without
 # ``expand_tool_result``, 61,318 characters) over the 15,652 input tokens of the owner's first call

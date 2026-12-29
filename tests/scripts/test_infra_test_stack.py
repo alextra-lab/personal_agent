@@ -16,6 +16,8 @@ each call, so no test touches a real container.
 from __future__ import annotations
 
 import fcntl
+import hashlib
+import json
 import os
 import stat
 import subprocess
@@ -24,6 +26,7 @@ import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 import pytest
 from scripts import infra_test_stack as stack
@@ -436,3 +439,202 @@ def test_the_root_conftest_reports_the_unmarked_database_skips() -> None:
     source = (REPO / "tests" / "conftest.py").read_text()
     assert "is_database_skip" in source
     assert "pytest_terminal_summary" in source
+
+
+# ── FRE-2032: a test database older than init.sql is built again ─────────────
+
+
+FAKE_PSQL_DOCKER = '''#!/usr/bin/env python3
+"""A `docker` that plays postgres-test: one JSON state file, one JSON line per call."""
+import json, os, re, sys
+state_path = os.environ["FAKE_STATE"]
+state = json.load(open(state_path)) if os.path.exists(state_path) else {}
+argv = sys.argv[1:]
+stdin = "" if sys.stdin.isatty() else sys.stdin.read()
+sql = argv[argv.index("-c") + 1] if "-c" in argv else ""
+log = state.setdefault("calls", [])
+log.append({"argv": argv, "sql": sql, "stdin": stdin})
+code = 0
+if "shobj_description" in sql:
+    print(state.get("comment", ""))
+elif "pg_stat_activity" in sql:
+    print(state.get("others", 0))
+elif sql.startswith("DROP DATABASE"):
+    state.pop("comment", None)
+elif sql.startswith("COMMENT ON DATABASE"):
+    state["comment"] = re.search(r"IS '([^']*)'", sql).group(1)
+elif argv[-2:] == ["-f", "-"] and state.get("init_fails"):
+    print("ERROR: boom", file=sys.stderr)
+    code = 3
+json.dump(state, open(state_path, "w"))
+sys.exit(code)
+'''
+
+
+class _FakePostgres:
+    """The fake `docker` and its state file."""
+
+    def __init__(self, tmp_path: Path) -> None:
+        self.state = tmp_path / "state.json"
+        self.docker = tmp_path / "docker-psql"
+        self.docker.write_text(FAKE_PSQL_DOCKER)
+        self.docker.chmod(self.docker.stat().st_mode | stat.S_IXUSR)
+        self.init_sql = tmp_path / "init.sql"
+        self.init_sql.write_text("CREATE TABLE a (x int);\n")
+        self.lock = tmp_path / "pytest.lock"
+
+    def set(self, **values: object) -> None:
+        data = json.loads(self.state.read_text()) if self.state.exists() else {}
+        data.update(values)
+        self.state.write_text(json.dumps(data))
+
+    def calls(self) -> list[dict[str, Any]]:
+        if not self.state.exists():
+            return []
+        return json.loads(self.state.read_text()).get("calls", [])  # type: ignore[no-any-return]
+
+    def sqls(self) -> list[str]:
+        return [str(c["sql"]) for c in self.calls() if c["sql"]]
+
+    def rebuild(self, *, lock_held: bool = False) -> str:
+        return stack.rebuild_if_stale(
+            docker=str(self.docker),
+            compose_file=COMPOSE_FILE,
+            project_dir=REPO,
+            init_sql=self.init_sql,
+            lock=self.lock,
+            lock_held=lock_held,
+        )
+
+    @property
+    def digest(self) -> str:
+        return hashlib.sha256(self.init_sql.read_bytes()).hexdigest()
+
+
+@pytest.fixture
+def pg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_FakePostgres]:
+    fake = _FakePostgres(tmp_path)
+    monkeypatch.setenv("FAKE_STATE", str(fake.state))
+    yield fake
+
+
+def test_a_database_without_a_stored_hash_is_built_again_from_init_sql(pg: _FakePostgres) -> None:
+    assert pg.rebuild() == "rebuilt"
+    sqls = pg.sqls()
+    drop = next(i for i, s in enumerate(sqls) if s.startswith("DROP DATABASE"))
+    create = next(i for i, s in enumerate(sqls) if s.startswith("CREATE DATABASE"))
+    comment = next(i for i, s in enumerate(sqls) if s.startswith("COMMENT ON DATABASE"))
+    assert drop < create < comment
+    assert pg.digest in sqls[comment]
+    (init_call,) = [c for c in pg.calls() if c["argv"][-2:] == ["-f", "-"]]
+    assert init_call["stdin"] == pg.init_sql.read_text()
+    assert init_call["argv"][init_call["argv"].index("-d") + 1] == "personal_agent"
+
+
+def test_a_second_ensure_changes_nothing(pg: _FakePostgres) -> None:
+    assert pg.rebuild() == "rebuilt"
+    before = len(pg.calls())
+    assert pg.rebuild() == "current"
+    writes = [s for s in pg.sqls()[before:] if not s.startswith("SELECT")]
+    assert writes == []
+    assert not [c for c in pg.calls()[before:] if c["argv"][-2:] == ["-f", "-"]]
+
+
+def test_a_changed_init_sql_builds_the_database_again(pg: _FakePostgres) -> None:
+    assert pg.rebuild() == "rebuilt"
+    pg.init_sql.write_text("CREATE TABLE a (x int, y int);\n")
+    assert pg.rebuild() == "rebuilt"
+    assert pg.rebuild() == "current"
+
+
+def test_a_database_that_another_session_uses_is_left_alone(pg: _FakePostgres) -> None:
+    pg.set(others=2)
+    assert pg.rebuild() == "busy"
+    assert not [s for s in pg.sqls() if s.startswith(("DROP", "CREATE", "COMMENT"))]
+
+
+def test_a_held_pytest_lock_stops_the_rebuild_unless_the_caller_holds_it(
+    pg: _FakePostgres,
+) -> None:
+    with _hold(pg.lock):
+        assert pg.rebuild() == "lock-held"
+        assert not [s for s in pg.sqls() if s.startswith(("DROP", "CREATE", "COMMENT"))]
+        assert pg.rebuild(lock_held=True) == "rebuilt"  # the caller is the run that holds it
+
+
+def test_the_rebuild_releases_the_lock_it_took(pg: _FakePostgres) -> None:
+    assert pg.rebuild() == "rebuilt"
+    with _hold(pg.lock):  # would block for ever if the rebuild kept the lock
+        pass
+
+
+def test_a_failed_init_leaves_no_hash_so_the_next_run_tries_again(pg: _FakePostgres) -> None:
+    pg.set(init_fails=True)
+    assert pg.rebuild() == "failed"
+    assert not [s for s in pg.sqls() if s.startswith("COMMENT")]
+    pg.set(init_fails=False)
+    assert pg.rebuild() == "rebuilt"
+
+
+def test_the_rebuild_touches_only_postgres_test_and_uses_no_destructive_compose_word(
+    pg: _FakePostgres,
+) -> None:
+    assert pg.rebuild() == "rebuilt"
+    for call in pg.calls():
+        argv = call["argv"]
+        assert isinstance(argv, list)
+        assert not FORBIDDEN_WORDS & set(argv), argv
+        assert "exec" in argv and "postgres-test" in argv
+        assert "elasticsearch-test" not in argv and "neo4j-test" not in argv
+        assert argv[argv.index("-p") + 1] == "seshat"
+        assert argv[argv.index("--project-directory") + 1] == str(REPO)
+
+
+def test_the_ensure_command_checks_the_database_after_the_start(
+    pg: _FakePostgres, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(stack, "ensure_up", lambda **kw: True)
+    code = stack.main(
+        [
+            "ensure",
+            "--docker",
+            str(pg.docker),
+            "--compose-file",
+            str(COMPOSE_FILE),
+            "--project-dir",
+            str(REPO),
+            "--init-sql",
+            str(pg.init_sql),
+            "--lock",
+            str(pg.lock),
+            "--stamp",
+            str(pg.lock.parent / "stamp"),
+        ]
+    )
+    assert code == 0
+    assert "rebuilt" in capsys.readouterr().out
+    assert any(s.startswith("COMMENT ON DATABASE") for s in pg.sqls())
+
+
+def test_the_ensure_command_fails_when_the_rebuild_fails(
+    pg: _FakePostgres, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pg.set(init_fails=True)
+    monkeypatch.setattr(stack, "ensure_up", lambda **kw: True)
+    argv = [
+        "ensure",
+        "--docker",
+        str(pg.docker),
+        "--project-dir",
+        str(REPO),
+        "--init-sql",
+        str(pg.init_sql),
+        "--lock",
+        str(pg.lock),
+    ]
+    assert stack.main(argv) == 1
+
+
+def test_the_root_conftest_checks_the_database_under_the_lock_of_the_run() -> None:
+    source = (REPO / "tests" / "conftest.py").read_text()
+    assert "ensure_stack(lock_held=True)" in source

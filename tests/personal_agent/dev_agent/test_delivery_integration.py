@@ -171,7 +171,7 @@ class TestDelivery:
         delivery.hang.at = point
         first = delivery.supervisor("sup-a", FakeChecker())
         await first.scan_once()
-        await delivery.hang.reached.wait()
+        await delivery.hang.wait_reached()
         await first.stop()  # the crash: the work stops where it is, nothing is cleaned up
         assert (await delivery.row(job.id))["state"] == JobState.DELIVERING.value
 

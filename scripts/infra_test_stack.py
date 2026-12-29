@@ -13,6 +13,12 @@ Why a timer, and not a stop at the end of a run: every pytest run on this host h
 stop the stack. A timer takes the lock only when no run is active. It also stops a stack that a
 user started by hand and forgot.
 
+`ensure` also builds the test database again when `docker/postgres/init.sql` changed since the database
+was built (FRE-2032). `CREATE TABLE IF NOT EXISTS` does not add a column to an old table, so a volume
+older than a migration fails the tests that need the column. The database holds the hash of the file it
+was built from, as its comment. The rebuild touches only the database `personal_agent` inside
+`postgres-test`: no volume, no other service.
+
 The compose project name `seshat` is shared with production services. This module never runs
 `down`, never removes a volume and never removes orphans. It names its three services. `stop` keeps
 the containers and the volumes, so the data of the test databases survives a stop.
@@ -24,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import hashlib
 import os
 import re
 import socket
@@ -51,6 +58,12 @@ START_TIMEOUT_SECONDS = 300
 STOP_GRACE_SECONDS = 60
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+
+#: The test database, and the start of the comment that holds the hash of the `init.sql` that built it.
+DATABASE = "personal_agent"
+INIT_HASH_PREFIX = "seshat-init-sha256:"
+#: Seconds that the build of the schema may take.
+REBUILD_TIMEOUT_SECONDS = 300
 
 
 class _Item(Protocol):
@@ -201,6 +214,190 @@ def ensure_up(
     return True
 
 
+def _psql(
+    base: Sequence[str], database: str, *args: str, stdin: str | None = None
+) -> subprocess.CompletedProcess[str] | None:
+    """Run psql inside `postgres-test`. Return None when docker cannot run it."""
+    command = [
+        *base,
+        "exec",
+        "-T",
+        "postgres-test",
+        "psql",
+        "-X",
+        "-q",
+        "-At",
+        "--set=ON_ERROR_STOP=1",
+        "-U",
+        "agent",
+        "-d",
+        database,
+        *args,
+    ]
+    try:
+        return subprocess.run(
+            command,
+            input=stdin,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+            timeout=REBUILD_TIMEOUT_SECONDS,
+        )
+    except OSError:
+        return None
+    except subprocess.SubprocessError:
+        return None
+
+
+def _stored_comment(base: Sequence[str]) -> str | None:
+    """Return the comment of the test database ("" when it has none), or None when psql failed."""
+    done = _psql(
+        base,
+        "postgres",
+        "-c",
+        "SELECT shobj_description(oid, 'pg_database') FROM pg_database "
+        f"WHERE datname = '{DATABASE}'",
+    )
+    if done is None or done.returncode != 0:
+        return None
+    return done.stdout.strip()
+
+
+def _rebuild_database(base: Sequence[str], init_sql: str, want: str) -> str:
+    """Drop the test database, build it from ``init_sql`` and store the hash. Return the outcome."""
+    others = _psql(
+        base,
+        "postgres",
+        "-c",
+        f"SELECT count(*) FROM pg_stat_activity WHERE datname = '{DATABASE}'",
+    )
+    if others is None or others.returncode != 0 or not others.stdout.strip().isdigit():
+        return "failed"
+    if int(others.stdout.strip()) > 0:
+        return "busy"  # a run is using it: never pull the database from under it
+    steps: list[tuple[str, tuple[str, ...], str | None]] = [
+        ("postgres", ("-c", f"DROP DATABASE IF EXISTS {DATABASE}"), None),
+        ("postgres", ("-c", f"CREATE DATABASE {DATABASE} OWNER agent"), None),
+        (DATABASE, ("-f", "-"), init_sql),
+        (DATABASE, ("-c", f"COMMENT ON DATABASE {DATABASE} IS '{want}'"), None),
+    ]
+    for database, args, stdin in steps:
+        done = _psql(base, database, *args, stdin=stdin)
+        if done is None or done.returncode != 0:
+            return "failed"  # no hash is stored, so the next run builds it again
+    return "rebuilt"
+
+
+def rebuild_if_stale(
+    *,
+    docker: str = "docker",
+    compose_file: Path = REPO_ROOT / "docker-compose.test.yml",
+    project_dir: Path | None = None,
+    init_sql: Path | None = None,
+    lock: Path = DEFAULT_LOCK,
+    lock_held: bool = False,
+) -> str:
+    """Build the test database again when `init.sql` changed since it was built.
+
+    The hash of the file is the comment of the database. A database with no hash (built before this
+    check) counts as stale. The rebuild needs the pytest lock, so that no run uses the database
+    meanwhile: the caller says that it holds the lock (``lock_held``), or this function takes it
+    without waiting. It also refuses when another session is connected. Only `postgres-test` is
+    touched, and only the database inside it.
+
+    Args:
+        docker: The docker binary.
+        compose_file: The test compose file.
+        project_dir: The main checkout. Defaults to the main checkout of this repository.
+        init_sql: The schema file. Defaults to `docker/postgres/init.sql` of ``project_dir``.
+        lock: The pytest lock file of this host.
+        lock_held: True when the caller already holds ``lock`` (a pytest run, the nightly run).
+
+    Returns:
+        One of `current`, `rebuilt`, `lock-held`, `busy`, `failed`. It never raises.
+    """
+    project = project_dir or main_checkout(REPO_ROOT)
+    try:
+        text = (init_sql or project / "docker/postgres/init.sql").read_text(encoding="utf-8")
+    except OSError:
+        return "failed"
+    want = INIT_HASH_PREFIX + hashlib.sha256(text.encode("utf-8")).hexdigest()
+    base = compose_command(docker, compose_file, project)
+    if _stored_comment(base) == want:
+        return "current"
+    fd = -1
+    if not lock_held:
+        try:
+            fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o664)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(fd)
+            return "lock-held"
+        except OSError:
+            return "lock-held"  # a lock that cannot be taken is not proof that no run is active
+    try:
+        if not lock_held and _stored_comment(base) == want:
+            return "current"  # another process built it while this one waited
+        return _rebuild_database(base, text, want)
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
+def ensure_stack(
+    *,
+    docker: str = "docker",
+    compose_file: Path = REPO_ROOT / "docker-compose.test.yml",
+    project_dir: Path | None = None,
+    stamp: Path = DEFAULT_STAMP,
+    hold_minutes: int = 0,
+    init_sql: Path | None = None,
+    lock: Path = DEFAULT_LOCK,
+    lock_held: bool = False,
+) -> tuple[bool, str]:
+    """Start the test stack when needed, then make sure the database matches `init.sql`.
+
+    Args:
+        docker: The docker binary.
+        compose_file: The test compose file.
+        project_dir: The main checkout. Defaults to the main checkout of this repository.
+        stamp: The stamp file of the last use.
+        hold_minutes: Keep the stack at least this long after the last use.
+        init_sql: The schema file. Defaults to `docker/postgres/init.sql` of ``project_dir``.
+        lock: The pytest lock file of this host.
+        lock_held: True when the caller holds ``lock``.
+
+    Returns:
+        ``(up, database)``: False when the stack did not start, and the outcome of
+        `rebuild_if_stale` (empty when the stack did not start). A caller treats `failed` as an error.
+    """
+    up = ensure_up(
+        docker=docker,
+        compose_file=compose_file,
+        project_dir=project_dir,
+        stamp=stamp,
+        hold_minutes=hold_minutes,
+    )
+    if not up:
+        return False, ""
+    database = rebuild_if_stale(
+        docker=docker,
+        compose_file=compose_file,
+        project_dir=project_dir,
+        init_sql=init_sql,
+        lock=lock,
+        lock_held=lock_held,
+    )
+    if database in ("lock-held", "busy"):
+        print(
+            f"test stack: init.sql changed but the database was not rebuilt ({database}); "
+            "run `make test-infra-up` when no test runs",
+            file=sys.stderr,
+        )
+    return True, database
+
+
 def idle_stop(
     *,
     docker: str = "docker",
@@ -323,6 +520,17 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--project-dir", type=Path, default=None)
     parser.add_argument("--lock", type=Path, default=DEFAULT_LOCK)
     parser.add_argument("--stamp", type=Path, default=DEFAULT_STAMP)
+    parser.add_argument(
+        "--init-sql",
+        type=Path,
+        default=None,
+        help="ensure: the schema file (default: the main checkout's)",
+    )
+    parser.add_argument(
+        "--lock-held",
+        action="store_true",
+        help="ensure: the caller holds the pytest lock, so the database may be rebuilt",
+    )
     parser.add_argument("--idle-minutes", type=int, default=DEFAULT_IDLE_MINUTES)
     parser.add_argument(
         "--hold-minutes",
@@ -344,15 +552,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     """
     args = _parser().parse_args(argv)
     if args.command == "ensure":
-        ok = ensure_up(
+        up, database = ensure_stack(
             docker=args.docker,
             compose_file=args.compose_file,
             project_dir=args.project_dir,
             stamp=args.stamp,
             hold_minutes=args.hold_minutes,
+            init_sql=args.init_sql,
+            lock=args.lock,
+            lock_held=args.lock_held,
         )
-        print("test stack: up" if ok else "test stack: not started")
-        return 0 if ok else 1
+        if not up:
+            print("test stack: not started")
+            return 1
+        print(f"test stack: up, database {database}")
+        return 1 if database == "failed" else 0
     result = idle_stop(
         docker=args.docker,
         compose_file=args.compose_file,

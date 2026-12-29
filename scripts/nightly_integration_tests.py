@@ -10,7 +10,7 @@ A systemd timer runs this script (`infrastructure/systemd/seshat-nightly-tests.*
 6. sends ONE push to the owner's phone when something is wrong, and nothing when all is well.
 
 The push says which of five things happened: the disk is full, a setup step failed, the run broke
-without a result, N tests failed (with the first three names), or N tests did not run (a skip whose
+without a result (an exit code that is no test result, or the time limit of two hours), N tests failed (with the first three names), or N tests did not run (a skip whose
 reason names a missing database, or a skip that `[[allowed_skip]]` of the manifest does not list).
 The clone comes over HTTPS from a fixed address of the public repository: no key is needed. The ntfy URL holds the secret
 topic. It goes to curl on standard input, and the test processes never see it.
@@ -25,6 +25,7 @@ import math
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -256,8 +257,16 @@ def run_tests(cfg: Config, checkout: Path) -> tuple[int, Path]:
         "-rs",
         f"--junitxml={junit}",
     ]
-    done = subprocess.run(cmd, cwd=checkout, env=test_env(), check=False, timeout=cfg.run_timeout_s)  # noqa: S603
-    return done.returncode, junit
+    # Its own process group: at the time limit the whole tree stops (uv, pytest and their children),
+    # so that no test keeps using the databases after the push went out.
+    proc = subprocess.Popen(cmd, cwd=checkout, env=test_env(), start_new_session=True)  # noqa: S603
+    try:
+        code = proc.wait(timeout=cfg.run_timeout_s)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
+        raise
+    return code, junit
 
 
 def acquire_lock(path: Path, wait_s: int) -> int:
@@ -307,11 +316,25 @@ def nightly(cfg: Config) -> Alert | None:
             [cfg.uv, "sync", "--frozen"], checkout, "the install of the dependencies", timeout=1800
         )
         _run(
-            ["python3", "scripts/infra_test_stack.py", "ensure", "--project-dir", str(REPO)],
+            [
+                "python3",
+                "scripts/infra_test_stack.py",
+                "ensure",
+                "--project-dir",
+                str(REPO),
+                "--lock-held",  # this process holds the pytest lock; the child cannot inherit it
+            ],
             checkout,
             "the start of the test databases",
         )
-        code, junit = run_tests(cfg, checkout)
+        try:
+            code, junit = run_tests(cfg, checkout)
+        except subprocess.TimeoutExpired:
+            return Alert(
+                "Nightly tests: no result",
+                f"The nightly integration run on {cfg.branch} ({sha}) ended without a result: "
+                f"it passed its time limit of {cfg.run_timeout_s // 60} minutes and was stopped.",
+            )
         outcome = read_junit(junit) if code in (0, 1) and junit.exists() else None
         if outcome is None or (code == 1 and not outcome.failed):
             return Alert(

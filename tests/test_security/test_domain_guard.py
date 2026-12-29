@@ -1386,3 +1386,202 @@ class TestFre1787JsdelivrIsASharedPlatform:
         assert g.check_url(fastly_katex).allowed is True
         assert g.check_url(_JSDELIVR_MALWARE).allowed is False
         assert g.check_url("http://dedicated-malware.example/x").allowed is False
+
+
+def _legacy_urls_from_archive(body: bytes) -> list[str]:
+    """The record parser before FRE-2032: the whole member in memory, one ``json.loads``."""
+    with zipfile.ZipFile(io.BytesIO(body)) as archive:
+        raw = archive.read(archive.getinfo("urlhaus_full.json"))
+
+    def _record_url(record: dict[str, object]) -> object:
+        url = record.get("url")
+        return url if isinstance(url, str) else record
+
+    parsed = json.loads(raw, object_hook=_record_url)
+    return [
+        item
+        for records in parsed.values()
+        if isinstance(records, list)
+        for item in records
+        if isinstance(item, str)
+    ]
+
+
+def _zip_text(text: str, *, method: int = zipfile.ZIP_DEFLATED) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", method) as archive:
+        archive.writestr("urlhaus_full.json", text)
+    return buf.getvalue()
+
+
+_MIXED_ARCHIVE: dict[str, object] = {
+    "1": [_record("http://one.example/a.exe"), _record("http://two.example/b.sh")],
+    "2": [_record("https://github.com/bad/repo/x.exe"), "http://bare-string.example/"],
+    "3": [
+        {"no_url": True},
+        {"url": 5},
+        {"url": None},
+        {"url": ["x"]},
+        [{"url": "http://deep.example/"}],
+    ],
+    "4": {"url": "http://dict-not-list.example/"},
+    "5": "http://scalar.example/",
+    "6": [_record("http://ünicode.example/中"), _record("http://emoji.example/\U0001f600")],
+    "7": [{"outer": {"url": "http://nested.example/"}, "url": "http://outer.example/"}],
+    "8": [],
+    "9": 12345,
+    "10": [{"tags": None, "url": "http://after-null.example/"}],
+}
+
+
+class TestFre2032StreamedArchive:
+    """FRE-2032: the full dump is read as a stream; memory does not grow with the file."""
+
+    @pytest.mark.parametrize("chunk", [1, 7, 4096, 1 << 20])
+    def test_the_stream_gives_the_same_urls_as_the_old_parser(
+        self, monkeypatch: pytest.MonkeyPatch, chunk: int
+    ) -> None:
+        """One synthetic archive with every odd shape; a tiny chunk puts a boundary inside each token."""
+        monkeypatch.setattr(security_module, "_ARCHIVE_CHUNK_BYTES", chunk)
+        body = _zip_text(json.dumps(_MIXED_ARCHIVE))
+        legacy = _legacy_urls_from_archive(body)
+        assert {"http://one.example/a.exe", "http://bare-string.example/"} <= set(legacy)
+        assert DomainGuard._urls_from_archive(body) == legacy
+        assert DomainGuard._parse_urlhaus_export(body) == {
+            e for u in legacy if (e := DomainGuard._blocklist_entry(u))
+        }
+
+    @pytest.mark.parametrize("chunk", [1, 5, 4096])
+    def test_an_escaped_quote_in_another_value_makes_no_false_url(
+        self, monkeypatch: pytest.MonkeyPatch, chunk: int
+    ) -> None:
+        monkeypatch.setattr(security_module, "_ARCHIVE_CHUNK_BYTES", chunk)
+        trick = 'x", "url": "http://false.example/", "y": "\\'
+        records = {"1": [{"note": trick, "url": "http://real.example/"}, {"note": trick}]}
+        body = _zip_text(json.dumps(records))
+        assert DomainGuard._urls_from_archive(body) == ["http://real.example/"]
+        assert _legacy_urls_from_archive(body) == ["http://real.example/"]
+
+    def test_a_bad_checksum_gives_no_partial_list(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """zipfile checks the CRC at the end of the stream, after every URL was parsed."""
+        records = {str(i): [_record(f"http://host{i}.example/p")] for i in range(50)}
+        good = bytearray(_zip_text(json.dumps(records), method=zipfile.ZIP_STORED))
+        at = good.index(b"host49.example")
+        good[at + 4] ^= 0x01  # the text stays valid JSON; only the CRC is wrong
+        body = bytes(good)
+        monkeypatch.setattr(security_module, "_ARCHIVE_CHUNK_BYTES", 256)
+        with pytest.raises(UrlhausFeedError, match="BadZipFile"):
+            DomainGuard._urls_from_archive(body)
+        with pytest.raises(UrlhausFeedError, match="BadZipFile"):
+            DomainGuard._parse_urlhaus_export(body)
+        # The generator did hand out URLs before the check; the callers above never keep them.
+        seen: list[str] = []
+        with pytest.raises(UrlhausFeedError):
+            for url in DomainGuard._iter_archive_urls(body):
+                seen.append(url)
+        assert 0 < len(seen) <= 50
+
+    @pytest.mark.asyncio
+    async def test_a_bad_checksum_keeps_the_old_list(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        good = bytearray(
+            _zip_text(
+                json.dumps({"1": [_record("http://fresh-evil.example/p")]}),
+                method=zipfile.ZIP_STORED,
+            )
+        )
+        good[good.index(b"fresh-evil") + 2] ^= 0x01
+        _mock_feed(monkeypatch, lambda r: httpx.Response(200, content=bytes(good)))
+        cache_path = tmp_path / "blocklist.json"
+        _write_cache(cache_path, ["old-evil.net"], timedelta(hours=2))
+        g = DomainGuard(cache_path=cache_path, ttl_seconds=3600.0)
+        with structlog.testing.capture_logs() as logs:
+            await g._refresh()
+        assert "BadZipFile" in str(_event(logs, "domain_guard_feed_unavailable")["error"])
+        assert g.check_url("https://old-evil.net/x").allowed is False
+        assert g.check_url("https://fresh-evil.example/p").allowed is True
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "{}",
+            '{"1": []}',
+            '{"1": [{"x": 1}, {"url": 3}]}',
+            '{"1": [{"url": "http://a.example/"}]} trailing',
+            '{"1": [{"url": "http://a.example/"}]',
+            '{"1": [{"url": "http://a.example/"}], }',
+            '{"1": [{"url": "http://a.example/"}]}{}',
+            '{"1" [{"url": "http://a.example/"}]}',
+            '{"url": "http://top.example/"}',
+            "{1: []}",
+            "",
+            "   ",
+        ],
+        ids=[
+            "empty_dict",
+            "empty_list",
+            "no_url_string",
+            "trailing_text",
+            "unclosed",
+            "trailing_comma",
+            "second_document",
+            "missing_colon",
+            "top_level_url_key",
+            "bare_key",
+            "empty_member",
+            "blank_member",
+        ],
+    )
+    def test_an_archive_with_no_url_or_a_bad_shape_is_an_error(self, text: str) -> None:
+        with pytest.raises(UrlhausFeedError):
+            DomainGuard._urls_from_archive(_zip_text(text))
+
+    def test_the_size_limit_holds_the_member_that_failed_on_2026_12_29(self) -> None:
+        assert security_module._MAX_UNPACKED_BYTES > 264_129_309
+
+    def test_a_member_over_the_limit_is_refused_before_it_is_read(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(security_module, "_MAX_UNPACKED_BYTES", 100)
+        with pytest.raises(UrlhausFeedError, match="over the limit"):
+            DomainGuard._urls_from_archive(
+                _zip_text(json.dumps({"1": [_record("http://a.example/")]}))
+            )
+
+    def test_one_value_over_the_entry_limit_is_an_error(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A single value that never ends cannot grow the buffer without a bound."""
+        monkeypatch.setattr(security_module, "_MAX_ENTRY_CHARS", 1000)
+        text = '{"1": [' + ",".join(['{"url": "http://a.example/"}'] * 200) + "]}"
+        with pytest.raises(UrlhausFeedError):
+            DomainGuard._urls_from_archive(_zip_text(text))
+
+    def test_the_peak_memory_does_not_grow_with_the_member(self) -> None:
+        """A 17 MB member (about 1% of the 2 GiB gateway) needs far less than its own size."""
+        import tracemalloc  # noqa: PLC0415
+
+        # 600 ids of 100 records each: about 17 MB of JSON, 500 distinct hosts.
+        per_id = [
+            json.dumps(
+                [
+                    _record(f"http://host{(i * 100 + j) % 500}.example/p/{i}/{j}.exe")
+                    for j in range(100)
+                ]
+            )
+            for i in range(600)
+        ]
+        text = "{" + ",".join(f'"{i}": {value}' for i, value in enumerate(per_id)) + "}"
+        assert len(text) > 15_000_000
+        body = _zip_text(text)
+        del text, per_id
+        tracemalloc.start()
+        try:
+            tracemalloc.reset_peak()
+            entries = DomainGuard._parse_urlhaus_export(body)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        assert len(entries) == 500
+        assert peak < 6_000_000, peak

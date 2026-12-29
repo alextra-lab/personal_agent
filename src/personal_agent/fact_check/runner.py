@@ -66,6 +66,7 @@ from personal_agent.fact_check.pipeline import (
     split_answer,
     statement_cap,
 )
+from personal_agent.fact_check.quote import quote_in_answer
 from personal_agent.fact_check.rule import Limits
 from personal_agent.fact_check.slm import (
     ModelUnavailableError,
@@ -347,11 +348,13 @@ def _keeper(
 
 
 async def _make_plan(
-    client: Model, listed: Sequence[Statement], cap: int
+    client: Model, listed: Sequence[Statement], cap: int, answer: str
 ) -> tuple[list[Statement], store.NotChecked]:
-    """Choose the statements to check from the list: the relevance limit, the privacy guard, the cap.
+    """Choose the statements to check from the list: the quote, the relevance limit, the privacy guard, the cap.
 
-    The list is in order, the main claim first. A statement below the relevance limit
+    The list is in order, the main claim first. A statement whose quote is not in the answer is left out first,
+    before the guard and before any query: the model changed the sentence, and a search for the changed
+    sentence could mark a true answer wrong (FRE-2032). A statement below the relevance limit
     (``fact_check_min_relevance``) is left out, but never the main claim. The privacy guard asks about each of
     the others in order, before any query, until ``cap`` of them passed. The text of a statement that was
     left out or dropped is not stored: only a count for each reason and relevance.
@@ -360,16 +363,24 @@ async def _make_plan(
         client: The local model (the privacy guard).
         listed: The listed statements.
         cap: The most statements to check for this answer.
+        answer: The stored answer. A quote is looked for in it.
 
     Returns:
         The statements to check, and the counts of the others by reason (``cap``, ``private``,
-        ``below_limit``) and relevance. Reasons with no statement are not in the counts.
+        ``below_limit``, ``quote_not_in_answer``) and relevance. Reasons with no statement are not in the counts.
     """
+    in_answer = [s for s in listed if quote_in_answer(answer, s.quote)]
+    off_quote = [s for s in listed if s not in in_answer]
     floor = relevance_rank(settings.fact_check_min_relevance)
-    wanted = [s for s in listed if s.main or relevance_rank(s.relevance or "act") <= floor]
-    below = [s for s in listed if s not in wanted]
+    wanted = [s for s in in_answer if s.main or relevance_rank(s.relevance or "act") <= floor]
+    below = [s for s in in_answer if s not in wanted]
     guarded = await guard_statements(client, wanted, settings.fact_check_private_at, cap)
-    others = {"cap": guarded.rest, "private": guarded.private, "below_limit": below}
+    others = {
+        "cap": guarded.rest,
+        "private": guarded.private,
+        "below_limit": below,
+        "quote_not_in_answer": off_quote,
+    }
     return guarded.kept, {
         reason: store.count_by_level(found) for reason, found in others.items() if found
     }
@@ -463,8 +474,9 @@ async def run_job(
             not_checked = row.not_checked or {}
         elif not spent:
             listed = await list_statements(client, answer.question, answer.answer)
-            plan, not_checked = await _make_plan(client, listed, cap)
+            plan, not_checked = await _make_plan(client, listed, cap, answer.answer)
             counts.private = sum(not_checked.get("private", {}).values())
+            counts.off_quote = sum(not_checked.get("quote_not_in_answer", {}).values())
         if row is None:
             # Also with no statement: the app shows that the check ran, and when (owner, 2026-12-28).
             row = await store.begin_check(
@@ -595,6 +607,7 @@ async def run_job(
             judge_calls=counts.judge_calls,
             chat_calls=counts.chat_calls,
             private_dropped=counts.private,
+            quote_not_in_answer=counts.off_quote,
             second_judge=second.name if second is not None else "",
             second_items=counts.second_items,
             second_calls=counts.second_calls,

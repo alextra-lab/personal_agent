@@ -64,7 +64,14 @@ The check reads the whole answer, lists the statements that matter, and checks t
   cap (default and top 12, was 3 with top 10). There is no second cap setting.
 * **The limit of relevance** `AGENT_FACT_CHECK_MIN_RELEVANCE` (`core`, `act` default, `detail`). A statement below
   it is not searched. The main claim always is. The statements that were listed and not checked are counted by
-  relevance in `fact_checks.not_checked` under `cap`, `private` or `below_limit` (a count, no text).
+  relevance in `fact_checks.not_checked` under `cap`, `private`, `below_limit` or `quote_not_in_answer` (a count, no text).
+* **The quote guard** (FRE-2032, `quote.quote_in_answer`, `runner._make_plan`). First step of the plan, before the guard and
+  before any query: a listed statement whose quote is not in the stored answer is left out. The model had changed the
+  sentence, and a search for the changed sentence could give a false mark. Marks, white space, the form of quotes and
+  dashes, link syntax (`[text](url)`) and list or heading marks do not count in the comparison, so a quote across a
+  link stays. The statements are counted under `not_checked.quote_not_in_answer` and in the log line
+  `fact_check_completed` (`quote_not_in_answer`, a count, no text). The check of a selection ("Check this") has no
+  guard.
 * **The privacy guard** runs on the list, in order, before any query, until the cap is filled. A private
   statement is dropped and counted. A statement that did not pass the guard is not stored.
 * **Rounds.** `ROUND_SIZE = 3` statements for each round. After each round the check stores the items (with

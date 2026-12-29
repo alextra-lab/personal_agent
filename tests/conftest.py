@@ -175,8 +175,12 @@ def pytest_collection_finish(session: pytest.Session) -> None:
     if not needed:
         return
     _STACK_USED = True
-    if not infra_test_stack.ensure_up():
+    # Every run on this host holds the pytest lock (see tests/CLAUDE.md), so the database may be rebuilt.
+    up, database = infra_test_stack.ensure_stack(lock_held=True)
+    if not up:
         warnings.warn("the test stack did not start; database tests will skip", stacklevel=1)
+    elif database == "failed":
+        warnings.warn("the test database could not be rebuilt from init.sql", stacklevel=1)
 
 
 #: Node ids of unmarked tests that skipped because a test database was not reachable (FRE-1979).

@@ -72,7 +72,9 @@ from personal_agent.tools.types import ToolDefinition, ToolParameter, ToolResult
 # before and 62,809 after. The tool is skill-provided, so its definition is not in the first call. The limit
 # is the new size plus 3.
 # Both together (FRE-2015 outline skill, 168; FRE-2006 pictures skill, 152) measure 62,759, so the limit is 62,762.
-LIMIT_CHARS = 62_762
+# FRE-2032: a false sentence on the workers became a true one that is 11 characters longer. Measured 62,770, so the
+# limit is 62,773.
+LIMIT_CHARS = 62_773
 
 # Measured on 2026-12-22 (FRE-1944): the production configuration (this start without
 # ``expand_tool_result``, 61,318 characters) over the 15,652 input tokens of the owner's first call

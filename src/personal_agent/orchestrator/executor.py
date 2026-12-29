@@ -1804,7 +1804,8 @@ def _evict_replayed_results(
         "replayed_tool_results_evicted",
         trace_id=ctx.trace_id,
         session_id=ctx.session_id,
-        results=len(done),
+        # Not ``results``: agent-logs maps that name as an object (FRE-2032).
+        evicted_result_count=len(done),
         estimated_prompt_tokens=_size(),
         trigger_tokens=trigger_tokens,
     )

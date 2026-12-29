@@ -403,7 +403,11 @@ def _seed_local(rig: Rig, count: int) -> list[str]:
 
 
 def _seed_remote(rig: Rig, ages_days: list[float]) -> list[str]:
-    """Old R2 objects with the given ages, each with its .sha256 object. Returns the dump keys."""
+    """Old R2 objects with the given ages, each with its .sha256 object. Returns the dump keys.
+
+    The ages count from the real clock, so the new dump of the run gets the real time too.
+    """
+    rig.env["HINDSIGHT_BACKUP_TIMESTAMP"] = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     keys = []
     for n, age in enumerate(ages_days):
         day = datetime.now(UTC) - timedelta(days=age)

@@ -149,6 +149,35 @@ class TestWriterStarts:
         factory.assert_not_called()
         assert store.written == []
 
+    async def test_a_reader_can_find_the_running_writer_of_a_turn(self) -> None:
+        """FRE-2033: the early read waits for the writer of the answer, and only for that one."""
+        store = _Store(_rows(1), [_exchange(1)])
+        release = asyncio.Event()
+
+        async def _slow(*_a: object, **_k: object) -> VersionReply:
+            await release.wait()
+            return VersionReply("price: 5", "stop", 20)
+
+        reader = ActiveDeployment("local-reader", True, 131_072, 16_384)
+        by_role = {"primary": _LOCAL, "sub_agent": reader}
+        with (
+            store.patch(),
+            patch.object(
+                tool_result_versions,
+                "resolve_active_deployment",
+                side_effect=lambda role="primary", **_kw: by_role[role],
+            ),
+            patch.object(tool_result_versions, "_model_call", return_value=_slow),
+        ):
+            assert tool_result_versions.running_version_writer("t1") is None
+            schedule_version_writer(_SESSION, "t1")
+            task = tool_result_versions.running_version_writer("t1")
+            assert task is not None and not task.done()
+            assert tool_result_versions.running_version_writer("other-turn") is None
+            release.set()
+            await _join()
+        assert tool_result_versions.running_version_writer("t1") is None
+
     async def test_the_writer_takes_the_deployment_of_the_sub_agent_role(self) -> None:
         """FRE-2028: a local primary gates the start, and the role ``sub_agent`` names the model."""
         store = _Store(_rows(1), [_exchange(1)])

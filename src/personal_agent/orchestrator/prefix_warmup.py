@@ -1,69 +1,49 @@
-"""A silent warm-up of the local primary's prompt start (FRE-1815, option c).
+"""A silent read of the local primary's prompt before the owner asks (FRE-1815, FRE-1955, FRE-2033).
 
-Measured on 2026-12-05 (Qwen4-35B-A3B, llama.cpp b13000): a Fast turn that finds a cold cache takes
-about 18 s, and 78% of it is the prompt read. The same turn with a warm cache takes about 2.8 s.
-The cache is cold for the first turn at an effort level, because the effort sits early in the Qwen4
-chat template, so each level has its own prompt start. It is also cold after a deploy that changes
-the prompt. (A slot does not expire with time, so the cache of a session that has turns is not cold
-because it was idle. It can be lost when another request takes the slot.)
+The model server reads new text slowly: a cold read of the stable prompt start (tools and system
+prompt) takes about 15 s on llama.cpp, and a long conversation takes minutes on Splash. This module
+reads the text first, in idle time, with one prefill-only request (``max_tokens`` 1). The request is
+built by the same builders as a real turn, so the prompt matches byte for byte, and the server finds
+it in its cache.
 
-This module reads the prompt start before the owner asks. When a session opens (the PWA attaches)
-or its effort level changes, it sends one prefill-only request (``max_tokens`` 1) with the tools and
-the static system prompt of that level. The request is built by the same builders as a real turn:
-:mod:`personal_agent.orchestrator.prompt_prefix` for the prompt and the tools, and
-``LiteLLMClient._build_local_request`` for the wire request. So the prefix matches byte for byte.
+Two kinds of read:
 
-Safety rules. The warm-up is fire-and-forget, and it never delays or harms a real turn:
+* **The prompt start** (llama.cpp and Splash). When a session with no history opens, when its effort
+  level changes, and once at gateway start when the start changed since the last version
+  (``prefix_start_record``). The effort sits early in the prompt, so each level has its own start.
+* **The conversation** (Splash only, ``early_read``). The history of a conversation joins the start,
+  as the next turn builds it. It runs after an answer (once the writer of the short versions and the
+  facts check of that turn ended) and when the owner opens a conversation that has history.
 
-* it is off when ``prefix_warmup_enabled`` is false;
-* it warms only a local primary;
-* it is skipped when a call is in flight on the deployment;
-* an attach of a session that already has turns sends nothing. That session holds its own slot,
-  with the stable start and its history, and a warm-up would match that slot and cut the history
-  from it. A level change is still warmed: the new level changes the start early, so it does not
-  match the slot of the session;
-* it is skipped when a turn or a warm-up used the same prompt start (deployment and mode) in the
-  window. The server then holds that prompt start in a slot, and a new request with the same start
-  would land in that slot and cut its tail (llama.cpp reuses the slot with the longest common
-  prefix, and a hybrid model cannot keep the cache after the cut);
-* it is skipped when as many other sessions used the deployment in the window as it has slots,
-  because each of them probably holds one;
-* one session gets one warm-up per mode and window;
-* it takes no concurrency slot, and a real user-facing call cancels it (``PrefixWarmState``);
-* it logs its own events (``prefix_warmup_*``), and it emits no ``model_call_completed``, so no cost
-  or turn statistic counts it.
+Rules for every read. It is off when ``prefix_warmup_enabled`` is false. It reads only a local
+primary. It is skipped when a call is in flight on the deployment. It takes no concurrency slot, and
+a real user-facing call cancels it (``PrefixWarmState``). It logs its own events (``prefix_warmup_*``)
+and emits no ``model_call_completed``, so no cost row and no turn statistic counts it.
 
-Gateway start (FRE-1955). The attach rule above never fired in production: an attach nearly always
-finds a session with turns, so every one of 886 attaches was skipped. The case that it left open is
-a new gateway version whose prompt start differs from the old one (a changed system prompt or tool
-text): the first owner question then pays the full read of about 15 s. Shortly after start, in the
-background, :func:`schedule_startup_warmup` builds the start of the owner's Standard level with the
-same builders as a turn, hashes the built wire request (``wire_start_hash``), and compares it with
-the hash that the last version confirmed (``llm_client.prefix_start_record``). Equal: nothing is
-sent. Different: one prefill-only request. No record: the hash is recorded and nothing is sent,
-because the start is then probably the one that the live slots hold.
+Rules that hold for llama.cpp only, because it keeps one slot for each running request and a hybrid
+model cannot keep the cache after a cut. An attach of a session with history sends nothing: a warm-up
+would match the slot of that session and cut its history. A read is skipped when a turn or a read used
+the same start in the window (``prefix_recently_used``), and when as many other sessions used the
+deployment as it has slots (``slots_held``). Splash keeps its cache by content, not by slot (measured
+on 1.9.2 with Glimmer): earlier conversations stayed cached after four other reads, and a read that
+a client cancels keeps the part that it read, in steps of 4,096 tokens. These two rules and the
+history rule do not apply to it. Both engines keep the rule that one session and level get one read
+for each window, except that a new answer always allows a new conversation read.
 
-Why this cannot cut the slot of a live chat. The attach rule skips a session with history because the
-warm-up request would match that session's slot: same start, then the warm-up's short tail replaces
-the history. At gateway start the warm-up is sent only when the new start N differs from the last
-confirmed start O. Say N and O first differ at token d. The model is a hybrid, so the server can
-restore a saved state only at a checkpoint, and it makes checkpoints at user messages and near the
-end of the prompt. All of them sit after the end of O, which is after d. So no state of an O slot is
-usable for a request that begins with N. And every request of this version begins with N, so the
-warm-up can overwrite only state that no later request can use. When N equals O, the warm-up would
-match the live slots, and it is not sent. A record that holds anything other than the owner's own
-start would break this, so the record is confirm-only (see ``prefix_start_record``).
-
-Only the Standard level is warmed at start. In the 30 days to 2026-12-23 the owner started 574
-Standard, 21 Deep and 6 Fast sessions; the last Deep one was on 2026-12-13 and the last Fast one on
-2026-12-05. Each more level costs one read of about 15 s on the Mac and one of about 23 saved states
-of its store for each deploy that changes the start. The level list is a constant: a setting would
-need an inventory row, a class and a menu entry for a case that did not occur in 10 days.
+Gateway start (FRE-1955). A new version whose prompt start differs from the old one makes the first
+question read the whole start. Shortly after start, the start of the owner's Standard level is built
+as a turn builds it and hashed (``wire_start_hash``). It is compared with the hash that the last
+version confirmed (``prefix_start_record``). Equal: nothing is sent. Different: one read. No record:
+the hash is recorded and nothing is sent, because the live slots then probably hold that start. On
+llama.cpp the read of a changed start cannot cut a live slot: the model is a hybrid, so the server
+restores a saved state only at a checkpoint, and every checkpoint sits after the first byte where the
+old and the new start differ. The record is confirm-only so that this holds.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextvars
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID, uuid4
@@ -79,7 +59,7 @@ if TYPE_CHECKING:
 
 log = get_logger(__name__)
 
-WarmupTrigger = Literal["attach", "effort_change", "startup"]
+WarmupTrigger = Literal["attach", "effort_change", "startup", "after_answer", "open_history"]
 
 
 class WarmupOutcome(StrEnum):
@@ -98,6 +78,12 @@ class WarmupOutcome(StrEnum):
     SKIPPED_START_RECORDED = "skipped_start_recorded"
     SKIPPED_NO_OWNER = "skipped_no_owner"
     SKIPPED_IDENTITY_UNAVAILABLE = "skipped_identity_unavailable"
+    SKIPPED_NOT_SPLASH = "skipped_not_splash"
+    SKIPPED_NO_HISTORY = "skipped_no_history"
+    SKIPPED_HISTORY_OPEN = "skipped_history_open"
+    SKIPPED_COMPACTION_EXPECTED = "skipped_compaction_expected"
+    SKIPPED_SUPERSEDED = "skipped_superseded"
+    SKIPPED_PROBE = "skipped_probe"
 
     @property
     def skip_reason(self) -> str | None:
@@ -136,23 +122,30 @@ def schedule_prefix_warmup(
     *,
     session_id: str,
     user_id: UUID,
-    effort_level: EffortLevel,
+    effort_level: EffortLevel | None,
     trigger: WarmupTrigger,
     has_history: bool = False,
+    answer_trace_id: str | None = None,
 ) -> None:
     """Start a warm-up in the background and return at once.
 
     Never raises, and never waits. A caller on the request path may call it as its last step.
 
     Args:
-        session_id: The session that opened or changed its level.
+        session_id: The session that opened, changed its level or got an answer.
         user_id: The session's owner.
-        effort_level: The level that applies from the next turn.
-        trigger: Why: ``attach`` or ``effort_change``.
-        has_history: True when the session already has turns. An attach then sends nothing.
+        effort_level: The level that applies from the next turn. ``None`` reads the stored level
+            of the session, for ``after_answer``.
+        trigger: Why: ``attach``, ``effort_change`` or ``after_answer``.
+        has_history: True when the session already has turns. An attach of such a session is
+            logged as ``open_history``. It reads the conversation on Splash and sends nothing on
+            llama.cpp.
+        answer_trace_id: The trace of the answer, for ``after_answer`` (FRE-2033).
     """
     if not settings.prefix_warmup_enabled:
         return
+    if has_history and trigger == "attach":
+        trigger = "open_history"
     try:
         task = asyncio.create_task(
             _run(
@@ -161,7 +154,11 @@ def schedule_prefix_warmup(
                 effort_level=effort_level,
                 trigger=trigger,
                 has_history=has_history,
-            )
+                answer_trace_id=answer_trace_id,
+            ),
+            # A read after an answer starts inside the turn: it must not carry the turn's trace
+            # id, recorder, probe mark or place into its own log lines (FRE-2033).
+            context=contextvars.Context() if trigger == "after_answer" else None,
         )
     except RuntimeError:  # no running loop
         return
@@ -173,9 +170,10 @@ async def _run(
     *,
     session_id: str,
     user_id: UUID,
-    effort_level: EffortLevel,
+    effort_level: EffortLevel | None,
     trigger: WarmupTrigger,
     has_history: bool,
+    answer_trace_id: str | None = None,
 ) -> None:
     """Run one warm-up and log its outcome. Every failure is caught and logged."""
     trace_id = uuid4().hex
@@ -187,6 +185,7 @@ async def _run(
             trigger=trigger,
             trace_id=trace_id,
             has_history=has_history,
+            answer_trace_id=answer_trace_id,
         )
     except asyncio.CancelledError:
         log.info(
@@ -223,23 +222,27 @@ async def warm_primary_prefix(
     *,
     session_id: str,
     user_id: UUID,
-    effort_level: EffortLevel,
+    effort_level: EffortLevel | None,
     trigger: WarmupTrigger,
     trace_id: str,
     has_history: bool = False,
+    answer_trace_id: str | None = None,
 ) -> WarmupOutcome:
     """Send one prefill-only request for a session's primary and effort level, when it is safe.
 
     Args:
         session_id: The session.
         user_id: The session's owner.
-        effort_level: The level whose prompt start to read.
-        trigger: Why: ``attach`` or ``effort_change``.
+        effort_level: The level whose prompt start to read. ``None`` reads the stored level of
+            the session (a conversation read).
+        trigger: Why: ``attach``, ``effort_change``, ``after_answer`` or ``open_history``.
         trace_id: The warm-up's own trace id.
-        has_history: True when the session already has turns. An attach is then skipped: the
-            session holds its own slot (the stable start plus its history), and a warm-up would
-            match that slot and cut the history from it. A level change is still warmed, because
-            the new level changes the start early, so it does not match that slot.
+        has_history: True when the session already has turns. An attach is then a conversation
+            read on Splash. On llama.cpp it is skipped: the session holds its own slot (the stable
+            start plus its history), and a warm-up would match that slot and cut the history from
+            it. A level change is still warmed, because the new level changes the start early, so it
+            does not match that slot.
+        answer_trace_id: The trace of the answer, for ``after_answer``.
 
     Returns:
         The outcome: ``SENT`` or one ``SKIPPED_*`` member.
@@ -250,7 +253,19 @@ async def warm_primary_prefix(
     if not settings.prefix_warmup_enabled:
         return WarmupOutcome.SKIPPED_DISABLED
     if has_history and trigger == "attach":
-        return WarmupOutcome.SKIPPED_SESSION_HAS_HISTORY
+        trigger = "open_history"
+    if trigger in ("after_answer", "open_history"):
+        from personal_agent.orchestrator.early_read import warm_conversation  # noqa: PLC0415
+
+        return await warm_conversation(
+            session_id=session_id,
+            user_id=user_id,
+            effort_level=effort_level,
+            trigger=trigger,
+            trace_id=trace_id,
+            answer_trace_id=answer_trace_id,
+        )
+    assert effort_level is not None  # only a conversation read may leave the level to the row
 
     from personal_agent.service import app as service_app  # noqa: PLC0415
 
@@ -323,8 +338,28 @@ def _local_primary_client(
     return client
 
 
+def is_splash(client: LiteLLMClient) -> bool:
+    """Tell whether the client's deployment is served by Splash with the Glimmer dialect.
+
+    Args:
+        client: A local primary client.
+
+    Returns:
+        True for ``splash_glimmer``. Splash keeps its cache by content, so the slot rules of
+        llama.cpp do not apply to it (FRE-2033).
+    """
+    from personal_agent.llm_client.models import Dialect  # noqa: PLC0415
+    from personal_agent.llm_client.types import ModelRole  # noqa: PLC0415
+
+    return client.dialect_for_role(ModelRole.PRIMARY) is Dialect.SPLASH_GLIMMER
+
+
 def _skip_reason(client: LiteLLMClient, session_id: str, window_s: float) -> WarmupOutcome | None:
-    """Run the four safety checks. Synchronous, so nothing can run between it and a start.
+    """Run the safety checks. Synchronous, so nothing can run between it and a start.
+
+    The rate limit and the call in flight apply to every engine. The two slot rules
+    (``prefix_recently_used`` and ``slots_held``) are the rules of llama.cpp: they do not apply to
+    Splash, where a read of text that is cached costs about 0.3 s and no slot is held (FRE-2033).
 
     Args:
         client: The local primary client of the level.
@@ -347,6 +382,8 @@ def _skip_reason(client: LiteLLMClient, session_id: str, window_s: float) -> War
     active = get_inference_concurrency_controller().get_status()["models"].get(key, {})
     if active.get("active", 0):
         return WarmupOutcome.SKIPPED_CALL_IN_FLIGHT
+    if is_splash(client):
+        return None
     if state.prefix_recently_used(key, mode_name, window_s):
         return WarmupOutcome.SKIPPED_PREFIX_WARM
     if state.slots_held(key, window_s, excluding=session_id) >= client.model_def.max_concurrency:
@@ -361,6 +398,7 @@ async def _build_start(
     email: str | None,
     display_name: str | None,
     trace_id: str,
+    with_revealed_tools: bool = False,
 ) -> tuple[list[dict[str, Any]], str, str]:
     """Build the tools and the static system prompt of a turn, as a turn builds them.
 
@@ -374,6 +412,9 @@ async def _build_start(
         email: The user's email.
         display_name: The user's display name.
         trace_id: The warm-up's trace id.
+        with_revealed_tools: Read the tools that the session revealed and list them after the
+            base tools, as a turn does (``ctx.revealed_tools``). A conversation read sets it. A
+            session with no history has revealed none.
 
     Returns:
         ``(tools, system_prompt, operator_stanza)``. The stanza is empty when none was resolved.
@@ -381,7 +422,10 @@ async def _build_start(
     from personal_agent.brainstem import get_current_mode  # noqa: PLC0415
     from personal_agent.llm_client.models import ToolCallingStrategy  # noqa: PLC0415
     from personal_agent.orchestrator.channels import Channel  # noqa: PLC0415
-    from personal_agent.orchestrator.executor import _populate_operator_identity  # noqa: PLC0415
+    from personal_agent.orchestrator.executor import (  # noqa: PLC0415
+        _load_revealed_tools,
+        _populate_operator_identity,
+    )
     from personal_agent.orchestrator.prompt_prefix import (  # noqa: PLC0415
         assemble_base_system_prompt,
         prepend_tool_prompts,
@@ -403,10 +447,12 @@ async def _build_start(
         user_display_name=display_name,
     )
     await _populate_operator_identity(ctx, service_app.memory_service)
+    if with_revealed_tools:
+        ctx.revealed_tools = await _load_revealed_tools(ctx)
     registry = get_default_registry()
     owner_token = bind_owner_turn(is_owner_email(email))
     try:
-        tools = primary_tool_definitions(registry, ctx.mode, ())
+        tools = primary_tool_definitions(registry, ctx.mode, ctx.revealed_tools)
         tool_names = prompt_tool_names(registry, ctx.mode)
         # FRE-2007: the tool list of the prompt reads the registry, which lists by identity, so
         # it is built under the same mark as the tool array. The first call of the owner must
@@ -432,6 +478,8 @@ async def _send(
     tools: list[dict[str, Any]],
     system_prompt: str,
     start_hash: str | None = None,
+    messages: list[dict[str, Any]] | None = None,
+    priority: str | None = None,
 ) -> None:
     """Register the warm-up, send the prefill-only request and log it.
 
@@ -444,6 +492,9 @@ async def _send(
         tools: The tool definitions.
         system_prompt: The static system prompt.
         start_hash: The ``wire_start_hash`` of the request, logged on the events (gateway start).
+        messages: The messages of the request. ``None`` sends the one short user message of a
+            prompt-start read. A conversation read sends the history and that message.
+        priority: The scheduling tier for the router, or ``None`` (FRE-2033).
 
     Raises:
         Exception: Any failure of the request. The prefix is then marked as not warm.
@@ -453,6 +504,9 @@ async def _send(
     key = client.model_key
     mode_name = client.mode_name
     hash_field: dict[str, str] = {} if start_hash is None else {"wire_start_hash": start_hash}
+    request_messages = (
+        messages if messages is not None else [{"role": "user", "content": _WARMUP_USER_MESSAGE}]
+    )
     task = asyncio.current_task()
     if task is not None:
         state.start_warmup(key, mode_name, session_id, task)
@@ -464,16 +518,18 @@ async def _send(
         deployment=key,
         trigger=trigger,
         tool_count=len(tools),
+        message_count=len(request_messages),
         trace_id=trace_id,
         **hash_field,
     )
     try:
         result = await client.prefill_only(
-            messages=[{"role": "user", "content": _WARMUP_USER_MESSAGE}],
+            messages=request_messages,
             system_prompt=system_prompt,
             tools=tools,
             trace_id=trace_id,
             timeout_s=float(settings.prefix_warmup_timeout_seconds),
+            **({} if priority is None else {"priority": priority}),
         )
     except asyncio.CancelledError:
         # A real call cancelled this task. ``cancel_warmups`` already dropped the mark, and the

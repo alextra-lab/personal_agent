@@ -2601,6 +2601,7 @@ class LiteLLMClient:
         tools: list[dict[str, Any]] | None,
         trace_id: str,
         timeout_s: float,
+        priority: str | None = None,
     ) -> PrefillResult:
         """Read a prompt on the local model server and generate one token (FRE-1815).
 
@@ -2616,6 +2617,10 @@ class LiteLLMClient:
             tools: The tool definitions.
             trace_id: The warm-up's own trace id, for the propagation header.
             timeout_s: The wall-clock bound in seconds.
+            priority: The scheduling tier that the router reads from the body (``foreground``,
+                ``normal`` or ``background``), or ``None`` to send none (FRE-2033). Only the
+                early read of a conversation on Splash sets it. The router answers HTTP 400
+                for any other value.
 
         Returns:
             What the server reported: the prompt size and the tokens that it reused.
@@ -2642,6 +2647,10 @@ class LiteLLMClient:
             max_retries=0,
         )
         kwargs = dict(request.litellm_kwargs)
+        if priority is not None:
+            # `extra_body` is flattened into the top level of the request JSON. The dict is
+            # copied: the one in the request is built per call, but it is not ours to change.
+            kwargs["extra_body"] = {**(kwargs.get("extra_body") or {}), "priority": priority}
         # No session header: the span of the warm-up must not join a session's turn table.
         # The trace id joins it to the ``prefix_warmup_*`` events.
         kwargs["extra_headers"] = {"X-Trace-Id": trace_id}

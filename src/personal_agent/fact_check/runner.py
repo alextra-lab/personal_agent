@@ -159,6 +159,23 @@ _worker: asyncio.Task[None] | None = None
 _tasks: set[asyncio.Task[None]] = set()
 _runs: dict[UUID, Run] = {}
 _sequence = itertools.count()
+#: One event for each answer whose automatic check is queued or runs. The worker sets it when the job
+#: ends, whatever the result. Only a reader that waits for the end of a check uses it (FRE-2033).
+_pending: dict[tuple[UUID, str], asyncio.Event] = {}
+
+
+def pending_check(session_id: UUID, message_id: str) -> asyncio.Event | None:
+    """Return the event of the automatic check of an answer, while the check is queued or runs.
+
+    Args:
+        session_id: The conversation.
+        message_id: The trace id of the answer.
+
+    Returns:
+        An event that is set when the check ends, or ``None`` when no automatic check is queued for
+        this answer (the switch is off, a probe turn, an eval conversation, or the check ended).
+    """
+    return _pending.get((session_id, message_id))
 
 
 def current_limits() -> Limits:
@@ -656,8 +673,11 @@ async def _work() -> None:
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - run_job does not raise; this keeps the worker alive
-            log.exception("fact_check_job_crashed")
+            log.exception("fact_check_job_crashed", session_id=str(job.session_id))
         finally:
+            done = _pending.pop((job.session_id, job.message_id), None)
+            if done is not None:
+                done.set()
             _queue.task_done()
 
 
@@ -687,13 +707,16 @@ def _put(job: Job, priority: int) -> bool:
     return True
 
 
-def enqueue(job: Job) -> None:
+def enqueue(job: Job) -> bool:
     """Put a job of a new answer or of "Check this" on the queue, before every waiting old answer.
 
     Args:
         job: The job.
+
+    Returns:
+        Whether the job is on the queue.
     """
-    _put(job, PRIORITY_NOW)
+    return _put(job, PRIORITY_NOW)
 
 
 def current_run(session_id: UUID) -> Run | None:
@@ -741,7 +764,11 @@ def schedule_after_answer(
     """
     if not settings.fact_check_enabled or probe_turn or eval_channel:
         return
-    enqueue(Job(session_id, user_id, trace_id, "auto"))
+    key = (session_id, trace_id)
+    done = _pending.setdefault(key, asyncio.Event())
+    if enqueue(Job(session_id, user_id, trace_id, "auto")) is False:
+        _pending.pop(key, None)
+        done.set()
 
 
 async def recover_after_restart() -> int:

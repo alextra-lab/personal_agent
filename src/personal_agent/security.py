@@ -782,7 +782,7 @@ def get_domain_guard() -> DomainGuard:
             # Not below the abuse.ch fetch limit (FRE-1718), whatever the setting says.
             ttl_seconds=max(
                 _MIN_FEED_FETCH_INTERVAL_SECONDS,
-                float(getattr(settings, "url_guard_cache_ttl_seconds", 3600)),
+                float(getattr(settings, "url_guard_cache_ttl_seconds", 21600)),
             ),
             mode=GuardMode(getattr(settings, "url_guard_mode", "blocklist")),
             allowlist=frozenset(getattr(settings, "url_guard_allowlist", [])),

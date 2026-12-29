@@ -363,15 +363,23 @@ async def test_a_failed_warmup_still_forgets_its_prefix(recorder: _Recorder) -> 
 @pytest.mark.asyncio
 async def test_an_attach_of_a_session_with_history_sends_no_warmup(recorder: _Recorder) -> None:
     """A session with turns holds its own slot: the stable start plus its history. A warm-up
-    would match that slot and cut the history from it."""
-    outcome = await warm_primary_prefix(
-        session_id="old-session",
-        user_id=uuid4(),
-        effort_level="fast",
-        trigger="attach",
-        trace_id="t",
-        has_history=True,
-    )
+    would match that slot and cut the history from it. (Splash reads such a session: FRE-2033.)"""
+    rows = [
+        {"role": "user", "content": "Hello.", "trace_id": "t0"},
+        {"role": "assistant", "content": "Hi.", "trace_id": "t0"},
+    ]
+    with patch(
+        "personal_agent.orchestrator.early_read._read_session",
+        new=AsyncMock(return_value=(rows, "fast")),
+    ):
+        outcome = await warm_primary_prefix(
+            session_id="11111111-2222-4333-8444-555555555555",
+            user_id=uuid4(),
+            effort_level="fast",
+            trigger="attach",
+            trace_id="t",
+            has_history=True,
+        )
     assert outcome == "skipped_session_has_history"
     assert recorder.calls == []
 

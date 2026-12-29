@@ -11,6 +11,7 @@ import fcntl
 import os
 import stat
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -286,3 +287,67 @@ def test_the_clone_comes_over_https_from_a_fixed_address() -> None:
     assert (
         "remote.origin.url" not in source
     )  # no read of the remote of /opt/seshat, so no key is needed
+
+
+# ── FRE-2032: a run that passes its time limit is a normal push, not an uncaught error ─────────────
+
+
+def test_a_run_that_passes_its_time_limit_gives_the_no_result_push(
+    steps: list[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def too_slow(cfg: nightly.Config, checkout: Path) -> tuple[int, Path]:
+        raise subprocess.TimeoutExpired(cmd="pytest", timeout=cfg.run_timeout_s)
+
+    monkeypatch.setattr(nightly, "run_tests", too_slow)
+    alert = nightly.nightly(_cfg(tmp_path, run_timeout_s=7200))
+    assert alert is not None
+    assert alert.title == "Nightly tests: no result"
+    assert "time limit" in alert.text and "120 minutes" in alert.text
+
+
+def test_main_sends_exactly_one_push_for_a_run_that_passes_its_time_limit(
+    steps: list[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def too_slow(cfg: nightly.Config, checkout: Path) -> tuple[int, Path]:
+        raise subprocess.TimeoutExpired(cmd="pytest", timeout=1)
+
+    pushes: list[tuple[str, str]] = []
+    monkeypatch.setattr(nightly, "run_tests", too_slow)
+    monkeypatch.setattr(
+        nightly, "send_push", lambda url, title, message: pushes.append((title, message)) or True
+    )
+    monkeypatch.setattr(nightly.Config, "from_env", classmethod(lambda cls, env: _cfg(tmp_path)))
+    assert nightly.main() == 1
+    assert [title for title, _ in pushes] == ["Nightly tests: no result"]
+
+
+def test_run_tests_stops_the_whole_process_group_at_the_time_limit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A child of the runner (pytest under uv) must not outlive the limit and keep using the databases."""
+    pidfile = tmp_path / "child.pid"
+    uv = tmp_path / "uv"
+    uv.write_text(f"#!/bin/sh\nsleep 300 &\necho $! > {pidfile}\nwait\n")
+    uv.chmod(uv.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setattr(nightly, "_run", lambda *a, **k: "tests/a.py")
+    cfg = nightly.Config(
+        work_dir=tmp_path / "work", lock=tmp_path / "lock", uv=str(uv), run_timeout_s=1
+    )
+    cfg.work_dir.mkdir()
+    with pytest.raises(subprocess.TimeoutExpired):
+        nightly.run_tests(cfg, tmp_path)
+    child = int(pidfile.read_text())
+    for _ in range(50):
+        try:
+            os.kill(child, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.1)
+    else:
+        os.kill(child, 9)
+        pytest.fail("the child of the runner was still alive after the time limit")
+
+
+def test_the_stack_start_runs_under_the_lock_that_the_night_holds() -> None:
+    """`ensure` runs as a child without the lock. It must be told that the night holds it."""
+    assert '"--lock-held"' in (REPO / "scripts/nightly_integration_tests.py").read_text()

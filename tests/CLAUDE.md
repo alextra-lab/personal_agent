@@ -33,6 +33,12 @@ make test-infra-reset # stop + wipe volumes
   reachable (`pytest_terminal_summary` in `tests/conftest.py`). The list is a warning, not a failure.
 - A run that does not hold the pytest lock is not protected from the stop for longer than the idle time.
   Every pytest run on this host holds the lock (`flock /tmp/seshat-pytest.lock ...`).
+- A test database older than `docker/postgres/init.sql` is built again (FRE-2032). `CREATE TABLE IF NOT EXISTS` adds no column to an old table, so
+  a volume older than a migration fails the tests that need the column. `ensure` compares the SHA-256 of `init.sql` (main checkout) with the
+  comment of the database `personal_agent`. When they differ, or the comment is missing, it drops that database and builds it from `init.sql`
+  (only inside `postgres-test`; no volume, no other service). It needs the pytest lock: a run (the conftest hook) and the nightly script pass
+  `lock_held` / `--lock-held`; a by-hand `make test-infra-up` takes the lock without waiting. It does nothing, with a warning, when the lock is
+  busy or another session is connected. Test data in that database is lost at a rebuild. A failed build stores no hash, so the next run tries again.
 - Limits: Neo4j has a 256 MB heap, a 64 MB page cache and a 1 GB cap. Elasticsearch has a 256 MB heap and a 1 GB cap.
 
 **Every integration test runs somewhere (FRE-1156).** CI runs a part of the `integration` tests (the `-k` expression of the

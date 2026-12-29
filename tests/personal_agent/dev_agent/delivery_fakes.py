@@ -74,6 +74,10 @@ class Hang:
         self.at: CrashPoint | None = None
         self.reached = asyncio.Event()
 
+    async def wait_reached(self, timeout: float = 30.0) -> None:
+        """Wait until the crash point is reached. A point that is never reached fails the test."""
+        await asyncio.wait_for(self.reached.wait(), timeout=timeout)
+
     async def point(self, name: CrashPoint) -> None:
         if self.at == name:
             self.at = None

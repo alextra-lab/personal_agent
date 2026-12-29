@@ -12,6 +12,7 @@ import json
 
 import pytest
 
+from personal_agent.config import settings
 from personal_agent.fact_check import runner
 from personal_agent.fact_check.pipeline import Statement, list_statements
 from personal_agent.fact_check.quote import quote_in_answer
@@ -68,7 +69,7 @@ def _statement(text: str, quote: str, *, main: bool = False, level: str = "act")
 async def test_the_taiwan_example_gives_no_statement_with_the_changed_quote(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(runner.settings, "fact_check_min_relevance", "act")
+    monkeypatch.setattr(settings, "fact_check_min_relevance", "act")
     listing = json.dumps(
         {
             "main": {

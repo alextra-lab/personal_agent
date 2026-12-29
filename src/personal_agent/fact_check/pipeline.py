@@ -297,6 +297,7 @@ class Counts:
     verdicts: dict[str, int] = field(default_factory=dict)
     reason: str = ""
     private: int = 0
+    off_quote: int = 0
     dropped: list[Statement] = field(default_factory=list)
     second_calls: int = 0
     second_items: int = 0

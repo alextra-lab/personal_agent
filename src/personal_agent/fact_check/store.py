@@ -47,7 +47,7 @@ _CHECK_COLUMNS = (
     "COALESCE(jsonb_array_length(c.plan), 0) AS pending, c.listed, c.rounds, c.not_checked"
 )
 #: The reasons why a listed statement was not checked, for ``fact_checks.not_checked``.
-NOT_CHECKED_REASONS: tuple[str, ...] = ("cap", "private", "below_limit")
+NOT_CHECKED_REASONS: tuple[str, ...] = ("cap", "private", "below_limit", "quote_not_in_answer")
 NotChecked = dict[str, dict[str, int]]
 
 

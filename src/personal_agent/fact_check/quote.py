@@ -11,6 +11,8 @@ characters, marks included.
 
 from __future__ import annotations
 
+import re
+
 _SKIP = frozenset("*_`")
 _FORM = str.maketrans(
     {
@@ -25,6 +27,10 @@ _FORM = str.maketrans(
         "‑": "-",
     }
 )
+
+
+_LINK = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
+_LINE_MARK = re.compile(r"(?m)^[ \t]*(?:#{1,6}[ \t]+|>[ \t]?|[-+*][ \t]+|\d+[.)][ \t]+)")
 
 
 def _flat(text: str) -> tuple[str, list[int]]:
@@ -93,3 +99,25 @@ def locate(answer: str, quote: str) -> tuple[int, int] | None:
         return None
     start, end = hits[0]
     return utf16_offset(answer, start), utf16_offset(answer, end)
+
+
+def _readable(text: str) -> str:
+    """Return ``text`` as a person reads it: a link keeps its words, a heading, quote or list mark goes."""
+    return _LINE_MARK.sub("", _LINK.sub(r"\1", text))
+
+
+def quote_in_answer(answer: str, quote: str) -> bool:
+    """Tell whether the quote of a statement is in the answer (FRE-2032).
+
+    The quote is first looked for as it stands (:func:`spans`). When that fails, link syntax and line marks
+    are taken out of both texts and the quote is looked for again, so that a quote that runs across a
+    Markdown link, a list item or a heading is not counted as changed. Several hits count as found.
+
+    Args:
+        answer: The stored answer text.
+        quote: The quote of the statement.
+
+    Returns:
+        ``True`` when the words of the quote stand in the answer. ``False`` for an empty quote.
+    """
+    return bool(spans(answer, quote) or spans(_readable(answer), _readable(quote)))

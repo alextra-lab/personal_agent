@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import codecs
 import csv
 import functools
 import io
@@ -10,7 +11,7 @@ import ipaddress
 import json
 import re
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
@@ -98,10 +99,16 @@ _URLHAUS_EXPORT_BASE = "https://urlhaus-api.abuse.ch/v2/files/exports"
 # CSV dump (URL in column 3, index 2), so another file is a one-line change.
 _URLHAUS_EXPORT_FILE = "full.json.zip"
 _URLHAUS_ARCHIVE_MEMBER = "urlhaus_full.json"
-# The member is about 90 MB unpacked. A member over this limit is refused before it is read.
-# The limit bounds the input only: the parsed JSON can use several times more memory than the
-# bytes (about 2.5 times for a real dump). The feed comes from abuse.ch over TLS.
-_MAX_UNPACKED_BYTES = 160 * 1024 * 1024
+# The member was about 90 MB unpacked in 2026-11 and 264 MB on 2026-12-29. A member over this
+# limit is refused before it is read. The member is read as a stream (FRE-2032), so the limit
+# bounds the time and the declared size, not the memory: the memory holds one chunk and one
+# id's records at a time. The feed comes from abuse.ch over TLS.
+_MAX_UNPACKED_BYTES = 1024 * 1024 * 1024
+# The member is read in chunks of this size.
+_ARCHIVE_CHUNK_BYTES = 1024 * 1024
+# One id's value (a list of records) may hold at most this many characters. A value that is longer,
+# or that never ends, is an error, so a bad archive cannot grow the buffer without a bound.
+_MAX_ENTRY_CHARS = 16 * 1024 * 1024
 _ZIP_MAGIC = b"PK\x03\x04"
 _URLHAUS_URL_COLUMN = 2
 # A plain-text export line is a URL; a CSV row starts with a quote or a number.
@@ -573,9 +580,14 @@ class DomainGuard:
             UrlhausFeedError: The archive is unreadable, too large, or not in the expected shape.
         """
         if body.startswith(_ZIP_MAGIC):
-            urls = DomainGuard._urls_from_archive(body)
-        else:
-            urls = DomainGuard._urls_from_text(body.decode("utf-8", errors="replace"))
+            # The iterator is read to its end inside this expression. It raises at the end when the
+            # checksum is wrong, so no partial set is returned. No list of all URLs is built.
+            return {
+                entry
+                for url in DomainGuard._iter_archive_urls(body)
+                if (entry := DomainGuard._blocklist_entry(url))
+            }
+        urls = DomainGuard._urls_from_text(body.decode("utf-8", errors="replace"))
         return {entry for url in urls if (entry := DomainGuard._blocklist_entry(url))}
 
     @staticmethod
@@ -598,13 +610,28 @@ class DomainGuard:
         """Return the URL of each record in the full JSON dump (a zip with one member).
 
         The JSON is a dict: a URLhaus id as the key and a list of records as the value.
-        Each record dict is reduced to its URL while the JSON is parsed, so the 160,000
-        records are never held in memory.
+        See ``_iter_archive_urls``. The list is returned only after the whole member was read
+        and its checksum was checked, so a caller never gets a partial list.
 
         Raises:
-            UrlhausFeedError: The zip or the JSON is unreadable, the member is missing or
-                larger than ``_MAX_UNPACKED_BYTES``, or the JSON has another shape.
+            UrlhausFeedError: The zip or the JSON is unreadable, the checksum is wrong, the
+                member is missing or larger than ``_MAX_UNPACKED_BYTES``, the JSON has another
+                shape, or the archive holds no URL.
         """
+        return list(DomainGuard._iter_archive_urls(body))
+
+    @staticmethod
+    def _iter_archive_urls(body: bytes) -> Iterator[str]:
+        """Yield the URL of each record in the full JSON dump, reading the member as a stream.
+
+        zipfile checks the CRC-32 only when the stream ends, after the last URL was yielded.
+        A caller must therefore read the iterator to its end inside one expression and keep
+        nothing when it raises (``_urls_from_archive`` and ``_parse_urlhaus_export`` do).
+
+        Raises:
+            UrlhausFeedError: As ``_urls_from_archive``.
+        """
+        found = False
         try:
             with zipfile.ZipFile(io.BytesIO(body)) as archive:
                 info = archive.getinfo(_URLHAUS_ARCHIVE_MEMBER)
@@ -614,32 +641,124 @@ class DomainGuard:
                         f"of {_MAX_UNPACKED_BYTES}"
                     )
                 # zipfile stops the read at the size in the header, so the limit holds.
-                raw = archive.read(info)
+                with archive.open(info) as stream:
+                    for url in _stream_record_urls(stream.read):
+                        found = True
+                        yield url
         except UrlhausFeedError:
             raise
+        except (ValueError, RecursionError) as exc:  # JSONDecodeError, UnicodeDecodeError, nesting
+            raise UrlhausFeedError(f"archive JSON unreadable: {type(exc).__name__}") from None
         except Exception as exc:  # BadZipFile, KeyError, zlib.error, RuntimeError (encrypted), ...
             raise UrlhausFeedError(f"archive unreadable: {type(exc).__name__}") from None
+        if not found:
+            raise UrlhausFeedError("archive holds no URL")
 
-        def _record_url(record: dict[str, object]) -> object:
-            url = record.get("url")
-            return url if isinstance(url, str) else record
 
-        try:
-            parsed = json.loads(raw, object_hook=_record_url)
-        except (
-            ValueError,
-            RecursionError,
-        ) as exc:  # JSONDecodeError, UnicodeDecodeError, deep nesting
-            raise UrlhausFeedError(f"archive JSON unreadable: {type(exc).__name__}") from None
-        if not isinstance(parsed, dict):
-            raise UrlhausFeedError("archive JSON is not a dict")
-        return [
-            item
-            for records in parsed.values()
-            if isinstance(records, list)
-            for item in records
-            if isinstance(item, str)
-        ]
+def _record_url(record: dict[str, object]) -> object:
+    """Reduce a record dict that has a ``url`` string to that string; keep any other dict."""
+    url = record.get("url")
+    return url if isinstance(url, str) else record
+
+
+def _stream_record_urls(read: Callable[[int], bytes]) -> Iterator[str]:
+    """Yield the URL strings of a URLhaus full dump that ``read`` delivers in chunks.
+
+    The text is one JSON object: ``{"<id>": [record, ...], ...}``. This function parses one
+    ``"<id>": value`` pair at a time with the standard decoder, so a string value (an escaped
+    quote included) is always read as one string and never scanned for ``"url"``. Each record
+    dict is reduced to its ``url`` string by ``_record_url``. It keeps the strings of each list
+    and drops everything else, as ``json.loads`` with the same hook did for the whole member.
+    The buffer holds one chunk plus the unfinished pair.
+
+    The generator reads ``read`` to its end, because zipfile checks the checksum there.
+
+    Args:
+        read: Return up to ``n`` bytes, and ``b""`` at the end of the stream.
+
+    Yields:
+        The URL of each record, and each bare string in a list.
+
+    Raises:
+        ValueError: The text is not a JSON object of ids, or has text after it, or one pair is
+            longer than ``_MAX_ENTRY_CHARS``.
+        RecursionError: A value is nested too deep.
+    """
+    decoder = codecs.getincrementaldecoder("utf-8-sig")()  # json.loads accepts a BOM too
+    parse = json.JSONDecoder(object_hook=_record_url)
+    buf = ""
+    pos = 0
+    done = False
+
+    def fill() -> bool:
+        """Append the next chunk. Return False at the end of the stream."""
+        nonlocal buf, pos, done
+        if done:
+            return False
+        chunk = read(_ARCHIVE_CHUNK_BYTES)
+        buf = buf[pos:] + decoder.decode(chunk, final=not chunk)
+        pos = 0
+        done = not chunk
+        return bool(chunk)
+
+    def skip_space() -> str:
+        """Move to the next non-space character and return it ("" at the end)."""
+        nonlocal pos
+        while True:
+            while pos < len(buf) and buf[pos] in " \t\n\r":
+                pos += 1
+            if pos < len(buf):
+                return buf[pos]
+            if not fill():
+                return ""
+
+    def value() -> object:
+        """Parse the JSON value at the position and move past it."""
+        nonlocal pos
+        skip_space()
+        while True:
+            if len(buf) - pos > _MAX_ENTRY_CHARS:
+                raise ValueError("one entry is longer than the limit")
+            try:
+                obj, end = parse.raw_decode(buf, pos)
+            except json.JSONDecodeError:
+                if fill():
+                    continue  # the value may go on in the next chunk
+                raise
+            # A number or a literal that ends at the end of the buffer may be cut short.
+            if end == len(buf) and not isinstance(obj, (str, list, dict)) and fill():
+                continue
+            pos = end
+            return obj
+
+    if skip_space() != "{":
+        raise ValueError("the JSON is not an object")
+    pos += 1
+    if skip_space() == "}":
+        pos += 1
+    else:
+        while True:
+            if skip_space() != '"':
+                raise ValueError("an object key is not a string")
+            key = value()
+            if skip_space() != ":":
+                raise ValueError("a colon is missing")
+            pos += 1
+            records = value()
+            if key == "url" and isinstance(records, str):
+                raise ValueError("the object is a record, not a dump")  # as the hook did
+            if isinstance(records, list):
+                for item in records:
+                    if isinstance(item, str):
+                        yield item
+            char = skip_space()
+            pos += 1
+            if char == "}":
+                break
+            if char != ",":
+                raise ValueError("a comma or a closing brace is missing")
+    if skip_space():
+        raise ValueError("text after the JSON object")
 
 
 # ---------------------------------------------------------------------------

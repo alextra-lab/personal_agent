@@ -509,7 +509,7 @@ async def test_a_turn_leaves_a_read_that_was_sent_to_the_primary_call(
     # The real call of the turn cancels the read, as ``_respond_local`` does.
     assert get_prefix_warm_state().cancel_warmups(SPLASH) == 1
     with pytest.raises(asyncio.CancelledError):
-        await task
+        await asyncio.wait_for(task, 2)
 
 
 @pytest.mark.asyncio
@@ -544,7 +544,7 @@ async def test_many_opens_send_one_read(env: tuple[_Env, _Server]) -> None:
     # A second tab opens the same conversation while the first read runs.
     assert await _read("open_history") == WarmupOutcome.SKIPPED_RATE_LIMITED
     server.hold.set()
-    assert await first == WarmupOutcome.SENT
+    assert await asyncio.wait_for(first, 2) == WarmupOutcome.SENT
     # A reconnect within the window sends nothing either.
     assert await _read("open_history") == WarmupOutcome.SKIPPED_RATE_LIMITED
     assert len(server.calls) == 1

@@ -1445,7 +1445,7 @@ class TestFre2032StreamedArchive:
         monkeypatch.setattr(security_module, "_ARCHIVE_CHUNK_BYTES", chunk)
         body = _zip_text(json.dumps(_MIXED_ARCHIVE))
         legacy = _legacy_urls_from_archive(body)
-        assert "http://one.example/a.exe" in legacy and "http://bare-string.example/" in legacy
+        assert {"http://one.example/a.exe", "http://bare-string.example/"} <= set(legacy)
         assert DomainGuard._urls_from_archive(body) == legacy
         assert DomainGuard._parse_urlhaus_export(body) == {
             e for u in legacy if (e := DomainGuard._blocklist_entry(u))

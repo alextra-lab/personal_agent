@@ -331,7 +331,4 @@ def test_the_prompt_does_not_say_that_the_workers_share_the_model(registry: Tool
     """FRE-2032: since FRE-2028 the role ``sub_agent`` can name another model than ``primary``."""
     text = _render(_all_names(registry))
     assert "same model as you" not in text
-    assert (
-        "Your workers can run on another model than you: the role `sub_agent` in "
-        "`config/model_roles.yaml` names it." in text
-    )
+    assert "The role `sub_agent` names the model of your workers." in text

@@ -14,7 +14,7 @@
  * activate handler evicts the previous version.
  */
 
-const CACHE_NAME = 'seshat-v98-fre-2031-fact-rounds';
+const CACHE_NAME = 'seshat-v99-fre-2034-stop-and-composer';
 
 const PRECACHE_URLS = [
   '/',

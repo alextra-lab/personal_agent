@@ -5959,12 +5959,10 @@ async def execute_task(ctx: ExecutionContext, session_manager: SessionManager) -
         authenticated=ctx.authenticated,
     )
 
-    # ADR-0076: clear any stale Stop-button flag from a prior turn so a new
-    # turn starts fresh (the flag lives on the connection, not the request).
-    if ctx.session_id:
-        from personal_agent.transport.agui.ws_endpoint import clear_cancel_flag
-
-        clear_cancel_flag(ctx.session_id)
+    # FRE-2034: the Stop flag is NOT cleared here. It was (ADR-0076), and that deleted each Stop
+    # that came after the send, between the acceptance of the request and this line. The service
+    # clears an old Stop when it accepts a request and when it starts a queued turn; `step_init`
+    # reads a Stop that came since.
 
     log.info(
         TASK_STARTED,
@@ -6909,6 +6907,13 @@ async def step_init(
     Returns:
         Next state (PLANNING or LLM_CALL).
     """
+    # FRE-2034: a Stop between the acceptance of the request and the start of the turn. The first
+    # checkpoint: nothing is loaded and no model is called. The turn ends with CANCELLED.
+    if ctx.session_id and _is_turn_cancelled(ctx.session_id):
+        await _emit_turn_cancelled(session_id=ctx.session_id, trace_id=ctx.trace_id)
+        _stop_turn_for_cancel(ctx)
+        return TaskState.SYNTHESIS
+
     # Load session and build message history
     session_message_count = 0
     messages_dropped_by_window = 0

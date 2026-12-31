@@ -60,6 +60,30 @@ const ACCEPTED_TYPE_SET = new Set(ACCEPTED_TYPES.split(','));
 const MAX_TEXTAREA_HEIGHT = 200;
 
 /**
+ * Fit the height of the draft box to its text, up to MAX_TEXTAREA_HEIGHT (FRE-2034).
+ *
+ * The box has to be set to `auto` to read how tall its text is. For that moment it has one row, the
+ * composer is shorter, and the list above it is taller. The browser then clamps the `scrollTop` of
+ * the list, which scrolls it away from where it stood, and the list does not go back by itself (the
+ * list is as tall again when the task ends, so nothing tells it). The owner saw the section above
+ * the box flicker at each character. Here the holder of the box keeps its height while the box is
+ * measured, so no layout above it changes. One helper serves the change, the paste and the restore.
+ */
+function fitTextareaHeight(el: HTMLTextAreaElement): void {
+  const holder = el.parentElement;
+  if (holder) {
+    holder.style.height = `${holder.getBoundingClientRect().height}px`;
+    holder.style.overflow = 'hidden';
+  }
+  el.style.height = 'auto';
+  el.style.height = `${Math.min(el.scrollHeight, MAX_TEXTAREA_HEIGHT)}px`;
+  if (holder) {
+    holder.style.height = '';
+    holder.style.overflow = '';
+  }
+}
+
+/**
  * Chat input bar with textarea, model picker, send button, and user-upload
  * support (FRE-369): file picker, drag-drop, paste-image.
  *
@@ -164,8 +188,7 @@ export function ChatInput({
     requestAnimationFrame(() => {
       const el = textareaRef.current;
       if (!el) return;
-      el.style.height = 'auto';
-      el.style.height = `${Math.min(el.scrollHeight, MAX_TEXTAREA_HEIGHT)}px`;
+      fitTextareaHeight(el);
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [restoreId]);
@@ -209,9 +232,7 @@ export function ChatInput({
 
   const handleChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     setText(e.target.value);
-    const el = e.target;
-    el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight, MAX_TEXTAREA_HEIGHT)}px`;
+    fitTextareaHeight(e.target);
   };
 
   const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
@@ -235,8 +256,7 @@ export function ChatInput({
     setText(newValue);
     requestAnimationFrame(() => {
       el.selectionStart = el.selectionEnd = start + plain.length;
-      el.style.height = 'auto';
-      el.style.height = `${Math.min(el.scrollHeight, MAX_TEXTAREA_HEIGHT)}px`;
+      fitTextareaHeight(el);
     });
   };
 

@@ -192,6 +192,12 @@ export interface SendMessageOptions {
   clientMsgId?: string;
   /** Completed uploads to attach to this turn (FRE-369). */
   attachments?: UploadedAttachment[];
+  /**
+   * Asked once, after the place of the send is known and just before the POST leaves (FRE-2034).
+   * `false` means that the owner pressed Stop while the send waited: no request goes out. Once the
+   * POST has left it is never aborted, because the server may already run the turn.
+   */
+  shouldSend?: () => boolean;
 }
 
 /**
@@ -268,17 +274,27 @@ export async function collectSendPlace(): ReturnType<typeof collectTurnPlace> {
  * Uses form-encoded body to match the existing FastAPI /chat/stream endpoint.
  * The backend pushes events to the WS stream identified by sessionId.
  *
+ * @returns `true` when the server accepted the message, `false` when `shouldSend` held it back and
+ *   no request went out.
  * @throws BudgetDeniedError when the backend returns 503 with a
  *   `error: "budget_denied"` payload.
  * @throws Error for any other non-2xx response.
  */
-export async function sendChatMessage(opts: SendMessageOptions): Promise<void> {
+export async function sendChatMessage(opts: SendMessageOptions): Promise<boolean> {
   // ADR-0121 §4: the selection is server-owned. We still send the client's
   // picker choice so a NEW session is established with it; the server ignores
   // it for an existing session (stored value wins). The picker's canonical
   // mutator is setSessionSelection (PATCH .../selection).
-  const { message, sessionId, primarySelection, seshatEffort, clientMsgId, attachments, visibility } =
-    opts;
+  const {
+    message,
+    sessionId,
+    primarySelection,
+    seshatEffort,
+    clientMsgId,
+    attachments,
+    visibility,
+    shouldSend,
+  } = opts;
 
   const params: Record<string, string> = { message, session_id: sessionId };
   if (primarySelection) {
@@ -304,6 +320,9 @@ export async function sendChatMessage(opts: SendMessageOptions): Promise<void> {
   if (place.clientPosition) {
     params['client_position'] = place.clientPosition;
   }
+
+  // FRE-2034: the owner pressed Stop while the place was collected. No request goes out.
+  if (shouldSend !== undefined && !shouldSend()) return false;
 
   const resp = await fetch(`${SESHAT_API}/chat/stream`, {
     method: 'POST',
@@ -336,6 +355,7 @@ export async function sendChatMessage(opts: SendMessageOptions): Promise<void> {
     }
     throw new Error(`Seshat /chat/stream returned ${resp.status}: ${resp.statusText}`);
   }
+  return true;
 }
 
 // --------------------------------------------------------------------------
@@ -397,6 +417,11 @@ export interface StreamConnection {
 export interface ConnectWebSocketOpts {
   /** Called when the WebSocket opens (initial connect or reconnect). */
   onWsConnected?: () => void;
+  /**
+   * FRE-2034: called just before each CONNECT frame leaves. The server answers the CONNECT with
+   * what it knows at that time, so the page notes what it knows at this point.
+   */
+  onConnectSend?: () => void;
   /** Called when the WebSocket closes unexpectedly (not intentional, not superseded). */
   onWsDisconnected?: () => void;
   /**
@@ -630,6 +655,7 @@ export function connectWebSocket(
           connectPayload['hidden_duration_ms'] = Date.now() - hiddenAt;
           hiddenAt = null;
         }
+        opts?.onConnectSend?.();
         ws?.send(JSON.stringify(connectPayload));
 
         // Start PING heartbeat

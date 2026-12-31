@@ -36,7 +36,13 @@ export type AGUIEventType =
   | 'PONG'
   | 'REPLAY_GAP'
   /** Terminates a reconnect's replay — "that is everything above your watermark" (FRE-1040). */
-  | 'REPLAY_COMPLETE';
+  | 'REPLAY_COMPLETE'
+  /**
+   * The server answers a Stop that finds no turn on the session (FRE-2034). Live-only, so `seq` is
+   * null. A reconnect with a watermark gets the same fact as `turn_running` on `REPLAY_COMPLETE`.
+   * An old server sends neither.
+   */
+  | 'TURN_STATE';
 
 export interface AGUIEvent {
   type: AGUIEventType;
@@ -44,6 +50,8 @@ export interface AGUIEvent {
   session_id: string;
   /** Per-session sequence number for reconnect replay. Null for PONG/REPLAY_GAP/REPLAY_COMPLETE. */
   seq: number | null;
+  /** Present on TURN_STATE events: `false` when the server runs no turn on the session. */
+  turn_running?: boolean;
   /** Present on REPLAY_GAP events — the oldest seq still available. */
   oldest_available_seq?: number;
   /** Present on tool_approval_request events. */
@@ -84,6 +92,8 @@ export interface ClientMessage {
   step?: number;
   /** Choice value (INTERRUPT_RESPONSE). */
   choice?: string;
+  /** The id of the turn that the Stop is for (USER_CANCEL, FRE-2034). An old server ignores it. */
+  client_msg_id?: string;
   /** Optional reason (APPROVAL_DECISION). */
   reason?: string;
   /** "Remember this choice" flag (CONSTRAINT_DECISION). */

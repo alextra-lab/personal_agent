@@ -197,6 +197,25 @@ class RequestTaskRegistry:
             for other in self._records.values()
         )
 
+    def has_live_for_session(self, session_id: str) -> bool:
+        """Report whether a turn of the session is running (FRE-2034).
+
+        The record exists from the moment the endpoint accepts the request, before the turn
+        registers its events, so the answer is true for the whole life of the turn.
+
+        Args:
+            session_id: The session.
+
+        Returns:
+            ``True`` when a live record of the session has a task that is not done.
+        """
+        return any(
+            record.session_id == session_id
+            and record.state == "live"
+            and (record.task is None or not record.task.done())
+            for record in self._records.values()
+        )
+
     def records(self) -> tuple[RequestTask, ...]:
         """Return every record.
 

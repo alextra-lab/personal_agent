@@ -44,7 +44,11 @@ from personal_agent.service.repositories.session_repository import SessionReposi
 from personal_agent.service.ws_ticket import consume_ws_ticket
 from personal_agent.telemetry import get_logger
 from personal_agent.transport.agui.event_buffer import SessionEventBuffer
-from personal_agent.transport.agui.turn_hold import note_card_unanswered, note_stop
+from personal_agent.transport.agui.turn_hold import (
+    note_card_unanswered,
+    note_stop,
+    note_stopped_message,
+)
 from personal_agent.transport.agui.turn_state import TurnStatusStore, turn_start_seq
 
 log = get_logger(__name__)
@@ -248,19 +252,58 @@ def get_cancel_event(session_id: str) -> asyncio.Event | None:
 def is_cancel_requested(session_id: str) -> bool:
     """Return whether the user requested cancellation for this session (ADR-0076).
 
+    FRE-2034: the event of the session answers too. A reconnect replaces the connection object
+    and its flag (the phone reconnected 0.4 s after a Stop), and the event survives it.
+
     Args:
         session_id: Session to check.
 
     Returns:
-        True if a ``USER_CANCEL`` was received on the active connection and not
-        yet cleared. False when no connection is active.
+        True if a ``USER_CANCEL`` was received and not yet cleared.
     """
     conn = _active_connections.get(session_id)
-    return conn is not None and conn.cancel_requested
+    if conn is not None and conn.cancel_requested:
+        return True
+    evt = _session_cancel_events.get(session_id)
+    return evt is not None and evt.is_set()
+
+
+def request_cancel(session_id: str) -> None:
+    """Set the cancellation flag and event of the session (ADR-0076, FRE-2034).
+
+    A ``USER_CANCEL`` does this, and so does the service for a request whose id the owner stopped
+    before the request arrived.
+
+    Args:
+        session_id: Session to stop.
+    """
+    conn = _active_connections.get(session_id)
+    if conn is not None:
+        conn.cancel_requested = True
+    _get_or_create_cancel_event(session_id).set()
+
+
+def session_has_live_turn(session_id: str) -> bool:
+    """Return whether the service runs a turn on the session (FRE-2034).
+
+    Args:
+        session_id: Session to check.
+
+    Returns:
+        True from the acceptance of a request to the end of its task.
+    """
+    from personal_agent.service.request_tasks import get_request_task_registry  # noqa: PLC0415
+
+    return bool(get_request_task_registry().has_live_for_session(session_id))
 
 
 def clear_cancel_flag(session_id: str) -> None:
-    """Reset the cancellation flag and event at the start of a new turn (ADR-0076).
+    """Reset the cancellation flag and event (ADR-0076).
+
+    FRE-2034: the service calls this when it accepts a request and when it starts a queued turn,
+    so a Stop of an earlier turn cannot reach the new one. The executor no longer calls it at its
+    start, because that deleted each Stop that came after the send. It still calls it after it
+    has sent ``CANCELLED``.
 
     Args:
         session_id: Session whose cancel flag should be cleared.
@@ -1257,6 +1300,19 @@ async def _send_attach_replay(conn: _ConnectionState) -> int | None:
     return max_sent_seq
 
 
+def _turn_state_frame(*, running: bool) -> dict[str, Any]:
+    """Build the live-only frame that says whether the service runs a turn (FRE-2034).
+
+    Args:
+        running: Whether a turn of the session runs.
+
+    Returns:
+        The frame. It has no seq, so it never moves the watermark of the client. An old app
+        has no case for the type and ignores it.
+    """
+    return {"type": "TURN_STATE", "seq": None, "turn_running": running}
+
+
 async def _sender(conn: _ConnectionState, last_seq: int, *, attach: bool = False) -> None:
     """Drain the outbound queue and send events over the WebSocket."""
     ws = conn.websocket
@@ -1328,7 +1384,22 @@ async def _sender(conn: _ConnectionState, last_seq: int, *, attach: bool = False
         # Without it the client can only guess on a timer, and advancing the
         # watermark on a guess is exactly what FRE-590 removed.
         try:
-            await ws.send_text(json.dumps({"type": "REPLAY_COMPLETE", "seq": None}))
+            # FRE-2034: `turn_running` tells the page whether the service runs a turn. A page that
+            # shows a running turn that the service does not run missed its end (another page of
+            # one browser shares the watermark and may have read the DONE). It is a new name, not
+            # `turn_in_flight`: an old app reads `turn_in_flight` as the end of an attach, and a
+            # reconnect just after a send must not touch it. Before the request of a send is
+            # accepted, "no turn" is the normal state, and the new page ignores it until it knows
+            # that its POST arrived.
+            await ws.send_text(
+                json.dumps(
+                    {
+                        "type": "REPLAY_COMPLETE",
+                        "seq": None,
+                        "turn_running": session_has_live_turn(session_id),
+                    }
+                )
+            )
         except RuntimeError:
             return
 
@@ -1634,14 +1705,24 @@ async def _receiver(conn: _ConnectionState) -> None:
                 # FRE-1997: the executor clears the flag when it has sent CANCELLED, so the end of
                 # the turn reads this stamp to know that waiting messages stay as drafts.
                 note_stop(conn.session_id)
-                conn.cancel_requested = True
-                _get_or_create_cancel_event(conn.session_id).set()
+                # FRE-2034: the app sends the id of the turn. The request of that turn may not
+                # have arrived yet; the service ends it when it does. The id belongs to the user
+                # of this connection, whom the connect verified for this session.
+                note_stopped_message(conn.user.user_id, conn.session_id, msg.get("client_msg_id"))
+                request_cancel(conn.session_id)
                 cancelled = _resolve_all_waiters_user_cancel(conn)
                 log.info(
                     "user_cancel_received",
                     session_id=conn.session_id,
                     pending_constraint_request_ids=cancelled,
                 )
+                # FRE-2034: a Stop with no turn to stop. The page may show a turn whose end it
+                # never saw, so it hears the state of the server.
+                if not cancelled and not session_has_live_turn(conn.session_id):
+                    try:
+                        conn.outbound_queue.put_nowait(_turn_state_frame(running=False))
+                    except asyncio.QueueFull:
+                        pass
             case _:
                 log.debug("ws.unknown_message_type", msg_type=msg_type, session_id=conn.session_id)
 

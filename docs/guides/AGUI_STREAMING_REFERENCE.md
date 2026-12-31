@@ -140,7 +140,7 @@ Every message is a JSON text frame with a `type` field.
 | `PING` | none | Heartbeat. The server answers with `PONG`. |
 | `APPROVAL_DECISION` or `INTERRUPT_RESPONSE` | `request_id`, `decision` | The answer to a tool approval request. An approval of a card that offers a model choice also carries `model`, the `id` that the owner chose. A message with no `model` means the card's default. A `model` that the card did not offer refuses the call. The answer to the question card of the `ask_owner` tool (FRE-1874) is an approval with `decision` `approve` and `answers`: a list with one `{"selected": [labels], "other": text or null}` object for each question, in order. The tool checks `answers` against the questions of the card. |
 | `CONSTRAINT_DECISION` | `request_id`, `decision`, `remember` (boolean) | The answer to a `CONSTRAINT_PAUSE`. An unknown `decision` is replaced by the default option. |
-| `USER_CANCEL` | none | Stops the running turn. |
+| `USER_CANCEL` | optional `client_msg_id` | Stops the running turn. The app sends the `client_msg_id` of its turn (FRE-2034). The server remembers the id for 5 minutes (at most 16 for each session, for the authenticated user), and ends a `/chat/stream` request with that id at once, with no model call. A Stop with no id (an old app) stops what runs. A Stop that finds no turn on the server gets a `TURN_STATE` message. The flag of a Stop is cleared when the server accepts a request and when it starts a queued turn, not at the start of the executor. |
 
 The server ignores a message with an unknown `type`.
 
@@ -150,7 +150,7 @@ Source: `ws_endpoint.py`, functions `_receiver`, `_receive_connect`, `_resolve_w
 
 ## Messages from the server
 
-Event messages have this shape: `{"type": "<TYPE>", "data": {...}, "session_id": "...", "seq": <integer or null>}`. The field `seq` is the Postgres sequence number of the stored event. Control messages have `"seq": null`. Six message types do not use the `data` envelope: `tool_approval_request`, `tool_approval_resolved`, `DONE`, `PONG`, `REPLAY_COMPLETE` and `REPLAY_GAP`. `tool_approval_request` also has no `session_id`. `DONE` and the control messages have no `session_id`. See the notes in the table.
+Event messages have this shape: `{"type": "<TYPE>", "data": {...}, "session_id": "...", "seq": <integer or null>}`. The field `seq` is the Postgres sequence number of the stored event. Control messages have `"seq": null`. Seven message types do not use the `data` envelope: `tool_approval_request`, `tool_approval_resolved`, `DONE`, `PONG`, `REPLAY_COMPLETE`, `REPLAY_GAP` and `TURN_STATE`. `tool_approval_request` also has no `session_id`. `DONE` and the control messages have no `session_id`. See the notes in the table.
 
 | `type` | `data` | When |
 |--------|--------|------|
@@ -170,7 +170,8 @@ Event messages have this shape: `{"type": "<TYPE>", "data": {...}, "session_id":
 | `RUN_ERROR` | `{"category", "reason", "next_step", "actions", "partial"}` | The turn failed |
 | `DONE` | none. The field `trace_id` is at the top level. | The turn is complete |
 | `PONG` | none | The answer to `PING` |
-| `REPLAY_COMPLETE` | none. The fields `seq` and, after an attach, `last_seq` and `turn_in_flight` are at the top level. | The replay is complete |
+| `REPLAY_COMPLETE` | none. The fields `seq` and, after an attach, `last_seq` and `turn_in_flight` are at the top level. After a reconnect with a watermark, `turn_running` (boolean, FRE-2034) says whether the server runs a turn on the session. An old server sends none of them. | The replay is complete |
+| `TURN_STATE` | none. The fields `seq` (null) and `turn_running` are at the top level. | The answer to a `USER_CANCEL` that found no turn (FRE-2034). A page that shows a running turn that the server knows leaves the streaming state and reads the history. An old app ignores the type. |
 | `REPLAY_GAP` | none. The field `oldest_available_seq` is at the top level. | The server no longer holds events after the client watermark |
 
 The `phase` value is one of `planning`, `synthesis`, `artifact_build`, `expansion`, `sub_agent` or `waiting_for_choice` (lower case).

@@ -1312,6 +1312,10 @@ async def _start_queued_turn(launch: TurnLaunch) -> str | None:
         # The place of the newest send: the owner is there now. A zone that no send carried falls
         # back to the zone of the turn that ended. A position is never carried over.
         batch_zone, batch_position = newest_place(batch)
+        # FRE-2034: a Stop of the turn that ended must not reach this one.
+        from personal_agent.transport.agui.ws_endpoint import clear_cancel_flag  # noqa: PLC0415
+
+        clear_cancel_flag(launch.session_id)
         try:
             get_request_task_registry().spawn(
                 _process_chat_stream_background(
@@ -3666,6 +3670,11 @@ async def _chat_impl(
             scheduler.notify_request_start()
             request_started = True
 
+        # FRE-2034: the executor no longer clears the Stop flag at its start. This path starts a
+        # turn of its own, so an old Stop of the session must not reach it.
+        from personal_agent.transport.agui.ws_endpoint import clear_cancel_flag  # noqa: PLC0415
+
+        clear_cancel_flag(str(session.session_id))
         result = await orchestrator.handle_user_request(
             session_id=str(session.session_id),
             user_message=message,
@@ -4104,6 +4113,25 @@ async def chat_stream_endpoint(
         log.info("chat_stream.refused_turn_running", session_id=session_id, trace_id=trace_id)
         raise HTTPException(status_code=409, detail="turn_running")
 
+    # FRE-2034: the request is accepted. A Stop of an earlier turn must not reach this one, so the
+    # old flag goes now, and not at the start of the executor, which would also delete a Stop that
+    # comes after this point. A Stop with the id of this request that came before it (the app
+    # shows Stop from the send, and the POST leaves later) is set again after the spawn. The
+    # turn then ends at its first checkpoint, with no model call, through the one path that
+    # releases the dedup entry and the running-turn mark and settles the waiting messages. No
+    # await lies between the check, the clear and the spawn.
+    from personal_agent.transport.agui.turn_hold import (  # noqa: PLC0415
+        is_message_stopped,
+        note_stop,
+    )
+    from personal_agent.transport.agui.ws_endpoint import (  # noqa: PLC0415
+        clear_cancel_flag,
+        request_cancel,
+    )
+
+    stopped_before_request = is_message_stopped(request_user.user_id, session_id, client_msg_id)
+    clear_cancel_flag(session_id)
+
     # ADR-0143 D1: the registry creates the turn task and nowhere else does.
     get_request_task_registry().spawn(
         _process_chat_stream_background(
@@ -4126,6 +4154,12 @@ async def chat_stream_endpoint(
         trace_id=trace_id,
         session_id=session_id,
     )
+    if stopped_before_request:
+        # The stamp of the Stop must be newer than the start of the turn (FRE-1997), so that the
+        # waiting messages stay as drafts.
+        note_stop(session_id)
+        request_cancel(session_id)
+        log.info("chat_stream.stopped_before_request", session_id=session_id, trace_id=trace_id)
 
     log.info(
         "chat_stream.launched",

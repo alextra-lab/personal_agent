@@ -561,13 +561,14 @@ describe('useAgentStream — outbound sends', () => {
     });
   });
 
-  it('sendUserCancel sends USER_CANCEL over WS', async () => {
+  it('sendUserCancel sends USER_CANCEL over WS with the id of the turn (FRE-2034)', async () => {
     const hook = renderHook(() => useAgentStream());
     await startTurn(hook);
 
     act(() => { hook.result.current.sendUserCancel(); });
 
-    expect(mockSend).toHaveBeenCalledWith({ type: 'USER_CANCEL' });
+    // The id is the `client_msg_id` of the send (the mocked uuid here).
+    expect(mockSend).toHaveBeenCalledWith({ type: 'USER_CANCEL', client_msg_id: 'test-uuid' });
   });
 
   it('sendDevJobBudgetDecision sends the job, the step and the decision, and no amount', async () => {

@@ -16,8 +16,11 @@ import httpx
 import pytest
 from pydantic import SecretStr
 
+from personal_agent.brainstem.mode_manager import ModeManager
+from personal_agent.config.governance_loader import load_governance_config
 from personal_agent.telemetry.trace import TraceContext
-from personal_agent.tools.executor import ToolExecutionError
+from personal_agent.tools.executor import ToolExecutionError, ToolExecutionLayer
+from personal_agent.tools.registry import ToolRegistry
 from personal_agent.tools.web import (
     BRAVE_LLM_CONTEXT_URL,
     EXA_SEARCH_URL,
@@ -30,9 +33,11 @@ from personal_agent.tools.web import (
     merge_hits,
     normalize_url,
     resolve_category,
+    search_for_fact_check,
     web_search_executor,
     web_search_tool,
 )
+from tests._helpers.permissions import use_rules
 
 _CTX = TraceContext.new_trace()
 
@@ -116,12 +121,13 @@ def test_web_search_tool_definition() -> None:
     assert [p.name for p in web_search_tool.parameters] == [
         "query",
         "categories",
-        "size",
         "time_range",
     ]
     assert [p.name for p in web_search_tool.parameters if p.required] == ["query"]
-    size = next(p for p in web_search_tool.parameters if p.name == "size")
-    assert size.json_schema == {"type": "string", "enum": ["brief", "full"]}
+    # FRE-2035: no size option, and no text that names one.
+    texts = [web_search_tool.description, web_search_tool.truncation_next_action or ""]
+    texts += [p.description for p in web_search_tool.parameters]
+    assert not [t for t in texts if "brief" in t.lower() or "size" in t.lower() or "'full'" in t]
 
 
 def test_web_search_description_states_when_to_reach_for_it() -> None:
@@ -206,35 +212,70 @@ def test_merge_interleaves_by_rank_and_keeps_the_first_duplicate() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("size", "num", "chars", "tokens"),
-    [(None, 10, 800, 2048), ("brief", 10, 800, 2048), ("full", 10, 2000, 8192)],
-)
-async def test_size_sends_the_configured_sizes(
-    keys: None, size: str | None, num: int, chars: int, tokens: int
-) -> None:
-    """AC-2: brief (the default) and full send the owner's sizes to both providers."""
+async def test_a_model_search_sends_the_brief_sizes(keys: None) -> None:
+    """FRE-2035: every search of a model sends the brief sizes to both providers."""
     providers = _Providers()
-    kwargs = {} if size is None else {"size": size}
 
-    result = await _search(providers, **kwargs)
+    result = await _search(providers)
 
-    assert providers.exa_body["numResults"] == num
-    assert providers.exa_body["contents"] == {"highlights": {"maxCharacters": chars}}
-    assert providers.brave_params["maximum_number_of_tokens"] == str(tokens)
+    assert providers.exa_body["numResults"] == 10
+    assert providers.exa_body["contents"] == {"highlights": {"maxCharacters": 800}}
+    assert providers.brave_params["maximum_number_of_tokens"] == "2048"
     assert providers.brave_params["count"] == "20"
-    assert result["size"] == (size or "brief")
+    assert result["size"] == "brief"
+
+
+@pytest.mark.asyncio
+async def test_a_call_that_still_names_full_gets_brief(
+    keys: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """FRE-2035: an old conversation shows calls with size='full', and a model can copy them."""
+    use_rules(monkeypatch, allow=["web_search"])
+    registry = ToolRegistry()
+    registry.register(web_search_tool, web_search_executor)
+    governance = load_governance_config()
+    layer = ToolExecutionLayer(
+        registry=registry,
+        governance_config=governance,
+        mode_manager=ModeManager(governance_config=governance),
+    )
+    providers = _Providers()
+    with (
+        patch("personal_agent.tools.web.create_guarded_http_client", providers.client),
+        patch("personal_agent.tools.web.record_vendor_cost", AsyncMock()),
+    ):
+        result = await layer.execute_tool(
+            "web_search", {"query": "paris temperature", "size": "full"}, _CTX
+        )
+
+    assert result.success, result.error
+    assert providers.exa_body["contents"] == {"highlights": {"maxCharacters": 800}}
+    assert providers.brave_params["maximum_number_of_tokens"] == "2048"
+
+
+@pytest.mark.asyncio
+async def test_the_facts_check_keeps_the_full_sizes(keys: None) -> None:
+    """FRE-2035: the facts check still sends the full sizes."""
+    providers = _Providers()
+    with (
+        patch("personal_agent.tools.web.create_guarded_http_client", providers.client),
+        patch("personal_agent.tools.web.record_vendor_cost", AsyncMock()),
+    ):
+        await search_for_fact_check("q", ctx=_CTX)
+
+    assert providers.exa_body["contents"] == {"highlights": {"maxCharacters": 2000}}
+    assert providers.brave_params["maximum_number_of_tokens"] == "8192"
 
 
 @pytest.mark.asyncio
 async def test_size_values_come_from_settings(keys: None, monkeypatch: pytest.MonkeyPatch) -> None:
     """AC-2: the sizes are settings, not constants."""
-    monkeypatch.setattr("personal_agent.tools.web.settings.web_search_full_exa_num_results", 7)
-    monkeypatch.setattr("personal_agent.tools.web.settings.web_search_full_exa_max_characters", 99)
-    monkeypatch.setattr("personal_agent.tools.web.settings.web_search_full_brave_max_tokens", 1234)
+    monkeypatch.setattr("personal_agent.tools.web.settings.web_search_brief_exa_num_results", 7)
+    monkeypatch.setattr("personal_agent.tools.web.settings.web_search_brief_exa_max_characters", 99)
+    monkeypatch.setattr("personal_agent.tools.web.settings.web_search_brief_brave_max_tokens", 1234)
     providers = _Providers()
 
-    await _search(providers, size="full")
+    await _search(providers)
 
     assert providers.exa_body["numResults"] == 7
     assert providers.exa_body["contents"]["highlights"]["maxCharacters"] == 99
@@ -602,10 +643,10 @@ def _logged(mock_log: object, event: str) -> dict:
 async def test_fre1770_ac1_started_and_completed_carry_size(keys: None) -> None:
     """AC-1: both events carry the resolved size."""
     with patch("personal_agent.tools.web.log") as mock_log:
-        await _search(_Providers(), size="full")
+        await _search(_Providers())
 
-    assert _logged(mock_log, "web_search_started")["size"] == "full"
-    assert _logged(mock_log, "web_search_completed")["size"] == "full"
+    assert _logged(mock_log, "web_search_started")["size"] == "brief"
+    assert _logged(mock_log, "web_search_completed")["size"] == "brief"
 
 
 @pytest.mark.asyncio

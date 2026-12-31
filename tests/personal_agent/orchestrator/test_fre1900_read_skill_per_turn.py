@@ -31,6 +31,7 @@ from personal_agent.orchestrator.sub_agent import _build_tool_defs
 from personal_agent.orchestrator.types import ExecutionContext, TaskState
 from personal_agent.telemetry.trace import TraceContext
 from personal_agent.tools.registry import ToolRegistry
+from personal_agent.tools.web import with_glimmer_size_text
 from tests.personal_agent.orchestrator import test_fre1900_probe_delivery as delivery
 from tests.personal_agent.orchestrator import test_memory_state_line as base
 
@@ -151,8 +152,11 @@ def test_the_owner_tool_list_and_read_skill_are_byte_identical_to_main_before(
     assert json.dumps(owner, sort_keys=True, ensure_ascii=False) == json.dumps(
         expected["read_skill"], sort_keys=True, ensure_ascii=False
     )
-    # No other tool is touched: the list is the registry's own.
-    assert tools == registry.get_tool_definitions_for_llm(mode=Mode.NORMAL, revealed=())
+    # No other tool is touched: the list is the registry's own, with Glimmer's size paragraph
+    # in web_search (FRE-2036, the bound primary is Glimmer).
+    assert tools == with_glimmer_size_text(
+        registry.get_tool_definitions_for_llm(mode=Mode.NORMAL, revealed=())
+    )
 
 
 @pytest.mark.asyncio

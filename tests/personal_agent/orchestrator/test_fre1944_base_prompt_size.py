@@ -74,7 +74,10 @@ from personal_agent.tools.types import ToolDefinition, ToolParameter, ToolResult
 # Both together (FRE-2015 outline skill, 168; FRE-2006 pictures skill, 152) measure 62,759, so the limit is 62,762.
 # FRE-2032: a false sentence on the workers became a true one that is 11 characters longer. Measured 62,770, so the
 # limit is 62,773.
-LIMIT_CHARS = 62_773
+# FRE-2036 (owner-approved): the `size` option of `web_search` returns for the main model, with the tested
+# text word for word: the size paragraph, the `size` property and the example. 591 characters (about 152
+# tokens) on every owner call. Measured 63,364, so the limit is 63,364.
+LIMIT_CHARS = 63_364
 
 # Measured on 2026-12-22 (FRE-1944): the production configuration (this start without
 # ``expand_tool_result``, 61,318 characters) over the 15,652 input tokens of the owner's first call

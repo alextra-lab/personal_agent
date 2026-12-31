@@ -829,33 +829,53 @@ class AppConfig(BaseSettings):
         default=10,
         ge=1,
         le=100,
-        description="Exa numResults of a size='brief' web_search (FRE-1766)",
+        description=(
+            "Exa numResults of a brief web_search: the default size, and the only size of a "
+            "helper (FRE-1766, FRE-2036)"
+        ),
     )
     web_search_brief_exa_max_characters: int = Field(
         default=800,
         ge=1,
-        description="Exa highlights maxCharacters of a size='brief' web_search (FRE-1766)",
+        description=(
+            "Exa highlights maxCharacters of a brief web_search: the default size, and the only "
+            "size of a helper (FRE-1766, FRE-2036)"
+        ),
     )
     web_search_brief_brave_max_tokens: int = Field(
         default=2048,
         ge=1,
-        description="Brave maximum_number_of_tokens of a size='brief' web_search (FRE-1766)",
+        description=(
+            "Brave maximum_number_of_tokens of a brief web_search: the default size, and the "
+            "only size of a helper (FRE-1766, FRE-2036)"
+        ),
     )
     web_search_full_exa_num_results: int = Field(
         default=10,
         ge=1,
         le=100,
-        description="Exa numResults of a size='full' web_search (FRE-1766)",
+        description=(
+            "Exa numResults of a full web_search: the main model may ask for it, at most twice "
+            "for each turn, and the facts check always uses it (FRE-1766, FRE-2036)"
+        ),
     )
     web_search_full_exa_max_characters: int = Field(
         default=2000,
         ge=1,
-        description="Exa highlights maxCharacters of a size='full' web_search (FRE-1766)",
+        description=(
+            "Exa highlights maxCharacters of a full web_search: the main model may ask for it, "
+            "at most twice for each turn, and the facts check always uses it (FRE-1766, "
+            "FRE-2036)"
+        ),
     )
     web_search_full_brave_max_tokens: int = Field(
         default=8192,
         ge=1,
-        description="Brave maximum_number_of_tokens of a size='full' web_search (FRE-1766)",
+        description=(
+            "Brave maximum_number_of_tokens of a full web_search: the main model may ask for it, "
+            "at most twice for each turn, and the facts check always uses it (FRE-1766, "
+            "FRE-2036)"
+        ),
     )
     web_search_monthly_budget_usd: float = Field(
         default=10.0,

@@ -250,7 +250,7 @@ when each assistant message carries the same `reasoning_content`, `content` and 
 every later request. The orchestrator keeps the `reasoning_content` of each round in the turn,
 and the sent form of the stored exchanges (FRE-1990) keeps it across turns, with no key that
 depends on the dialect. `tests/personal_agent/llm_client/test_glimmer_dialect.py` sends the messages of two real
-orchestrator turns through the real client and compares the serialized wire messages. Three
+orchestrator turns through the real client and compares the serialized wire messages. Four
 things still move the prefix, and none is a defect of the replay:
 
 * The template writes `Reasoning strength: N` (low 8, medium 32, high 256) into the system
@@ -261,6 +261,13 @@ things still move the prefix, and none is a defect of the replay:
   after midnight on the Mac misses the cache once, for every conversation.
 * A result that the history evicts loses the reasoning of its call (FRE-1990); the bytes change
   once, at the eviction, and stay the same after it.
+* A `web_search` call of an earlier turn that asked for `size` full shows no `size` to the model (FRE-2036,
+  `session_history._render_exchange`); the stored message keeps it. Glimmer copies its older calls, so a
+  `size="full"` in the history makes it ask for full again. A call with `size="brief"` keeps its stored text
+  byte for byte, because Glimmer writes it often. The rule is a pure function of the stored text, so every later
+  turn and the early read send the same bytes. A turn that asked for full sent that call with `size`, and the
+  next request reads it without: the cache of the server holds up to that call and the text after it is read
+  again, once. A turn with brief calls only has no such break.
 
 **The client builds this block from the dialect, not from placement (ADR-0145 D3a,
 FRE-1440).** `_dialect_params` in `llm_client/litellm_client.py` is the single builder for

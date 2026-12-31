@@ -49,6 +49,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID, uuid4
 
 from personal_agent.config import settings
+from personal_agent.config.selection import reset_current_selection, set_current_selection
 from personal_agent.config.seshat_effort import EffortLevel, effort_spec, mode_for_spec
 from personal_agent.llm_client.prefix_warm_state import get_prefix_warm_state
 from personal_agent.owner_context import bind_owner_turn, is_owner_email, reset_owner_turn
@@ -288,6 +289,7 @@ async def warm_primary_prefix(
         email=email,
         display_name=display_name,
         trace_id=trace_id,
+        selection=selection,
     )
 
     # Re-check all four: the awaits above let a call or another warm-up start. No await sits
@@ -399,6 +401,7 @@ async def _build_start(
     display_name: str | None,
     trace_id: str,
     with_revealed_tools: bool = False,
+    selection: str | None = None,
 ) -> tuple[list[dict[str, Any]], str, str]:
     """Build the tools and the static system prompt of a turn, as a turn builds them.
 
@@ -415,6 +418,10 @@ async def _build_start(
         with_revealed_tools: Read the tools that the session revealed and list them after the
             base tools, as a turn does (``ctx.revealed_tools``). A conversation read sets it. A
             session with no history has revealed none.
+        selection: The primary deployment that the session selected, or ``None`` for the role's
+            binding (or for a caller that already bound the selection). The text of ``web_search``
+            names Glimmer's reading speed for Glimmer only (FRE-2036), so the tool array is built
+            for the primary of the session, as a turn builds it.
 
     Returns:
         ``(tools, system_prompt, operator_stanza)``. The stanza is empty when none was resolved.
@@ -451,6 +458,7 @@ async def _build_start(
         ctx.revealed_tools = await _load_revealed_tools(ctx)
     registry = get_default_registry()
     owner_token = bind_owner_turn(is_owner_email(email))
+    selection_token = set_current_selection({"primary": selection}) if selection else None
     try:
         tools = primary_tool_definitions(registry, ctx.mode, ctx.revealed_tools)
         tool_names = prompt_tool_names(registry, ctx.mode)
@@ -464,6 +472,8 @@ async def _build_start(
             tool_names=tool_names,
         )
     finally:
+        if selection_token is not None:
+            reset_current_selection(selection_token)
         reset_owner_turn(owner_token)
     return tools, system_prompt, ctx.operator_stanza
 

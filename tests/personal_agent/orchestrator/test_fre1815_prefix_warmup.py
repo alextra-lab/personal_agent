@@ -16,6 +16,7 @@ from uuid import uuid4
 import pytest
 
 from personal_agent.config import settings
+from personal_agent.config.selection import reset_current_selection, set_current_selection
 from personal_agent.governance.models import Mode
 from personal_agent.llm_client.litellm_client import LiteLLMClient, PrefillResult
 from personal_agent.llm_client.prefix_warm_state import (
@@ -145,10 +146,14 @@ async def test_warmup_prefix_matches_a_real_turns_prefix(recorder: _Recorder) ->
     # FRE-2007: the warm-up builds the owner's prefix, so the real turn is the owner's turn. Another
     # identity gets a smaller tool array and its own prefix.
     owner_token = bind_owner_turn(True)
+    # FRE-2036: a turn runs under the selection of its session, as the gateway sets it, and the text of
+    # ``web_search`` depends on the primary. The warm-up of the session builds it for the same key.
+    selection_token = set_current_selection({"primary": _DEPLOYMENT})
     try:
         with patch("personal_agent.llm_client.factory.get_llm_client", return_value=mock_client):
             await execute_task_safe(ctx, manager)
     finally:
+        reset_current_selection(selection_token)
         reset_owner_turn(owner_token)
     real = mock_client.respond.call_args_list[0].kwargs
 

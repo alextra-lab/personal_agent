@@ -36,6 +36,7 @@ from personal_agent.orchestrator.prompt_prefix import (
 from personal_agent.orchestrator.prompts import SKILLS_HEADER_PROMPT
 from personal_agent.orchestrator.skills import assemble_skill_catalog, skills_for_tools
 from personal_agent.tools.registry import ToolRegistry
+from personal_agent.tools.web import with_glimmer_size_text
 from tests.personal_agent.orchestrator import test_memory_state_line as base
 
 _FIXTURE = Path(__file__).parent / "fixtures" / "fre1900_owner_messages_before.json"
@@ -324,7 +325,11 @@ def test_the_owner_web_search_description_is_the_registered_one(registry: ToolRe
         for t in primary_tool_definitions(registry, Mode.NORMAL, ())
         if t["function"]["name"] == "web_search"
     )
-    assert owner["function"]["description"] == registered
+    # FRE-2036: the bound primary is Glimmer, so the size paragraph is its own. Nothing else differs.
+    [glimmer] = with_glimmer_size_text(
+        [{"function": {"name": "web_search", "description": registered}}]
+    )
+    assert owner["function"]["description"] == glimmer["function"]["description"]
     probe = next(
         t
         for t in primary_tool_definitions(registry, Mode.NORMAL, (), _probe_tools())

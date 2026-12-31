@@ -49,6 +49,7 @@ from personal_agent.tools.executor import ToolExecutionLayer
 from personal_agent.tools.primitives.run_python import run_python_tool
 from personal_agent.tools.registry import ToolRegistry
 from personal_agent.tools.types import ToolDefinition, ToolResult
+from personal_agent.tools.web import with_glimmer_size_text
 
 #: The tools that only the owner's turn holds. Each one reaches text of another user, with the
 #: reason: the table of FRE-2007 (the PR body has the same table).
@@ -257,7 +258,8 @@ def test_the_first_call_of_the_owner_is_unchanged(registry: ToolRegistry) -> Non
     finally:
         reset_owner_turn(token)
     assert catalog is None
-    assert definitions == listing
+    # FRE-2036: web_search has Glimmer's size paragraph, because the bound primary is Glimmer.
+    assert definitions == with_glimmer_size_text(listing)
     held = {d["function"]["name"] for d in definitions}
     skill_provided = {"search_logs", "measure_model_latency", "probe_services"}
     assert set(CLOSED) - skill_provided <= held

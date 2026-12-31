@@ -16,11 +16,8 @@ import httpx
 import pytest
 from pydantic import SecretStr
 
-from personal_agent.brainstem.mode_manager import ModeManager
-from personal_agent.config.governance_loader import load_governance_config
 from personal_agent.telemetry.trace import TraceContext
-from personal_agent.tools.executor import ToolExecutionError, ToolExecutionLayer
-from personal_agent.tools.registry import ToolRegistry
+from personal_agent.tools.executor import ToolExecutionError
 from personal_agent.tools.web import (
     BRAVE_LLM_CONTEXT_URL,
     EXA_SEARCH_URL,
@@ -40,7 +37,6 @@ from personal_agent.tools.web import (
     web_search_executor,
     web_search_tool,
 )
-from tests._helpers.permissions import use_rules
 
 _CTX = TraceContext.new_trace()
 
@@ -124,13 +120,10 @@ def test_web_search_tool_definition() -> None:
     assert [p.name for p in web_search_tool.parameters] == [
         "query",
         "categories",
+        "size",
         "time_range",
     ]
     assert [p.name for p in web_search_tool.parameters if p.required] == ["query"]
-    # FRE-2035: no size option, and no text that names one.
-    texts = [web_search_tool.description, web_search_tool.truncation_next_action or ""]
-    texts += [p.description for p in web_search_tool.parameters]
-    assert not [t for t in texts if "brief" in t.lower() or "size" in t.lower() or "'full'" in t]
 
 
 def test_web_search_description_states_when_to_reach_for_it() -> None:
@@ -225,35 +218,7 @@ async def test_a_model_search_sends_the_brief_sizes(keys: None) -> None:
     assert providers.exa_body["contents"] == {"highlights": {"maxCharacters": 800}}
     assert providers.brave_params["maximum_number_of_tokens"] == "2048"
     assert providers.brave_params["count"] == "20"
-    assert result["size"] == "brief"
-
-
-@pytest.mark.asyncio
-async def test_a_call_that_still_names_full_gets_brief(
-    keys: None, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """FRE-2035: an old conversation shows calls with size='full', and a model can copy them."""
-    use_rules(monkeypatch, allow=["web_search"])
-    registry = ToolRegistry()
-    registry.register(web_search_tool, web_search_executor)
-    governance = load_governance_config()
-    layer = ToolExecutionLayer(
-        registry=registry,
-        governance_config=governance,
-        mode_manager=ModeManager(governance_config=governance),
-    )
-    providers = _Providers()
-    with (
-        patch("personal_agent.tools.web.create_guarded_http_client", providers.client),
-        patch("personal_agent.tools.web.record_vendor_cost", AsyncMock()),
-    ):
-        result = await layer.execute_tool(
-            "web_search", {"query": "paris temperature", "size": "full"}, _CTX
-        )
-
-    assert result.success, result.error
-    assert providers.exa_body["contents"] == {"highlights": {"maxCharacters": 800}}
-    assert providers.brave_params["maximum_number_of_tokens"] == "2048"
+    assert "size" not in result
 
 
 @pytest.mark.asyncio

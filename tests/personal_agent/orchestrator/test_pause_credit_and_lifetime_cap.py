@@ -120,7 +120,7 @@ class TestCreditablePauseLimit:
         assert ctx.pause_count == 4
         # 3 credited pauses at ~0.2s each; the 4th must not be credited.
         assert ctx.credited_pause_seconds == pytest.approx(0.6, abs=0.15)
-        assert ctx.credited_pause_seconds < 0.8 - 0.15  # would be ~0.8 if all 4 credited
+        assert ctx.credited_pause_seconds < 0.8 - 0.05  # at least 0.8 if all 4 credited
 
     async def test_limit_is_turn_wide_not_per_constraint(
         self, monkeypatch: pytest.MonkeyPatch

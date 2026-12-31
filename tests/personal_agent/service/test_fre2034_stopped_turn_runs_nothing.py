@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -29,7 +30,10 @@ async def _fake_db_session(_db: MagicMock) -> AsyncIterator[MagicMock]:
 
 
 @pytest.fixture(autouse=True)
-def _clean() -> Iterator[None]:
+def _clean(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    # The real orchestrator writes a capture of the turn. In the real folder, the backfill of a
+    # later test finds that file and indexes it.
+    monkeypatch.setattr("personal_agent.captains_log.capture._get_captures_dir", lambda: tmp_path)
     yield
     ws_endpoint._session_cancel_events.clear()
     for key in list(ws_endpoint._active_connections):

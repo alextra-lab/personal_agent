@@ -304,6 +304,30 @@ export interface UseAgentStreamReturn {
 // --------------------------------------------------------------------------
 
 /**
+ * FRE-2034: the facts of one turn that the page shows, for Stop and for the recovery.
+ *
+ * A send makes one with its id. A turn that the server started (an attach, the queue) has an empty
+ * id and no POST. `accepted`: the server knows the turn (the POST was accepted, or the server
+ * started it). `pending`/`left`: the send waits for its POST / the POST has left (from then on a
+ * Stop cannot hold it back). `stopped`: a Stop came before the POST left. `unsentStop`: a Stop whose
+ * frame found the socket closed.
+ */
+interface TurnState {
+  id: string;
+  sessionId: string;
+  stopped: boolean;
+  left: boolean;
+  pending: boolean;
+  accepted: boolean;
+  unsentStop: boolean;
+}
+
+/** A turn that the server runs and that this page did not send. */
+function serverTurn(sessionId: string, accepted: boolean): TurnState {
+  return { id: '', sessionId, stopped: false, left: true, pending: false, accepted, unsentStop: false };
+}
+
+/**
  * React hook that manages the full AG-UI streaming lifecycle over WebSocket.
  *
  * Handles:
@@ -425,21 +449,16 @@ export function useAgentStream(
   // runs. A DONE of an older turn can still be in the session queue of the server when this turn
   // starts, and it reaches the socket in front of the new events. It names another trace id.
   const queuedTraceRef = useRef('');
-  // FRE-2034: the facts of the send that the page shows, for Stop and for the recovery.
-  // The id of the turn (`client_msg_id`). A Stop carries it, so the server can drop a request
-  // that arrives after the Stop.
-  const turnClientMsgIdRef = useRef('');
-  // The server knows the turn that the page shows: the POST was accepted, or the server started
-  // the turn itself (a queued message), or an attach found it running. Before that, "the server
-  // has no turn" is the normal state of a send that is still on its way.
-  const turnAcceptedRef = useRef(false);
-  // The send waits for its POST (the place step, the network). `postLeftRef` is true once the POST
-  // has left: from then on Stop cannot hold it back, and the server ends the turn.
-  const postPendingRef = useRef(false);
-  const postLeftRef = useRef(false);
-  const stopRequestedRef = useRef(false);
-  // A Stop whose frame found the socket closed. It goes out when the socket returns.
-  const unsentStopRef = useRef(false);
+  // FRE-2034: the facts of the send that the page shows, for Stop and for the recovery. They
+  // belong to one send: a later send, or a switch of the session, must not change what an earlier
+  // send does (its `shouldSend` holds its own object). The ref names the send that the page shows.
+  const currentSendRef = useRef<TurnState | null>(null);
+  // Whether the turn was known to the server when the last CONNECT left, and when the last Stop
+  // left. The server computes `turn_running` at that time. Two connections carry the POST and the
+  // CONNECT, so an answer of "no turn" can arrive after the answer of the POST. It counts only
+  // when the turn was already accepted at the time the question left.
+  const connectAcceptedRef = useRef(false);
+  const stopAcceptedRef = useRef(false);
 
   // FRE-675: synchronous mirror of `thinking`, so a delta appends to the latest text
   // and a clear costs no state update when nothing shows.
@@ -575,12 +594,12 @@ export function useAgentStream(
    * normal state of a send on its way, so nothing happens.
    */
   const endTurnTheServerDoesNotRun = useCallback(() => {
-    if (!isStreamingRef.current || !turnAcceptedRef.current) return;
+    if (!isStreamingRef.current || currentSendRef.current?.accepted !== true) return;
     clearThinking();
     currentContentRef.current = '';
     currentTurnTraceIdRef.current = '';
     queuedTraceRef.current = '';
-    turnAcceptedRef.current = false;
+    currentSendRef.current.accepted = false;
     isStreamingRef.current = false; // FRE-236: keep ref in sync
     setIsStreaming(false);
     setIsReconnecting(false);
@@ -899,8 +918,7 @@ export function useAgentStream(
             currentContentRef.current = '';
             currentTurnTraceIdRef.current = '';
             queuedTraceRef.current = turn.traceId;
-            turnAcceptedRef.current = true; // FRE-2034: the server started this turn itself
-            turnClientMsgIdRef.current = '';
+            currentSendRef.current = serverTurn(ownerSessionId, true); // FRE-2034: the server started it
             setMessages((prev) => {
               const last = prev[prev.length - 1];
               // A history that was read while the turn ran already holds the message.
@@ -981,7 +999,7 @@ export function useAgentStream(
       }
 
       case 'CANCELLED': {
-        turnAcceptedRef.current = false; // FRE-2034
+        if (currentSendRef.current !== null) currentSendRef.current.accepted = false; // FRE-2034
         clearThinking();
         setCancelled(true);
         setPendingConstraints([]);
@@ -1144,8 +1162,10 @@ export function useAgentStream(
         // send, before the server stored the user message) must not touch anything.
         // FRE-2034: a reconnect with a watermark carries `turn_running` (a new name: an old app
         // reads `turn_in_flight` as the end of an attach).
+        // It counts only when the turn was known to the server when this CONNECT left: the answer
+        // can be older than the POST, which went on another connection.
         if ((event as { turn_running?: unknown }).turn_running === false) {
-          endTurnTheServerDoesNotRun();
+          if (connectAcceptedRef.current) endTurnTheServerDoesNotRun();
           break;
         }
         const inFlight = (event as { turn_in_flight?: unknown }).turn_in_flight;
@@ -1153,7 +1173,13 @@ export function useAgentStream(
         if (inFlight) {
           // A turn still running keeps the live footer and the Stop button up until
           // its own DONE.
-          turnAcceptedRef.current = true; // FRE-2034
+          // A send that waits for its POST learns that the turn runs; else the turn is the server's.
+          const shown = currentSendRef.current;
+          if (shown !== null && shown.sessionId === ownerSessionId && shown.pending) {
+            shown.accepted = true;
+          } else {
+            currentSendRef.current = serverTurn(ownerSessionId, true);
+          }
           isStreamingRef.current = true; // FRE-236: keep ref in sync
           setIsStreaming(true);
         } else if (messagesRef.current[messagesRef.current.length - 1]?.role === 'user') {
@@ -1166,7 +1192,10 @@ export function useAgentStream(
 
       case 'TURN_STATE': {
         // FRE-2034: the server answers a Stop that found no turn. An old server never sends it.
-        if ((event as { turn_running?: unknown }).turn_running === false) endTurnTheServerDoesNotRun();
+        // It counts only when the turn was known to the server when the Stop left.
+        if ((event as { turn_running?: unknown }).turn_running === false && stopAcceptedRef.current) {
+          endTurnTheServerDoesNotRun();
+        }
         break;
       }
 
@@ -1186,7 +1215,7 @@ export function useAgentStream(
           break;
         }
         queuedTraceRef.current = '';
-        turnAcceptedRef.current = false; // FRE-2034
+        if (currentSendRef.current !== null) currentSendRef.current.accepted = false; // FRE-2034
         clearThinking();
         isStreamingRef.current = false; // FRE-236: keep ref in sync
         setIsStreaming(false);
@@ -1280,14 +1309,22 @@ export function useAgentStream(
   // --------------------------------------------------------------------------
 
   // FRE-2034: a Stop that found the socket closed goes out when the socket returns.
+  const noteConnectSend = useCallback((sessionId: string): void => {
+    const shown = currentSendRef.current;
+    connectAcceptedRef.current = shown?.sessionId === sessionId && shown.accepted;
+  }, []);
+
   const flushUnsentStop = useCallback((): void => {
-    if (!unsentStopRef.current) return;
-    const id = turnClientMsgIdRef.current;
+    const turn = currentSendRef.current;
+    // The Stop belongs to the turn of the session that the page shows. A switch of the session
+    // leaves it behind: it must not stop the turn of another conversation.
+    if (turn === null || !turn.unsentStop || turn.sessionId !== currentSessionRef.current) return;
+    stopAcceptedRef.current = turn.accepted; // before the frame leaves, as in `sendUserCancel`
     const left = streamRef.current?.send({
       type: 'USER_CANCEL',
-      ...(id !== '' ? { client_msg_id: id } : {}),
+      ...(turn.id !== '' ? { client_msg_id: turn.id } : {}),
     });
-    if (left === true) unsentStopRef.current = false;
+    if (left === true) turn.unsentStop = false;
   }, []);
 
   const sendMessage = useCallback(
@@ -1317,12 +1354,16 @@ export function useAgentStream(
       // FRE-2034: the id of this turn exists from the send, not from the POST. A Stop in the gap
       // between the two carries it, and the server drops a request with that id.
       const clientMsgId = generateUUID();
-      turnClientMsgIdRef.current = clientMsgId;
-      turnAcceptedRef.current = false;
-      postPendingRef.current = true;
-      postLeftRef.current = false;
-      stopRequestedRef.current = false;
-      unsentStopRef.current = false;
+      const send: TurnState = {
+        id: clientMsgId,
+        sessionId,
+        stopped: false,
+        left: false,
+        pending: true,
+        accepted: false,
+        unsentStop: false,
+      };
+      currentSendRef.current = send;
 
       // Optimistically add the user message.
       const userMessage: ChatMessage = {
@@ -1382,6 +1423,8 @@ export function useAgentStream(
             }
           },
           // FRE-236: clear isReconnecting when WS (re)connects.
+          // The CONNECT leaves now. See `connectAcceptedRef`.
+          onConnectSend: () => noteConnectSend(sessionId),
           onWsConnected: () => {
             setIsReconnecting(false);
             queueSinkRef.current?.onRefresh();
@@ -1406,18 +1449,16 @@ export function useAgentStream(
           // holds the request back. After this call returns true the POST goes, and Stop cannot
           // take it back: the server ends the turn.
           shouldSend: () => {
-            if (stopRequestedRef.current) return false;
-            postLeftRef.current = true;
+            if (send.stopped) return false;
+            send.left = true;
             return true;
           },
         });
-        if (turnClientMsgIdRef.current === clientMsgId) {
-          postPendingRef.current = false;
-          // `false`: Stop held the request back. The page left the streaming state at the Stop.
-          if (sent !== false) turnAcceptedRef.current = true;
-        }
+        send.pending = false;
+        // `false`: Stop held the request back. The page left the streaming state at the Stop.
+        if (sent !== false) send.accepted = true;
       } catch (err) {
-        if (turnClientMsgIdRef.current === clientMsgId) postPendingRef.current = false;
+        send.pending = false;
         // FRE-1414: the POST can reject well after a later sendMessage() for
         // a different session has become current — closing "the" streamRef
         // and mutating isStreaming/messages here unconditionally would tear
@@ -1428,8 +1469,8 @@ export function useAgentStream(
           // queue began). The server stored nothing. The message leaves the transcript, goes to
           // the queue, and the stream stays as it is: the running turn ends with its own DONE.
           setMessages((prev) => prev.filter((m) => m.id !== userMessage.id));
-          turnAcceptedRef.current = true; // FRE-2034: a turn runs on the server
-          turnClientMsgIdRef.current = '';
+          // FRE-2034: a turn runs on the server, and it is not this send.
+          currentSendRef.current = serverTurn(sessionId, true);
           queueSinkRef.current?.onTurnRunning(text, attachments ?? []);
           return;
         }
@@ -1460,7 +1501,7 @@ export function useAgentStream(
         return;
       }
     },
-    [handleEvent, updatePhases, updateTools, commitTurnStatus, clearThinking, flushUnsentStop],
+    [handleEvent, updatePhases, updateTools, commitTurnStatus, clearThinking, flushUnsentStop, noteConnectSend],
   );
 
   // FRE-1414: close/detach a stream left open for a session the caller has
@@ -1485,6 +1526,7 @@ export function useAgentStream(
     streamRef.current.close();
     streamRef.current = null;
     currentSessionRef.current = '';
+    currentSendRef.current = null; // FRE-2034: the facts of a send stay with that send
     currentTurnTraceIdRef.current = '';
     isStreamingRef.current = false;
     setIsStreaming(false);
@@ -1535,6 +1577,8 @@ export function useAgentStream(
           onWsDisconnected: () => {
             if (isStreamingRef.current) setIsReconnecting(true);
           },
+          // The CONNECT leaves now. See `connectAcceptedRef`.
+          onConnectSend: () => noteConnectSend(sessionId),
           onWsConnected: () => {
             setIsReconnecting(false);
             queueSinkRef.current?.onRefresh();
@@ -1543,7 +1587,7 @@ export function useAgentStream(
         },
       );
     },
-    [handleEvent, flushUnsentStop],
+    [handleEvent, flushUnsentStop, noteConnectSend],
   );
 
   const resolveInterrupt = useCallback((choice: string) => {
@@ -1656,18 +1700,24 @@ export function useAgentStream(
    * socket closed goes out when the socket returns.
    */
   const sendUserCancel = useCallback((): void => {
-    const id = turnClientMsgIdRef.current;
+    const sessionId = currentSessionRef.current;
+    const shown = currentSendRef.current;
+    // The turn of another session is not the turn of this page: it carries no id of ours.
+    const turn = shown !== null && shown.sessionId === sessionId ? shown : null;
+    // Set before the frame leaves: the answer is read against what was true when it left.
+    stopAcceptedRef.current = turn?.accepted ?? false;
     const left = streamRef.current?.send({
       type: 'USER_CANCEL',
-      ...(id !== '' ? { client_msg_id: id } : {}),
+      ...(turn !== null && turn.id !== '' ? { client_msg_id: turn.id } : {}),
     });
-    if (left !== true) unsentStopRef.current = true;
-    if (postPendingRef.current && !postLeftRef.current && isStreamingRef.current) {
-      stopRequestedRef.current = true;
-      handleEvent(
-        { type: 'CANCELLED', seq: null, data: {}, session_id: currentSessionRef.current },
-        currentSessionRef.current,
-      );
+    if (left !== true) {
+      const unsent = turn ?? serverTurn(sessionId, false);
+      unsent.unsentStop = true;
+      currentSendRef.current = unsent;
+    }
+    if (turn !== null && turn.pending && !turn.left && isStreamingRef.current) {
+      turn.stopped = true;
+      handleEvent({ type: 'CANCELLED', seq: null, data: {}, session_id: sessionId }, sessionId);
     }
   }, [handleEvent]);
 

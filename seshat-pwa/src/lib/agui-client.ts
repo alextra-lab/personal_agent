@@ -417,6 +417,11 @@ export interface StreamConnection {
 export interface ConnectWebSocketOpts {
   /** Called when the WebSocket opens (initial connect or reconnect). */
   onWsConnected?: () => void;
+  /**
+   * FRE-2034: called just before each CONNECT frame leaves. The server answers the CONNECT with
+   * what it knows at that time, so the page notes what it knows at this point.
+   */
+  onConnectSend?: () => void;
   /** Called when the WebSocket closes unexpectedly (not intentional, not superseded). */
   onWsDisconnected?: () => void;
   /**
@@ -650,6 +655,7 @@ export function connectWebSocket(
           connectPayload['hidden_duration_ms'] = Date.now() - hiddenAt;
           hiddenAt = null;
         }
+        opts?.onConnectSend?.();
         ws?.send(JSON.stringify(connectPayload));
 
         // Start PING heartbeat

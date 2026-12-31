@@ -165,23 +165,31 @@ async def test_a_stop_after_the_request_is_accepted_stays_until_the_turn_reads_i
 
 @pytest.mark.asyncio
 async def test_a_request_with_a_stopped_id_is_cancelled_after_it_is_spawned(
-    stream_stubs: dict[str, Any],
+    stream_stubs: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The turn is spawned, so that one path ends it. The Stop is set after the spawn.
 
     The Stop is set again after the spawn, so that the turn reads it at its first checkpoint, and
     the stamp that decides about the waiting messages (FRE-1997) is newer than the turn's start.
     """
+    # A clock that the test moves, so that the stamp of the Stop before the request and the stamp
+    # that the service sets after the spawn cannot be equal by chance.
+    now = {"t": 100.0}
+    monkeypatch.setattr(turn_hold, "_now", lambda: now["t"])
     sid = str(uuid4())
     _connect(sid)
     await _stop(sid, _MSG)
     stamp_before = turn_hold._stopped_at[sid]
+    assert stamp_before == 100.0
+    now["t"] = 200.0  # the request arrives later
 
     assert await asyncio.to_thread(_post, sid, _MSG) == 200
 
     assert stream_stubs["flag_at_spawn"] == [False]  # cleared at acceptance, set after the spawn
     assert ws_endpoint.is_cancel_requested(sid)
-    assert turn_hold._stopped_at[sid] >= stamp_before
+    # Without `note_stop` after the spawn the stamp stays at 100, older than the start of the turn.
+    assert turn_hold._stopped_at[sid] > stamp_before
+    assert turn_hold._stopped_at[sid] == 200.0
     assert len(stream_stubs["spawned"]) == 1
 
 

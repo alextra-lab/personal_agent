@@ -544,6 +544,7 @@ async def _process_chat_stream_background(
     from personal_agent.transport.agui.ws_endpoint import (  # noqa: PLC0415
         begin_app_turn,
         end_app_turn,
+        is_cancel_requested,
     )
 
     app_turn_token = begin_app_turn(session_id, probe=probe_turn)
@@ -749,31 +750,39 @@ async def _process_chat_stream_background(
             place_token = current_turn_place.set(turn_place)
 
             gateway_output = None
-            try:
-                from personal_agent.memory.protocol_adapter import MemoryServiceAdapter
+            # FRE-2034: a Stop that came since the request was accepted ends the turn at the first
+            # checkpoint of the executor. The pipeline would spend a recall (the embedding model, the
+            # reranker) on a turn that is over. The pipeline already may fail, and the turn then
+            # runs with `gateway_output` None, so this path is the one that exists today. The
+            # executor reads the Stop in `step_init` before it uses the gateway output.
+            if is_cancel_requested(session_id):
+                log.info("chat_stream.pipeline_skipped_stopped", trace_id=trace_id)
+            else:
+                try:
+                    from personal_agent.memory.protocol_adapter import MemoryServiceAdapter
 
-                memory_adapter = (
-                    MemoryServiceAdapter(service=memory_service)
-                    if memory_service and memory_service.driver
-                    else None
-                )
-                gateway_output = await run_gateway_pipeline(
-                    user_message=message,
-                    session_id=session_id,
-                    session_messages=prior_messages,
-                    trace_id=trace_id,
-                    mode=get_current_mode(),
-                    memory_adapter=memory_adapter,
-                    expansion_budget=expansion_budget,
-                    user_id=user_id,
-                    authenticated=True,
-                )
-            except Exception as e:
-                log.warning(
-                    "chat_stream.gateway_pipeline_failed",
-                    trace_id=trace_id,
-                    error=sanitize_error_message(e),
-                )
+                    memory_adapter = (
+                        MemoryServiceAdapter(service=memory_service)
+                        if memory_service and memory_service.driver
+                        else None
+                    )
+                    gateway_output = await run_gateway_pipeline(
+                        user_message=message,
+                        session_id=session_id,
+                        session_messages=prior_messages,
+                        trace_id=trace_id,
+                        mode=get_current_mode(),
+                        memory_adapter=memory_adapter,
+                        expansion_budget=expansion_budget,
+                        user_id=user_id,
+                        authenticated=True,
+                    )
+                except Exception as e:
+                    log.warning(
+                        "chat_stream.gateway_pipeline_failed",
+                        trace_id=trace_id,
+                        error=sanitize_error_message(e),
+                    )
 
             # ── Attachment carrier (FRE-661 / ADR-0101 §2) ────────────────────
             # Validate ownership + completeness AFTER gateway classification, so that

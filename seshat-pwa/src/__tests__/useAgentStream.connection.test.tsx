@@ -49,6 +49,23 @@ class FakeServer {
   turnRunning = false;
   /** An old server never sends TURN_STATE. */
   sendsTurnState = true;
+  /** While true, the answers about the turn state are held back, as a slow network holds them. */
+  hold = false;
+  held: { ws: FakeWebSocket; frame: Frame }[] = [];
+
+  /** Send an answer about the turn state now, or hold it back. */
+  reply(ws: FakeWebSocket, frame: Frame): void {
+    if (this.hold) this.held.push({ ws, frame });
+    else ws.deliver(frame);
+  }
+
+  /** Deliver what was held back. */
+  releaseHeld(): void {
+    const held = this.held;
+    this.held = [];
+    this.hold = false;
+    for (const { ws, frame } of held) ws.deliver(frame);
+  }
 
   /** Store an event and send it to the live connection. */
   emit(frame: Omit<Frame, 'seq'> & { seq?: number | null }): void {
@@ -90,7 +107,7 @@ class FakeServer {
       for (const evt of this.events) {
         if ((evt.seq as number) > payload.last_seq) ws.deliver(evt);
       }
-      ws.deliver({
+      this.reply(ws, {
         type: 'REPLAY_COMPLETE',
         seq: null,
         // An old server sends no `turn_running`.
@@ -101,7 +118,7 @@ class FakeServer {
 
   onMessage(ws: FakeWebSocket, msg: Record<string, unknown>): void {
     if (msg.type === 'USER_CANCEL' && !this.turnRunning && this.sendsTurnState) {
-      ws.deliver({ type: 'TURN_STATE', seq: null, turn_running: false });
+      this.reply(ws, { type: 'TURN_STATE', seq: null, turn_running: false });
     }
   }
 }
@@ -470,6 +487,190 @@ describe('FRE-2034 — Stop before the POST leaves (criteria 2 and 3)', () => {
 
     expect(server.sockets.flatMap((s) => s.sent).filter((m) => m.type === 'USER_CANCEL')).toHaveLength(1);
     await act(async () => send.release());
+    page.unmount();
+  });
+});
+
+describe('FRE-2034 review — the facts of a send belong to that send', () => {
+  const OTHER = 'session-unmount-2';
+
+  /** A send whose place step waits on `gate`. It records the messages that were posted. */
+  function gatedSend(posts: string[], gate: Promise<void>, accept?: Promise<void>) {
+    vi.mocked(sendChatMessage).mockImplementationOnce(async (opts) => {
+      await gate;
+      if (opts.shouldSend !== undefined && !opts.shouldSend()) return false;
+      posts.push(opts.message);
+      if (accept !== undefined) await accept;
+      server.turnRunning = true;
+      return true;
+    });
+  }
+
+  const cancels = () => server.sockets.flatMap((s) => s.sent).filter((m) => m.type === 'USER_CANCEL');
+
+  it('1a: a second send does not reset the Stop of the first: the first is not posted', async () => {
+    const page = await mountPage();
+    const posts: string[] = [];
+    let releaseFirst: () => void = () => undefined;
+    gatedSend(posts, new Promise<void>((resolve) => { releaseFirst = resolve; }));
+    gatedSend(posts, Promise.resolve());
+
+    await act(async () => {
+      void page.result.current.sendMessage('first', SESSION, 'local');
+    });
+    await tick();
+    act(() => page.result.current.sendUserCancel()); // Stop in the place step of the first
+    await act(async () => {
+      void page.result.current.sendMessage('second', SESSION, 'local');
+    });
+    await tick();
+    await act(async () => {
+      releaseFirst(); // the place of the first arrives
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(posts).toEqual(['second']);
+    page.unmount();
+  });
+
+  it('1b: a Stop that found the socket closed does not go to another session', async () => {
+    const page = renderHook(({ sid }) => useAgentStream(sid), { initialProps: { sid: SESSION } });
+    await act(async () => {
+      page.result.current.attach(SESSION);
+    });
+    await tick();
+    const posts: string[] = [];
+    let release: () => void = () => undefined;
+    gatedSend(posts, new Promise<void>((resolve) => { release = resolve; }));
+    await act(async () => {
+      void page.result.current.sendMessage('first', SESSION, 'local');
+    });
+    await tick();
+    act(() => server.drop());
+    act(() => page.result.current.sendUserCancel()); // the socket is closed: the Stop waits
+    expect(cancels()).toHaveLength(0);
+
+    page.rerender({ sid: OTHER }); // the owner switches the conversation
+    await act(async () => {
+      page.result.current.attach(OTHER);
+    });
+    await tick();
+
+    expect(cancels()).toHaveLength(0);
+    await act(async () => release());
+    page.unmount();
+  });
+
+  it('1c: a Stop in another session does not take the message of a send that waits', async () => {
+    const page = renderHook(({ sid }) => useAgentStream(sid), { initialProps: { sid: SESSION } });
+    await act(async () => {
+      page.result.current.attach(SESSION);
+    });
+    await tick();
+    const posts: string[] = [];
+    let release: () => void = () => undefined;
+    gatedSend(posts, new Promise<void>((resolve) => { release = resolve; }));
+    await act(async () => {
+      void page.result.current.sendMessage('first', SESSION, 'local');
+    });
+    await tick();
+
+    // The owner opens a conversation with a turn that runs, and presses Stop there.
+    server.turnRunning = true;
+    page.rerender({ sid: OTHER });
+    await act(async () => {
+      page.result.current.attach(OTHER);
+    });
+    await tick();
+    expect(page.result.current.isStreaming).toBe(true);
+    act(() => page.result.current.sendUserCancel());
+    // A turn that an attach found has no send of this page: the Stop carries no id.
+    expect(cancels()).toEqual([{ type: 'USER_CANCEL' }]);
+
+    await act(async () => {
+      release();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(posts).toEqual(['first']);
+    page.unmount();
+  });
+});
+
+describe('FRE-2034 review — a signal that the server computed before it accepted the POST', () => {
+  it('REPLAY_COMPLETE with turn_running false, sent before the acceptance, changes nothing; a later reconnect recovers', async () => {
+    const page = await mountPage();
+    let accept: () => void = () => undefined;
+    vi.mocked(sendChatMessage).mockImplementationOnce(async () => {
+      await new Promise<void>((resolve) => { accept = resolve; });
+      server.turnRunning = true; // the server accepted the POST
+      return true;
+    });
+    await act(async () => {
+      void page.result.current.sendMessage('a question', SESSION, 'local');
+    });
+    await tick();
+
+    // The socket drops and returns while the POST is on its way. The server has no turn yet.
+    server.hold = true;
+    act(() => server.drop());
+    await returnToFront();
+    expect(server.held).toHaveLength(1);
+
+    await act(async () => {
+      accept(); // the POST answer arrives first
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    act(() => server.releaseHeld()); // the older frame arrives after it
+
+    expect(page.result.current.isStreaming).toBe(true);
+    expect(page.result.current.messages.map((m) => m.role)).toEqual(['user']);
+
+    // The turn ends on the server and the page misses it. The next reconnect recovers.
+    act(() => server.drop());
+    server.turnRunning = false;
+    vi.mocked(getSessionMessages).mockResolvedValue(STORED);
+    await returnToFront();
+    await tick();
+
+    expect(page.result.current.isStreaming).toBe(false);
+    const assistant = page.result.current.messages.filter((m) => m.role === 'assistant');
+    expect(assistant[assistant.length - 1]?.content).toBe('The stored answer.');
+    page.unmount();
+  });
+
+  it('TURN_STATE for a Stop that left before the acceptance changes nothing; a later Stop recovers', async () => {
+    const page = await mountPage();
+    let accept: () => void = () => undefined;
+    vi.mocked(sendChatMessage).mockImplementationOnce(async (opts) => {
+      opts.shouldSend?.(); // the POST leaves
+      await new Promise<void>((resolve) => { accept = resolve; });
+      server.turnRunning = true;
+      return true;
+    });
+    await act(async () => {
+      void page.result.current.sendMessage('a question', SESSION, 'local');
+    });
+    await tick();
+
+    server.hold = true;
+    act(() => page.result.current.sendUserCancel()); // the server has no turn yet: TURN_STATE false
+    expect(server.held).toHaveLength(1);
+    await act(async () => {
+      accept();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    act(() => server.releaseHeld());
+
+    expect(page.result.current.isStreaming).toBe(true);
+
+    // A second Stop, after the acceptance, with no turn on the server: the page recovers.
+    server.turnRunning = false;
+    vi.mocked(getSessionMessages).mockResolvedValue(STORED);
+    act(() => page.result.current.sendUserCancel());
+    await tick();
+
+    expect(page.result.current.isStreaming).toBe(false);
     page.unmount();
   });
 });

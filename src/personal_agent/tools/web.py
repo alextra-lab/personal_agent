@@ -174,6 +174,13 @@ _REFUSAL_STATUSES = frozenset({401, 402, 403, 404, 405, 429})
 #: An ISO 8601 date at the start of a string, as in one element of Brave's ``age`` list.
 _ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
+#: FRE-2037: the note of a search for recent things. This exact text was tested with Glimmer: 1 serious
+#: date error in ten answers, against 10 for the same results without order and note.
+_RECENT_NOTE = (
+    "The results are sorted by date, newest last. Give each event its own date. The date of an "
+    "article is not the date of an event. When the text does not say when something happened, say so."
+)
+
 
 @dataclass(frozen=True)
 class SearchHit:
@@ -463,6 +470,36 @@ def exa_cost_usd(data: object) -> float:
     if isinstance(total, int | float) and not isinstance(total, bool) and total >= 0:
         return float(total)
     return settings.exa_search_cost_per_call_usd
+
+
+def asks_for_recent(category: SearchCategory, time_range: str | None) -> bool:
+    """Return whether a search looks for recent things: the news category or a time window.
+
+    Args:
+        category: The resolved category.
+        time_range: The ``time_range`` argument of the call. An unknown value is no window.
+
+    Returns:
+        True for ``news``, and for a ``time_range`` that filters the results.
+    """
+    return category == "news" or (time_range or "").strip().lower() in _TIME_RANGES
+
+
+def sort_by_date(hits: Sequence[SearchHit]) -> list[SearchHit]:
+    """Sort hits by the day of their ``published_date``, newest last.
+
+    Args:
+        hits: The merged hits.
+
+    Returns:
+        A hit with no ISO date comes first. Hits of one day keep their order.
+    """
+
+    def day(hit: SearchHit) -> str:
+        match = _ISO_DATE.match(hit.published_date or "")
+        return match.group() if match else ""
+
+    return sorted(hits, key=day)
 
 
 def merge_hits(*ranked: Sequence[SearchHit]) -> list[SearchHit]:
@@ -784,7 +821,8 @@ async def web_search_executor(
         ``published_date`` when the provider gave one), ``result_count``, ``query``,
         ``category``, ``size``, ``providers_contributed``,
         ``failed_providers`` (each ``provider``, ``kind``, ``reason``) and
-        ``degraded_retrieval``. A ``retrieval_warning`` is added when a provider failed.
+        ``degraded_retrieval``. A ``retrieval_warning`` is added when a provider failed. A
+        search for recent things has its results in date order and a ``note`` (FRE-2037).
 
     Raises:
         WebSearchError: When the query is empty, or neither provider returned results.
@@ -844,6 +882,9 @@ async def web_search_executor(
     )
 
     hits = merge_hits(*(call.hits for call in served))
+    recent = asks_for_recent(category, time_range)
+    if recent:
+        hits = sort_by_date(hits)
     results: list[dict[str, object]] = []
     for h in hits:
         entry: dict[str, object] = {
@@ -867,6 +908,8 @@ async def web_search_executor(
         ],
         "degraded_retrieval": bool(failures),
     }
+    if recent:
+        output["note"] = _RECENT_NOTE
     if failures:
         failed = ", ".join(f"{f.provider} ({f.reason})" for f in failures)
         output["retrieval_warning"] = (

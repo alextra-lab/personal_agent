@@ -46,9 +46,9 @@ CRITERIA: dict[str, str] = {
 }
 
 _CALL_TIMEOUT_S = 120.0
-#: The second judge of the trial: seconds for its first call (it may sleep after 60 s idle) and for each call after.
-SECOND_FIRST_CALL_S = 10.0
-SECOND_NEXT_CALL_S = 5.0
+#: A further judge of the trial: seconds for its first call (it may sleep after 60 s idle) and for each call after.
+FURTHER_FIRST_CALL_S = 10.0
+FURTHER_NEXT_CALL_S = 5.0
 _SLOT_WAIT_S = 300.0
 #: How long a call waits for a live turn to end, and how often it looks.
 _IDLE_POLL_S = 1.0
@@ -304,11 +304,11 @@ class SlmClient:
             raise ModelUnavailableError("bad_decision_answer") from exc
 
 
-class SecondJudgeClient:
-    """The second judge of the trial: the decision endpoint of one deployment, with short deadlines.
+class FurtherJudgeClient:
+    """A further judge of the trial: the decision endpoint of one deployment, with short deadlines.
 
-    The first call has :data:`SECOND_FIRST_CALL_S` seconds (the model may sleep), each call after it
-    :data:`SECOND_NEXT_CALL_S`. A call that is late or fails raises :class:`ModelUnavailableError`.
+    The first call has :data:`FURTHER_FIRST_CALL_S` seconds (the model may sleep), each call after it
+    :data:`FURTHER_NEXT_CALL_S`. A call that is late or fails raises :class:`ModelUnavailableError`.
     Make one client for each run.
 
     Args:
@@ -336,6 +336,6 @@ class SecondJudgeClient:
         Raises:
             ModelUnavailableError: The call failed, was late, or the answer has no probabilities.
         """
-        deadline = SECOND_FIRST_CALL_S if self._calls == 0 else SECOND_NEXT_CALL_S
+        deadline = FURTHER_FIRST_CALL_S if self._calls == 0 else FURTHER_NEXT_CALL_S
         self._calls += 1
         return await self._client.decide(passage, statement, deadline_s=deadline)

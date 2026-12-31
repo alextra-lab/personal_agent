@@ -132,6 +132,10 @@
           "active": 0,
           "limit": 10
         },
+        "d1-2b": {
+          "active": 0,
+          "limit": 1
+        },
         "deepseek-v4.1-flash-scaleway": {
           "active": 0,
           "limit": 10

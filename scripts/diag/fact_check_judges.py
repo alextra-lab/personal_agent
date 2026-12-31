@@ -1,10 +1,13 @@
-"""Report of the two-judge trial of the facts check (FRE-2011): counts only, read only.
+"""Report of the judge trial of the facts check (FRE-2011, FRE-2023): counts only, read only.
 
-For each item the report shows which judges read it, which judges raised an alarm (a red verdict: ``wrong`` or
-``values_differ``), and what the user did with it (``open``, ``corrected``, ``kept``, ``unimportant``). Rows:
-"qwen4 only", "nemotron only", "both". An item that only one judge read is a different row from an item that
-both judges read, so that a second judge that was down never looks like a second judge that did not raise.
-An item of before migration 0065 has no judge data and shows as "no judge data".
+For each item the report shows which judges read it (``read_by``, names in alphabetical order, joined by ``+``),
+which judges raised an alarm (a red verdict: ``wrong`` or ``values_differ``), and what the user did with it
+(``open``, ``corrected``, ``kept``, ``unimportant``). ``raised_by`` names the exact combination of judges that
+raised: ``none``, ``<judge> only``, ``<judge>+<judge> only``, and so on for any number of judges. An item that
+only some judges read is a different row from an item that all of them read, so that a judge that was down
+never looks like a judge that did not raise. Only the main judge decides the verdict of an item. The alarms of
+the further judges are for this report. An item of before migration 0065 has no judge data and shows as "no
+judge data".
 
 The report holds no statement, no quote, no page text and no id. It runs one SELECT in a READ ONLY transaction.
 
@@ -83,26 +86,21 @@ WITH judged AS (
                (SELECT string_agg(j->>'name', '+' ORDER BY j->>'name')
                   FROM jsonb_array_elements(COALESCE(i.judges, '[]'::jsonb)) AS j
                  WHERE j->>'verdict' IN ('wrong', 'values_differ')),
-               '') AS raisers,
-           (SELECT count(*)
-              FROM jsonb_array_elements(COALESCE(i.judges, '[]'::jsonb)) AS j
-             WHERE j->>'verdict' IN ('wrong', 'values_differ')) AS raised_n
+               '') AS raisers
       FROM fact_items i
      WHERE {where}
 )
 SELECT bucket,
        CASE WHEN read_by = '' THEN 'no judge data' ELSE read_by END AS read_by,
-       CASE WHEN raised_n = 0 THEN 'none'
-            WHEN raised_n = 1 THEN raisers || ' only'
-            ELSE 'both' END AS raised_by,
+       CASE WHEN raisers = '' THEN 'none' ELSE raisers || ' only' END AS raised_by,
        count(*) AS items,
        count(*) FILTER (WHERE decision = 'open') AS open,
        count(*) FILTER (WHERE decision = 'corrected') AS corrected,
        count(*) FILTER (WHERE decision = 'kept') AS kept,
        count(*) FILTER (WHERE decision = 'unimportant') AS unimportant
   FROM judged
- GROUP BY bucket, read_by, raised_n, raisers
- ORDER BY bucket, read_by, raised_n, raisers
+ GROUP BY bucket, read_by, raisers
+ ORDER BY bucket, read_by, (raisers <> ''), raisers
 """.strip()
 
 
@@ -148,7 +146,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         The exit code.
     """
     parser = argparse.ArgumentParser(
-        description="Two-judge trial of the facts check: counts only, read only."
+        description="Judge trial of the facts check: counts only, read only."
     )
     parser.add_argument(
         "--from", dest="start", type=date.fromisoformat, help="first day, included (UTC)"

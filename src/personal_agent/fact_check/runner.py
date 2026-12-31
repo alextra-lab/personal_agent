@@ -54,10 +54,10 @@ from personal_agent.fact_check import store
 from personal_agent.fact_check.pipeline import (
     ROUND_SIZE,
     Counts,
+    FurtherJudge,
     ItemResult,
     Model,
     SearchResult,
-    SecondJudge,
     Statement,
     check_answer,
     guard_statements,
@@ -69,8 +69,8 @@ from personal_agent.fact_check.pipeline import (
 from personal_agent.fact_check.quote import quote_in_answer
 from personal_agent.fact_check.rule import Limits
 from personal_agent.fact_check.slm import (
+    FurtherJudgeClient,
     ModelUnavailableError,
-    SecondJudgeClient,
     SlmClient,
     wait_for_idle,
 )
@@ -183,29 +183,37 @@ def current_limits() -> Limits:
     return Limits(against=settings.fact_check_against, support=settings.fact_check_for)
 
 
-def second_judge(session_id: UUID) -> SecondJudge | None:
-    """Return the second judge of the trial, or ``None`` when the setting is empty or the key is not usable.
-
-    A key that is not usable (unknown, not local, no endpoint) writes one log line and leaves the first judge alone.
-    """
-    key = settings.fact_check_second_judge_model_key.strip()
-    if not key:
-        return None
-    try:
-        client = SecondJudgeClient(key)
-    except ModelUnavailableError as exc:
-        log.warning(
-            "fact_check_second_judge_unusable",
-            session_id=str(session_id),
-            judge=key,
-            reason=str(exc)[:64],
-        )
-        return None
-    return SecondJudge(
-        client,
-        key,
-        Limits(against=settings.fact_check_second_against, support=settings.fact_check_second_for),
+def _unusable(session_id: UUID, key: str, reason: str) -> None:
+    log.warning(
+        "fact_check_further_judge_unusable", session_id=str(session_id), judge=key, reason=reason
     )
+
+
+def further_judges(session_id: UUID) -> list[FurtherJudge]:
+    """Return the further judges of the trial, in the order of the setting.
+
+    An entry that is not usable writes one log line (``fact_check_further_judge_unusable``, with its key and a
+    reason code) and is left out: the other entries stay. The key of the main judge and a key that an earlier entry
+    already uses are left out the same way, so that no two entries of an item have the same name.
+    """
+    judges: list[FurtherJudge] = []
+    taken = {settings.fact_check_judge_model_key}
+    for entry in settings.fact_check_further_judges:
+        key = entry.key.strip()
+        if key in taken:
+            reason = "duplicate" if any(j.name == key for j in judges) else "main_judge"
+            _unusable(session_id, key, reason)
+            continue
+        try:
+            client = FurtherJudgeClient(key)
+        except ModelUnavailableError as exc:
+            _unusable(session_id, key, str(exc)[:64])
+            continue
+        taken.add(key)
+        judges.append(
+            FurtherJudge(client, key, Limits(against=entry.against, support=entry.support))
+        )
+    return judges
 
 
 def judge_fields() -> dict[str, Any]:
@@ -418,7 +426,7 @@ async def run_job(
     job: Job,
     model: Model | None = None,
     search: Any = None,
-    second: SecondJudge | None = None,
+    further: Sequence[FurtherJudge] | None = None,
     idle: Callable[[], Awaitable[None]] | None = None,
 ) -> str:
     """Run one check from the first read to the last event. It never raises.
@@ -433,8 +441,9 @@ async def run_job(
         job: The job.
         model: The local model. Defaults to :class:`~personal_agent.fact_check.slm.SlmClient`.
         search: The search function. Defaults to the web search code.
-        second: The second judge. Defaults to the one that the setting names (none when it is empty). It is
-            read only when ``model`` is not given.
+        further: The further judges. Defaults to the ones that the setting names (none when it is empty), read
+            at the start of each run, so that an edit holds from the next run. Read only when ``model`` is not
+            given.
         idle: Waits until no chat turn runs. It runs before each round after the first. Defaults to
             :func:`~personal_agent.fact_check.slm.wait_for_idle`, which gives up after 15 minutes: the job then
             ends ``failed`` with a ``model_busy`` reason and its list stays, so that a run can go on.
@@ -520,8 +529,8 @@ async def run_job(
             announced = True
             nothing = True
         elif plan:
-            if second is None and model is None:
-                second = second_judge(job.session_id)
+            if further is None and model is None:
+                further = further_judges(job.session_id)
             search_fn = search or _web_search(job.session_id, job.user_id)
             budget = DbBudget(
                 check_id,
@@ -554,7 +563,7 @@ async def run_job(
                     # person's own decision: the route asked the guard and the person may have confirmed).
                     private_at=None,
                     judge_name=settings.fact_check_judge_model_key,
-                    second=second,
+                    further=further or (),
                 )
                 checked = {_key(i.statement) for i in items}
                 plan = [*(s for s in batch if _key(s.statement) not in checked), *rest]
@@ -600,14 +609,15 @@ async def run_job(
     if row is not None:
         if announced:
             await _snapshot(job.session_id, job.user_id, job.message_id)
-        if counts.second_down:
-            log.warning(
-                "fact_check_second_judge_down",
-                session_id=str(job.session_id),
-                judge=second.name if second is not None else "",
-                reason=counts.second_down,
-                read_by_second=counts.second_items,
-            )
+        for name, tally in counts.further.items():
+            if tally.down:
+                log.warning(
+                    "fact_check_further_judge_down",
+                    session_id=str(job.session_id),
+                    judge=name,
+                    reason=tally.down,
+                    read=tally.items,
+                )
         log.info(
             "fact_check_completed",
             session_id=str(job.session_id),
@@ -625,9 +635,10 @@ async def run_job(
             chat_calls=counts.chat_calls,
             private_dropped=counts.private,
             quote_not_in_answer=counts.off_quote,
-            second_judge=second.name if second is not None else "",
-            second_items=counts.second_items,
-            second_calls=counts.second_calls,
+            further={
+                name: {"items": tally.items, "calls": tally.calls}
+                for name, tally in counts.further.items()
+            },
             loops=counts.loops,
             verdicts=counts.verdicts,
             cost_usd=round(counts.cost_usd, 6),

@@ -76,8 +76,8 @@ The check reads the whole answer, lists the statements that matter, and checks t
   statement is dropped and counted. A statement that did not pass the guard is not stored.
 * **Rounds.** `ROUND_SIZE = 3` statements for each round. After each round the check stores the items (with
   `relevance`, `round`, the cost and the seconds of each), saves the list that waits (`fact_checks.plan`), sends
-  the `fact_check` event while another round follows, and waits for an idle model before the next round. With a
-  second judge, the second judge reads after each round, so its model loads once for each round.
+  the `fact_check` event while another round follows, and waits for an idle model before the next round. With
+  further judges, each further judge reads after each round, so its model loads once for each round.
 * **Stops and how it goes on.** A check never stays `running`. A restart (`CancelledError`), a model that stays busy
   for 900 s, `daily_limit`, `search_unavailable` and `not_allowed` end the row `failed` with that reason, and the
   list that waits stays in `plan`. Nothing resumes by itself. **"Check this conversation" (FRE-2017) goes on**: it
@@ -92,46 +92,67 @@ The check reads the whole answer, lists the statements that matter, and checks t
 * The log line `fact_check_round` (counts, seconds, no text) goes out after each round. `fact_check_completed`
   adds `listed`, `rounds` and `pending`.
 
-## Trial of a second judge
+## Trial of further judges
 
-The owner runs a trial with two judges: Qwen4 and Nemotron 3.5 Decision 8B (`nemotron-3.5-decision-8b` in
-`config/models.yaml`, model name `nvidia/nemotron-3.5-decision-8b`, `kind: decision`: it answers only
-`/v1/systemone`, so no chat role binds it and no picker offers it). Both answer `POST /v1/systemone`. The second
-one starts when `AGENT_FACT_CHECK_SECOND_JUDGE_MODEL_KEY` names it. With the default (empty) the check is the one
-above.
+The main judge (Qwen4, `AGENT_FACT_CHECK_JUDGE_MODEL_KEY`) alone decides the verdict, the links and the deciding
+sentence of an item. The owner runs a trial in which further judges read the same passages and note their own
+verdict (FRE-2011, FRE-2023). The trial judges are d1-2B (`d1-2b`, model name `LiquidAI/d1-2B`, 1.7 GB, context of
+8192 tokens for one request) and, in week 2, Nemotron 3.5 Decision 8B (`nemotron-3.5-decision-8b`, model name
+`nvidia/nemotron-3.5-decision-8b`). Both have `kind: decision` in `config/models.yaml`: they answer only
+`POST /v1/systemone`, so no chat role binds them and no picker offers them. The judges start when
+`AGENT_FACT_CHECK_FURTHER_JUDGES` names them. With the default (empty) the check is the one above.
 
+* **The setting** is one JSON list. Each entry has the catalog `key` and its own two limits:
+  `AGENT_FACT_CHECK_FURTHER_JUDGES='[{"key":"d1-2b","against":0.64,"for":0.95}]'`. The limits of the main judge
+  do not fit a small judge: d1-2B finds the false statements at 0.64 against (and 0.95 for), not at 0.9. The list
+  is read at the start of each run, so an edit in the settings menu holds from the next run (no restart).
 * **Each judge applies the whole rule alone**, with its own thresholds: passages 1 to 3, the type rule and the
-  safe loop on passages 4 to 6, for its own red cases only. The second judge reads the same passages. It makes no
-  query and no search and takes nothing from the budget.
-* **Verdict of the item.** One alarm of the two raises the item. A red verdict of one judge stands: `wrong`, else
-  `values_differ`. Else `confirmed` when at least one judge confirms (so `confirmed` needs no red from the other
-  judge). Else `unclear`, else `no_source`. With equal verdicts the first judge decides. The links and the deciding
-  sentence come from the judge that raised the item (the first judge when both did).
-* **Order of the calls.** In each round (3 statements, see "Rounds") the first judge reads every statement (query,
-  search, passages, readings). Then the second judge reads the passages of the round. Then the items are made, with
-  the deciding sentence, and stored. So the second model loads once for each round (before FRE-2031: once for each
-  answer). With two judges the items of a round are stored together at the end of the round. A fault of the first judge in the middle still stores the statements that it had read.
-* **The second judge does not answer or is late.** It has 10 s for its first call (the model sleeps after 60 s
-  idle and needs about 1.3 s to wake) and 5 s for each call after it. At the first failure the second judge stops
-  for this check: the first judge decides alone, the check does not fail, and one log line
-  `fact_check_second_judge_down` (reason code, count of statements that it read, no text) is written. A key that
-  is not usable (unknown or not local) writes `fact_check_second_judge_unusable` and the check runs with one judge.
+  safe loop on passages 4 to 6, for its own red cases only. A further judge reads the same passages as the main
+  judge. It makes no query and no search and takes nothing from the budget.
+* **Verdict of the item.** The main judge alone decides. A red verdict of a further judge on an item that the
+  main judge confirms leaves the item `confirmed`: the verdict of the further judge goes only into
+  `fact_items.judges`. The earlier rule "one alarm of two raises the item" is removed (FRE-2023, owner 2026-12-31):
+  with three judges, single alarms would add up.
+* **Order of the calls.** In each round (3 statements, see "Rounds") the main judge reads every statement (query,
+  search, passages, readings). Then each further judge in turn reads the passages of the round (one model loads at
+  a time). Then the items are made, with the deciding sentence, and stored. With further judges the items of a
+  round are stored together at the end of the round. A fault of the main judge in the middle still stores the
+  statements that it had read. `seconds` of an item adds the time of each judge that read it.
+* **A further judge does not answer or is late.** It has 10 s for its first call (the model sleeps after 60 s
+  idle) and 5 s for each call after it. At the first failure that judge stops for this check. The other further
+  judges still read, the main judge decides, and the check does not fail. One log line
+  `fact_check_further_judge_down` for each failed judge (`judge`, reason code, count of statements that it read,
+  no text) is written.
+* **An entry that is not usable** (unknown key, not local, no endpoint) writes `fact_check_further_judge_unusable`
+  (`judge`, reason code) and is left out. The other entries stay. A key that repeats an earlier entry and the key
+  of the main judge are left out the same way (reason `duplicate`, `main_judge`), so that an item never holds two
+  entries with the same name.
+* **Log line of the run.** `fact_check_completed` has `further`: for each judge that read, `{"items", "calls"}`.
+  No statement and no page text.
 * **Stored data.** `fact_items.judges` (migration 0065, nullable JSONB): one entry for each judge that read the
-  item, with `name` (the key of the deployment), `verdict` (of that judge alone), `against`, `for`, `readings`
-  (probabilities `[supported, contradicted, not_settled]` of passages 1 to 3) and `more` (passages 4 to 6). No text.
-  The first judge is stored also when the second is off, so the report works in week 1. An item of before the
-  migration has `NULL`. A second judge that is absent from an item means "did not read it" (off, down), never "did
-  not raise".
+  item, the main judge first, with `name` (the key of the deployment), `verdict` (of that judge alone), `against`,
+  `for`, `readings` (probabilities `[supported, contradicted, not_settled]` of passages 1 to 3) and `more` (passages
+  4 to 6). No text. The main judge is stored also when no further judge is set, so the report works in week 1. An
+  item of before the migration has `NULL`. A judge that is absent from an item means "did not read it" (off, down),
+  never "did not raise".
 * **JSON of an item.** `judges: [{"name", "verdict"}]`, one entry for each judge that read the item, the
   verdict of that judge alone. A judge "raised" the item when its verdict is `wrong` or `values_differ`. An item
   of before the migration has `judges: []`. No probabilities go to the client.
 * **Trial report (owner, read only).** `uv run python scripts/diag/fact_check_judges.py [--from D] [--to D]
-  [--by day|week|none] [--json|--sql]`. It counts the items by the judges that read them (`read_by`), by who raised
-  the alarm (`raised_by`: `<judge> only`, `both`, `none`) and by the decision of the user (`open`, `corrected`,
-  `kept`, `unimportant`). The range is `[from, to)` in UTC days on the creation of the item. It runs one SELECT in
-  a READ ONLY transaction and prints counts: no statement, quote, page text or id. `--sql` prints the query for
-  `seshat-diag pg`. An item that only one judge read is a separate row, so a second judge that was down never
-  looks like a second judge that did not raise.
+  [--by day|week|none] [--json|--sql]`. It counts the items by the judges that read them (`read_by`, names in
+  alphabetical order joined by `+`), by the exact combination of judges that raised an alarm (`raised_by`: `none`,
+  `<judge> only`, `<judge>+<judge> only`, and so on, for one, two or three judges) and by the decision of the user
+  (`open`, `corrected`, `kept`, `unimportant`). The range is `[from, to)` in UTC days on the creation of the item.
+  It runs one SELECT in a READ ONLY transaction and prints counts: no statement, quote, page text or id. `--sql`
+  prints the query for `seshat-diag pg`. An item that only some judges read is a separate row, so a judge that was
+  down never looks like a judge that did not raise.
+* **Size of a request.** A decision call holds the fixed question (about 500 characters in the JSON body), the
+  statement (at most 400 characters) and one passage: the title (at most 200 characters) and a window of at most 250
+  words. d1-2B accepts 8192 tokens for one request. A window of 250 words of 15 characters each gives a body of
+  5,101 characters (measured by a test), which is under 8192 tokens even at one token for each character, and about
+  1,300 tokens at a typical 4 characters for each token. A window has no limit in characters (a "word" is any run
+  without a space), so a page with a very long run without spaces can pass the context. The server then refuses the
+  call and that judge stops for the check, as for any failure.
 
 ## Switch, settings, limits
 
@@ -146,9 +167,7 @@ above.
 | `AGENT_FACT_CHECK_JUDGE_MODEL_KEY` | `qwen4-35b-a3b` | Judge deployment. Must be local. The key is stored with each check. |
 | `AGENT_FACT_CHECK_AGAINST` | `0.5` | Probability at which a passage counts as against. |
 | `AGENT_FACT_CHECK_FOR` | `0.9` | Probability at which a passage counts as for. |
-| `AGENT_FACT_CHECK_SECOND_JUDGE_MODEL_KEY` | empty | Second judge of the trial (below). Empty: one judge and nothing changes. A key of `config/models.yaml`, local. |
-| `AGENT_FACT_CHECK_SECOND_AGAINST` | `0.5` | Like `AGENT_FACT_CHECK_AGAINST`, for the second judge. |
-| `AGENT_FACT_CHECK_SECOND_FOR` | `0.9` | Like `AGENT_FACT_CHECK_FOR`, for the second judge. |
+| `AGENT_FACT_CHECK_FURTHER_JUDGES` | empty | Further judges of the trial (below), a JSON list of `{"key", "against", "for"}`. Empty: one judge and nothing changes. Each key is a local `kind: decision` entry of `config/models.yaml`. Next turn. |
 | `AGENT_FACT_CHECK_PRIVATE_AT` | `0.3` | Privacy guard: a statement at this probability of yes or more is not searched. Lower is stricter. |
 
 The study fixed 0.9 and 0.9. The 20 fixtures give the same verdicts at 0.5 against and at 0.9 against. Compare other judges by changing the key and the thresholds. No code changes.
@@ -204,7 +223,7 @@ conversation" in the menu of an open conversation. It opens `/facts?session=<id>
 
 Migration `0064_fact_checks.sql` (mirrored in `init.sql`): `fact_settings`, `fact_checks`, `fact_items`,
 `fact_check_spend`. Migration `0065_fact_item_judges.sql` adds `fact_items.judges` (nullable JSONB, see the trial of
-a second judge). Migration `0068_fact_rounds.sql` (FRE-2031) adds `fact_checks.plan` (JSONB, the statements that wait,
+further judges). Migration `0068_fact_rounds.sql` (FRE-2031) adds `fact_checks.plan` (JSONB, the statements that wait,
 text of statements that passed the guard), `listed`, `rounds`, `not_checked` (JSONB counts) and `fact_items.relevance`,
 `round`, `cost_usd`, `seconds`. The app role has no DELETE. A session delete cascades. The retention soft-prune of sessions
 (`purged_at`) does not touch these rows: the list stays. No statement text goes into a log line. One line
@@ -294,8 +313,10 @@ It makes 60 judge calls on the local model and nothing else.
 2. Set `AGENT_FACT_CHECK_ENABLED=true` and restart the gateway. A start sweeps every `running` check to `failed`
    (reason `restart`).
 3. Check `GET /api/facts/settings` and one answer of the owner on demand.
-4. Week 2 of the trial: set `AGENT_FACT_CHECK_SECOND_JUDGE_MODEL_KEY=nemotron-3.5-decision-8b` (next turn, no restart).
-   Check that the model server serves `nvidia/nemotron-3.5-decision-8b`.
+4. Week 1 of the trial: set `AGENT_FACT_CHECK_FURTHER_JUDGES='[{"key":"d1-2b","against":0.64,"for":0.95}]'` (next
+   turn, no restart). Check that the model server serves `LiquidAI/d1-2B`. Week 2: add an entry for
+   `nemotron-3.5-decision-8b`, with its own two limits, to the list. Check that the model server serves
+   `nvidia/nemotron-3.5-decision-8b`.
 
 ## Known weaknesses
 

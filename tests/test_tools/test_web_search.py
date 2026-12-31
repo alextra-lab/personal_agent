@@ -25,15 +25,18 @@ from personal_agent.tools.web import (
     BRAVE_LLM_CONTEXT_URL,
     EXA_SEARCH_URL,
     ProviderFailure,
+    SearchCategory,
     SearchHit,
     WebSearchError,
     _raise_both_failed,
+    asks_for_recent,
     build_provider_request,
     classify_status,
     merge_hits,
     normalize_url,
     resolve_category,
     search_for_fact_check,
+    sort_by_date,
     web_search_executor,
     web_search_tool,
 )
@@ -280,6 +283,66 @@ async def test_size_values_come_from_settings(keys: None, monkeypatch: pytest.Mo
     assert providers.exa_body["numResults"] == 7
     assert providers.exa_body["contents"]["highlights"]["maxCharacters"] == 99
     assert providers.brave_params["maximum_number_of_tokens"] == "1234"
+
+
+# ── FRE-2037: date order and note of a search for recent things ─────────────
+
+
+def _dated(name: str, published: str | None) -> SearchHit:
+    return SearchHit(
+        title=name, url=f"https://x/{name}", content="c", provider="exa", published_date=published
+    )
+
+
+def test_sort_by_date_puts_the_newest_last_and_a_hit_without_an_iso_date_first() -> None:
+    """Both date forms of the providers sort together. An unreadable date never fails."""
+    hits = [
+        _dated("new", "2026-12-31T13:14:37.000Z"),
+        _dated("none", None),
+        _dated("old", "2026-09-30"),
+        _dated("words", "3 days ago"),
+        _dated("same-day-1", "2026-12-30"),
+        _dated("same-day-2", "2026-12-30T01:00:00.000Z"),
+    ]
+
+    order = [h.title for h in sort_by_date(hits)]
+
+    assert order == ["none", "words", "old", "same-day-1", "same-day-2", "new"]
+
+
+@pytest.mark.parametrize(
+    ("category", "time_range", "recent"),
+    [
+        ("news", None, True),
+        ("general", "week", True),
+        ("general", " Day ", True),
+        ("general", None, False),
+        ("science", "decade", False),
+    ],
+)
+def test_asks_for_recent(category: SearchCategory, time_range: str | None, recent: bool) -> None:
+    """The news category and a known time window count. An unknown window filters nothing."""
+    assert asks_for_recent(category, time_range) is recent
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kwargs", [{"categories": "news"}, {"time_range": "month"}])
+async def test_a_recent_search_has_date_order_and_the_note(
+    keys: None, kwargs: dict[str, str]
+) -> None:
+    """The results are the same pages as without the order, newest last, with the note."""
+    plain = await _search(_Providers())
+
+    result = await _search(_Providers(), **kwargs)
+
+    days = [str(r.get("published_date", ""))[:10] for r in result["results"]]
+    iso = [d if d[:4].isdigit() else "" for d in days]
+    assert iso == sorted(iso)
+    assert len(set(iso)) > 1  # the recorded results hold pages with and without a date
+    assert {r["url"] for r in result["results"]} == {r["url"] for r in plain["results"]}
+    assert result["results"] != plain["results"]
+    assert "The date of an article is not the date of an event" in result["note"]
+    assert "note" not in plain
 
 
 # ── AC-3: categories ────────────────────────────────────────────────────────

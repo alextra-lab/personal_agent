@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from collections.abc import Callable, Mapping
@@ -98,7 +99,7 @@ class FakeModel:
 
 @dataclass
 class FakeJudge:
-    """A second decision judge that answers from a table, like the judge of :class:`FakeModel`.
+    """A further decision judge that answers from a table, like the judge of :class:`FakeModel`.
 
     Attributes:
         probs: ``{(case_id, passage_number): (supported, contradicted, not_settled)}``. A passage with no entry
@@ -107,6 +108,8 @@ class FakeJudge:
         error_at: See ``error``.
         calls: The passages and statements that came in.
         events: A log that the first judge of :class:`FakeModel` shares, to check the order of the calls.
+        label: What this judge writes to ``events``.
+        delay_s: Seconds that each call takes, to check the time of an item.
     """
 
     probs: Mapping[tuple[str, int], tuple[float, float, float]] = field(default_factory=dict)
@@ -114,12 +117,16 @@ class FakeJudge:
     error_at: int = 1
     calls: list[tuple[str, str]] = field(default_factory=list)
     events: list[str] | None = None
+    label: str = "further"
+    delay_s: float = 0.0
 
     async def decide(self, passage: str, statement: str) -> Reading:
         """Return the stored probabilities of the passage that the marker names."""
         self.calls.append((passage, statement))
         if self.events is not None:
-            self.events.append("second")
+            self.events.append(self.label)
+        if self.delay_s:
+            await asyncio.sleep(self.delay_s)
         if self.error is not None and len(self.calls) >= self.error_at:
             raise self.error
         found = _MARK.search(passage)

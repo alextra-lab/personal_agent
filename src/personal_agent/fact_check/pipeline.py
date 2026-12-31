@@ -55,8 +55,6 @@ MAX_FOUND_CHARS = MAX_PLAIN_CHARS
 DEFAULT_PRIVATE_AT = 0.3
 #: The name of the judge in the stored result when the caller gives none (the runner gives the catalog key).
 DEFAULT_JUDGE_NAME = "judge"
-#: Which verdict wins when two judges differ: a red alarm of one judge stands, then the confirmation.
-_PRECEDENCE: tuple[Verdict, ...] = ("wrong", "values_differ", "confirmed", "unclear", "no_source")
 
 _ASSISTANT = re.compile(
     r"\b(assistant|language model|modèle de langage|knowledge (cutoff|base|update)|"
@@ -95,8 +93,10 @@ class Judge(Protocol):
 
 
 @dataclass(frozen=True)
-class SecondJudge:
-    """A second judge of the trial (FRE-2011): it reads the same passages after the first judge.
+class FurtherJudge:
+    """A further judge of the trial (FRE-2011, FRE-2023): it reads the same passages after the main judge.
+
+    Its verdict is stored with the item and never decides it. The main judge alone does.
 
     Attributes:
         judge: The judge.
@@ -238,21 +238,6 @@ class JudgeRun:
         }
 
 
-def combine(runs: Sequence[JudgeRun]) -> JudgeRun:
-    """Return the run that decides the item when several judges read it.
-
-    A red verdict of one judge stands (``wrong`` before ``values_differ``). Else ``confirmed`` when at least
-    one judge confirms, then ``unclear``, then ``no_source``. With equal verdicts the first judge decides.
-
-    Args:
-        runs: The runs, the first judge first. Not empty.
-
-    Returns:
-        The run whose verdict, readings and thresholds go with the item.
-    """
-    return min(runs, key=lambda run: _PRECEDENCE.index(run.verdict))
-
-
 @dataclass(frozen=True)
 class ItemResult:
     """The result for one statement.
@@ -265,7 +250,7 @@ class ItemResult:
         verdict: The verdict.
         found: The deciding sentence of a source (``wrong`` and ``values_differ`` only), or ``None``.
         sources: The links.
-        judges: What each judge read and decided alone, the first judge first.
+        judges: What each judge read and decided alone, the main judge first. Only the main judge decides the item.
         relevance: The relevance of the statement, or ``None``.
         cost_usd: The cost of the search of this statement.
         seconds: The time that this statement took (query, search, judges, deciding sentence).
@@ -285,6 +270,21 @@ class ItemResult:
 
 
 @dataclass
+class FurtherCount:
+    """What one further judge did in a run.
+
+    Attributes:
+        calls: The decision calls that it made.
+        items: The statements that it read to the end.
+        down: The reason code of the failure that ended its pass, or an empty string.
+    """
+
+    calls: int = 0
+    items: int = 0
+    down: str = ""
+
+
+@dataclass
 class Counts:
     """What one run did, for the log line. Never holds text."""
 
@@ -299,9 +299,7 @@ class Counts:
     private: int = 0
     off_quote: int = 0
     dropped: list[Statement] = field(default_factory=list)
-    second_calls: int = 0
-    second_items: int = 0
-    second_down: str = ""
+    further: dict[str, FurtherCount] = field(default_factory=dict)
 
 
 def _level(value: object) -> Relevance:
@@ -694,21 +692,23 @@ async def _read(
     limits: Limits,
     counts: Counts,
     *,
-    second: bool = False,
+    further: FurtherCount | None = None,
 ) -> JudgeRun:
     """Apply the whole rule of one judge to the passages: three passages, the type rule, the safe loop."""
     first: list[Reading] = []
     for passage in chosen[:3]:
         first.append(await judge.decide(passage.text, statement))
         counts.judge_calls += 1
-        counts.second_calls += second
+        if further is not None:
+            further.calls += 1
     more: list[Reading] = []
     if needs_loop(statement, first, limits):
         counts.loops += 1
         for passage in chosen[3:6]:
             more.append(await judge.decide(passage.text, statement))
             counts.judge_calls += 1
-            counts.second_calls += second
+            if further is not None:
+                further.calls += 1
             if supports(more, limits):
                 break
     return JudgeRun(
@@ -718,7 +718,7 @@ async def _read(
 
 @dataclass
 class _Draft:
-    """A statement after the search and the first judge, before the second judge and the item."""
+    """A statement after the search and the main judge, before the further judges and the item."""
 
     statement: Statement
     span: tuple[int, int] | None
@@ -756,7 +756,8 @@ async def _draft(
 async def _item(model: Model, draft: _Draft, counts: Counts) -> ItemResult:
     """Step 5: the verdict of the item, its links and the deciding sentence of a red verdict."""
     started = time.monotonic()
-    deciding = combine(draft.runs)
+    # The main judge alone decides. The further judges only note their verdict.
+    deciding = draft.runs[0]
     result = deciding.verdict
     first_passages = draft.chosen[:3]
     sentence: str | None = None
@@ -827,33 +828,34 @@ async def check_statement(
     return await _item(model, draft, counts)
 
 
-async def _second_pass(second: SecondJudge, drafts: Sequence[_Draft], counts: Counts) -> None:
-    """Let the second judge read the passages of every draft, in one run of calls.
+async def _further_pass(further: FurtherJudge, drafts: Sequence[_Draft], counts: Counts) -> None:
+    """Let one further judge read the passages of every draft, in one run of calls.
 
-    The first judge has read all statements before this starts, so the second model loads once. A judge that
-    does not answer ends the pass: the drafts that it did not read keep the first judge alone, and
-    ``counts.second_down`` holds the reason code. The check does not fail.
+    The main judge has read all statements before this starts, so the further model loads once. A judge that
+    does not answer ends its own pass: the drafts that it did not read keep the other judges, and
+    ``counts.further[name].down`` holds the reason code. The check does not fail.
     """
+    tally = counts.further.setdefault(further.name, FurtherCount())
     for draft in drafts:
         if not draft.chosen:
             continue
         started = time.monotonic()
         try:
             run = await _read(
-                second.judge,
-                second.name,
+                further.judge,
+                further.name,
                 draft.statement.statement,
                 draft.chosen,
-                second.limits,
+                further.limits,
                 counts,
-                second=True,
+                further=tally,
             )
         except ModelUnavailableError as exc:
-            counts.second_down = (str(exc) or "unavailable")[:64]
+            tally.down = (str(exc) or "unavailable")[:64]
             return
         draft.runs.append(run)
         draft.seconds += time.monotonic() - started
-        counts.second_items += 1
+        tally.items += 1
 
 
 @dataclass(frozen=True)
@@ -914,17 +916,18 @@ async def check_answer(
     on_item: Callable[[ItemResult], Awaitable[None]] | None = None,
     private_at: float | None = DEFAULT_PRIVATE_AT,
     judge_name: str = DEFAULT_JUDGE_NAME,
-    second: SecondJudge | None = None,
+    further: Sequence[FurtherJudge] = (),
 ) -> list[ItemResult]:
     """Check each statement one after the other, inside the limits of the budget.
 
     The run stops at the first limit. The items that are finished stay. ``counts.reason`` says why it stopped:
     ``search_limit``, ``daily_limit`` or ``search_unavailable``.
 
-    With ``second`` the order is: the first judge reads every statement (query, search, passages, readings),
-    then the second judge reads the same passages of every statement, then the items are made and handed to
-    ``on_item``. The second judge makes no search and takes nothing from the budget. Without ``second`` each
-    item is made and handed over right after its statement.
+    The main judge alone decides the verdict, the links and the deciding sentence of an item. With ``further``
+    the order is: the main judge reads every statement (query, search, passages, readings), then each further
+    judge in turn reads the same passages of every statement and its result is stored with the item, then the
+    items are made and handed to ``on_item``. A further judge makes no search and takes nothing from the
+    budget. Without ``further`` each item is made and handed over right after its statement.
 
     Args:
         model: The local model.
@@ -941,7 +944,8 @@ async def check_answer(
             query, no search, nothing stored but ``counts.private``. ``None`` turns the guard off (a selection
             that the person confirmed). A model that does not answer raises, so no search follows.
         judge_name: The name of the first judge, stored with each item.
-        second: The second judge of the trial, or ``None`` for one judge.
+        further: The further judges of the trial, in order. Their names differ from each other and from
+            ``judge_name`` (the caller checks). Empty: one judge.
 
     Returns:
         The items, in the order of the statements.
@@ -987,20 +991,21 @@ async def check_answer(
             except SearchUnavailableError:
                 counts.reason = "search_unavailable"
                 break
-            if second is None:
+            if not further:
                 await finish(draft)
             else:
                 drafts.append(draft)
     except Exception:
-        # A fault of the first judge: the statements that it read keep the first judge alone.
+        # A fault of the main judge: the statements that it read keep the main judge alone.
         for draft in drafts:
             try:
                 await finish(draft)
             except Exception:  # noqa: BLE001, S110 - the first fault is the one to report
                 break
         raise
-    if second is not None:
-        await _second_pass(second, drafts, counts)
+    if further:
+        for judge in further:
+            await _further_pass(judge, drafts, counts)
         for draft in drafts:
             await finish(draft)
     return items

@@ -29,7 +29,7 @@ from sqlalchemy.pool import NullPool
 
 from personal_agent.config import settings
 from personal_agent.fact_check import runner, store
-from personal_agent.fact_check.pipeline import SecondJudge
+from personal_agent.fact_check.pipeline import FurtherJudge
 from personal_agent.fact_check.rule import Limits
 from personal_agent.service import app as app_module
 from personal_agent.service import facts_router
@@ -1084,26 +1084,28 @@ async def test_a_check_on_demand_does_not_guard_the_statement_again(
     assert [i.verdict for i in items] == ["wrong"]
 
 
-# -- the trial of a second judge (migration 0065) ---------------------------------------------------------------------
+# -- the trial of further judges (migration 0065, FRE-2023) ---------------------------------------------------------------
 
 
-def _second(fx: dict[str, object], **more: Any) -> SecondJudge:
+def _further(fx: dict[str, object], name: str = "further-a", **more: Any) -> FurtherJudge:
     probs = {
         (str(fx["id"]), n): tuple(p)  # type: ignore[misc]
         for n, p in enumerate(fx["probs"], start=1)  # type: ignore[arg-type]
     }
-    return SecondJudge(FakeJudge(probs=probs, **more), "second-judge", Limits(0.5, 0.9))
+    return FurtherJudge(FakeJudge(probs=probs, **more), name, Limits(0.5, 0.9))
 
 
 async def _run_checked(
-    maker: async_sessionmaker[AsyncSession], fx: dict[str, object], second: SecondJudge | None
+    maker: async_sessionmaker[AsyncSession],
+    fx: dict[str, object],
+    further: list[FurtherJudge] | None,
 ) -> tuple[Any, list[dict[str, Any]]]:
     uid = await _user(maker)
     await _set_lookup(uid, "on")
     sid = await _session(maker, uid, str(fx["statement"]))
     with structlog.testing.capture_logs() as logs:
         await runner.run_job(
-            runner.Job(sid, uid, TRACE, "auto"), _model(fx), _search(fx), second=second
+            runner.Job(sid, uid, TRACE, "auto"), _model(fx), _search(fx), further=further
         )
     ((_, (item,)),) = await store.checks_with_items(uid, session_id=sid)
     return item, logs
@@ -1121,40 +1123,58 @@ async def test_one_judge_still_stores_its_own_entry_so_the_report_works_in_week_
         {"name": settings.fact_check_judge_model_key, "verdict": "wrong"}
     ]
     done = next(r for r in logs if r["event"] == "fact_check_completed")
-    assert done["second_judge"] == "" and done["second_items"] == 0
+    assert done["further"] == {}
 
 
-async def test_two_judges_store_each_verdict_and_the_item_names_who_read_it(
+async def test_a_further_judge_stores_its_verdict_and_never_changes_the_one_of_the_item(
     maker: async_sessionmaker[AsyncSession],
 ) -> None:
-    item, logs = await _run_checked(maker, WRONG, _second(CONFIRMED))
-    assert item.verdict == "wrong"  # the first judge says wrong, the second does not
+    item, logs = await _run_checked(maker, WRONG, [_further(CONFIRMED)])
+    assert item.verdict == "wrong"  # the main judge says wrong, the further judge does not
     assert [(j["name"], j["verdict"]) for j in item.judges] == [
         (settings.fact_check_judge_model_key, "wrong"),
-        ("second-judge", "unclear"),
+        ("further-a", "unclear"),
     ]
-    assert (
-        item.judges[1]["readings"] == [[0.0, 0.0, 1.0]] * 3
-    )  # the second judge read three passages
+    assert item.judges[1]["readings"] == [[0.0, 0.0, 1.0]] * 3  # it read three passages
     shown = item.as_json()["judges"]
     assert [set(j) for j in shown] == [{"name", "verdict"}] * 2
     done = next(r for r in logs if r["event"] == "fact_check_completed")
-    assert done["second_judge"] == "second-judge" and done["second_items"] == 1
+    assert done["further"] == {"further-a": {"items": 1, "calls": 3}}
     assert str(WRONG["statement"]) not in json.dumps(logs, default=str)
 
 
-async def test_a_second_judge_that_is_down_leaves_one_log_line_and_a_done_check(
+async def test_a_red_further_judge_on_a_confirmed_item_leaves_it_confirmed_in_the_database(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    red_on_confirmed = {**CONFIRMED, "probs": WRONG["probs"]}
+    item, _ = await _run_checked(maker, CONFIRMED, [_further(red_on_confirmed)])
+    assert item.verdict == "confirmed"
+    assert [(j["name"], j["verdict"]) for j in item.judges] == [
+        (settings.fact_check_judge_model_key, "confirmed"),
+        ("further-a", "wrong"),
+    ]
+
+
+async def test_a_further_judge_that_is_down_leaves_one_log_line_with_its_name_and_the_next_one_reads(
     maker: async_sessionmaker[AsyncSession],
 ) -> None:
     from personal_agent.fact_check.slm import ModelUnavailableError  # noqa: PLC0415
 
-    second = _second(WRONG, error=ModelUnavailableError("TimeoutError"))
-    item, logs = await _run_checked(maker, WRONG, second)
+    broken = _further(WRONG, "further-a", error=ModelUnavailableError("TimeoutError"))
+    good = _further(CONFIRMED, "further-b")
+    item, logs = await _run_checked(maker, WRONG, [broken, good])
     assert item.verdict == "wrong" and [j["name"] for j in item.judges] == [
-        settings.fact_check_judge_model_key
+        settings.fact_check_judge_model_key,
+        "further-b",
     ]
-    (line,) = [r for r in logs if r["event"] == "fact_check_second_judge_down"]
-    assert line["reason"] == "TimeoutError" and line["session_id"] and "statement" not in line
+    (line,) = [r for r in logs if r["event"] == "fact_check_further_judge_down"]
+    assert line["judge"] == "further-a" and line["reason"] == "TimeoutError"
+    assert line["session_id"] and "statement" not in line and line["read"] == 0
+    done = next(r for r in logs if r["event"] == "fact_check_completed")
+    assert done["further"] == {
+        "further-a": {"items": 0, "calls": 0},  # the call that failed is not counted
+        "further-b": {"items": 1, "calls": 3},
+    }
     rows = await _rows(maker, "SELECT state FROM fact_checks")
     assert rows[0].state == "done"
 
@@ -1227,6 +1247,7 @@ async def test_the_trial_report_counts_the_alarms_of_each_judge_and_the_decision
     )
     assert check is not None
     a, b = "qwen-judge", "nemo-judge"
+    c = "tiny-judge"
     rows = [
         # week 1 (one judge): an alarm and a calm item
         ({a: "wrong"}, "open", "2026-12-21"),
@@ -1239,6 +1260,12 @@ async def test_the_trial_report_counts_the_alarms_of_each_judge_and_the_decision
         ({a: "unclear", b: "unclear"}, "unimportant", "2026-12-30"),
         ({a: "wrong"}, "open", "2026-12-31"),  # the second judge was down: a different row
         (None, "open", "2026-12-20"),  # before migration 0065
+        # three judges: each combination of raisers is its own row
+        ({a: "confirmed", b: "wrong", c: "wrong"}, "open", "2026-12-29"),
+        ({a: "wrong", b: "unclear", c: "wrong"}, "kept", "2026-12-29"),
+        ({a: "wrong", b: "wrong", c: "wrong"}, "open", "2026-12-29"),
+        ({a: "confirmed", b: "unclear", c: "wrong"}, "open", "2026-12-29"),
+        ({a: "confirmed", b: "confirmed", c: "confirmed"}, "kept", "2026-12-29"),
     ]
     for n, (verdicts, decision, day) in enumerate(rows, start=1):
         await _seed(maker, check.id, uid, n, verdicts, decision, day)
@@ -1252,12 +1279,24 @@ async def test_the_trial_report_counts_the_alarms_of_each_judge_and_the_decision
     assert table[(pair, f"{a} only")]["items"] == 2
     assert (table[(pair, f"{a} only")]["corrected"], table[(pair, f"{a} only")]["open"]) == (1, 1)
     assert table[(pair, f"{b} only")]["kept"] == 1
-    assert table[(pair, "both")]["items"] == 1 and table[(pair, "both")]["corrected"] == 1
+    assert table[(pair, f"{b}+{a} only")]["items"] == 1
+    assert table[(pair, f"{b}+{a} only")]["corrected"] == 1
     assert table[(pair, "none")]["unimportant"] == 1
     assert table[(a, f"{a} only")]["items"] == 1  # read by one judge only
     assert ("no judge data", "none") not in table  # outside the range
+    # three judges: the read set is one row, and each combination of raisers is one row of it
+    trio = f"{b}+{a}+{c}"  # the names in alphabetical order
+    assert {r for (read, r) in table if read == trio} == {
+        f"{c} only",
+        f"{b}+{c} only",
+        f"{b}+{a}+{c} only",
+        f"{a}+{c} only",
+        "none",
+    }
+    assert table[(trio, f"{c} only")]["items"] == 1 and table[(trio, "none")]["kept"] == 1
+    assert table[(trio, f"{a}+{c} only")]["kept"] == 1
     whole = await report.fetch(None, None, "none")
-    assert sum(r["items"] for r in whole) == 9
+    assert sum(r["items"] for r in whole) == 14
     assert any(r["read_by"] == "no judge data" for r in whole)
     weeks = await report.fetch(date(2026, 12, 21), date(2027, 1, 4), "week")
     assert {r["bucket"] for r in weeks} == {"2026-12-21", "2026-12-28"}

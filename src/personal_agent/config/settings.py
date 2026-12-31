@@ -7,7 +7,15 @@ from pathlib import Path
 from typing import Literal
 
 import structlog
-from pydantic import Field, SecretStr, ValidationInfo, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from personal_agent.config._google_calendar_key import (
@@ -42,6 +50,31 @@ log = structlog.get_logger(__name__)
 #: orchestrator package imports the executor and config cannot import it back.
 Thoroughness = Literal["quick", "standard", "thorough"]
 THOROUGHNESS_LEVELS: tuple[Thoroughness, ...] = ("quick", "standard", "thorough")
+
+
+class FurtherJudgeSetting(BaseModel):
+    """One further judge of the facts check (FRE-2023): a catalog key and its own two thresholds.
+
+    The JSON form is ``{"key": "d1-2b", "against": 0.64, "for": 0.95}``. ``for`` is a Python keyword, so the
+    field is ``support``.
+
+    Attributes:
+        key: The key of a local ``kind: decision`` deployment in ``config/models.yaml``.
+        against: The probability at which a passage counts as against (like ``fact_check_against``).
+        support: The probability at which a passage counts as for (like ``fact_check_for``).
+    """
+
+    model_config = ConfigDict(
+        frozen=True,
+        extra="forbid",
+        validate_by_name=True,
+        validate_by_alias=True,
+        serialize_by_alias=True,
+    )
+
+    key: str = Field(min_length=1, pattern=r"^\S(.*\S)?$")
+    against: float = Field(ge=0.0, le=1.0)
+    support: float = Field(alias="for", ge=0.0, le=1.0)
 
 
 class AppConfig(BaseSettings):
@@ -205,26 +238,18 @@ class AppConfig(BaseSettings):
             "answer. The main claim is always checked."
         ),
     )
-    fact_check_second_judge_model_key: str = Field(
-        default="",
+    fact_check_further_judges: list[FurtherJudgeSetting] = Field(
+        default=[],
         description=(
-            "Key in config/models.yaml of a second judge of the facts check (FRE-2011 trial). Empty "
-            "(the default): one judge, and nothing changes. With a key, the second judge runs its own "
-            "pass after the first and applies the whole rule alone; one alarm of the two raises the "
-            "item. It must be a local deployment. If it does not answer, the first judge decides alone."
+            "Further judges of the facts check (FRE-2011 trial, FRE-2023). Empty (the default): one "
+            "judge, and nothing changes. Each entry has the key of a local decision deployment in "
+            "config/models.yaml and its own two thresholds: "
+            'AGENT_FACT_CHECK_FURTHER_JUDGES=\'[{"key":"d1-2b","against":0.64,"for":0.95}]\'. '
+            "Each further judge reads the same passages after the main judge (fact_check_judge_model_key) "
+            "and applies the whole rule alone. Its verdict is stored with the item and never changes the "
+            "verdict of the main judge. A judge that does not answer ends only its own pass. An entry "
+            "that is not usable, repeats a key or names the main judge is left out, with one log line."
         ),
-    )
-    fact_check_second_against: float = Field(
-        default=0.5,
-        ge=0.0,
-        le=1.0,
-        description="Like fact_check_against, for the second judge (FRE-2011 trial).",
-    )
-    fact_check_second_for: float = Field(
-        default=0.9,
-        ge=0.0,
-        le=1.0,
-        description="Like fact_check_for, for the second judge (FRE-2011 trial).",
     )
     fact_check_private_at: float = Field(
         default=0.3,

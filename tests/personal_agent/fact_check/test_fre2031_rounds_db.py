@@ -24,7 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from personal_agent.config import settings
 from personal_agent.fact_check import runner, store
-from personal_agent.fact_check.pipeline import SecondJudge, statement_cap
+from personal_agent.fact_check.pipeline import FurtherJudge, statement_cap
 from personal_agent.fact_check.rule import Limits
 from personal_agent.fact_check.slm import ModelUnavailableError
 from personal_agent.service.auth import RequestUser
@@ -506,10 +506,10 @@ async def test_a_half_checked_answer_costs_only_what_is_left_in_the_cost_text(
     assert body["checks"][0]["pending"] == 9 and body["checks"][0]["state"] == "failed"
 
 
-# -- the second judge reads after each round --------------------------------------------------------------------
+# -- a further judge reads after each round --------------------------------------------------------------------
 
 
-async def test_the_second_judge_reads_the_three_statements_of_each_round_after_the_first_judge(
+async def test_a_further_judge_reads_the_three_statements_of_each_round_after_the_main_judge(
     maker: async_sessionmaker[AsyncSession],
 ) -> None:
     uid = await _user(maker)
@@ -518,9 +518,9 @@ async def test_the_second_judge_reads_the_three_statements_of_each_round_after_t
     events: list[str] = []
     model = _model(6)
     model.events = events
-    judge = FakeJudge(events=events)
-    second = SecondJudge(judge, "second-key", Limits(0.5, 0.9))
-    await runner.run_job(_job(sid, uid), model, _search(), second, idle=_no_wait)
+    judge = FakeJudge(events=events, label="second")
+    further = [FurtherJudge(judge, "further-key", Limits(0.5, 0.9))]
+    await runner.run_job(_job(sid, uid), model, _search(), further, idle=_no_wait)
     _, items = await _one(uid)
     assert [k for k, _ in itertools.groupby(events)] == ["first", "second", "first", "second"]
     assert all(len(i.judges) == 2 for i in items) and [i.round for i in items] == [1, 1, 1, 2, 2, 2]

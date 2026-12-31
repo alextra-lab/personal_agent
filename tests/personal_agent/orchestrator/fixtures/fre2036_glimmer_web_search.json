@@ -1,0 +1,31 @@
+{
+ "description": "Search the live web when you need a fact about the real world that you are not certain of from training data \u2014 a specific brand, product, shop, price, current name, or availability. Returns titles, URLs and page excerpts. Each search goes to two search APIs at once, Exa and Brave, and their results are merged; both are third-party vendors that see the query text, and each search is paid. Excerpts keep the page's line breaks and markdown tables. A question about the world goes here, not to search_memory (what this system already knows) or recall_personal_history (the user's own past conversations). Naming a brand, product or shop without a result behind it is a guess, even when the question names it. Do not use it for arithmetic or reasoning that needs no outside fact. To read a page whose URL you have, use fetch_url. For a weather forecast or current conditions, use the weather tool, not this one.\n\nCategories: general (default), news, it, science. 'news' searches recent news (past week). 'it' searches developer sites (GitHub, Stack Overflow, MDN, Hugging Face, Docker Hub). 'science' searches research sites (arXiv, PubMed, Semantic Scholar, Crossref, OpenAlex). Any other value searches the general web.\n\nSize: 'brief' (default) returns short excerpts. 'full' returns longer excerpts. Why brief is the default: you read new text slowly, about 375 tokens a second. A full search adds about 10,000 tokens, so each one makes the person wait about 25 seconds longer, and three make it more than a minute. In a blind test, answers from brief results were as good as answers from full results. Use 'full' in two cases only: the person asks you to look deeper, in detail or thoroughly, or a brief result showed the right page but not the detail you need. At most two full searches run for one question.\n\nIf one of the two providers fails, the result carries 'degraded_retrieval': true, names the failed provider in 'failed_providers', and adds a 'retrieval_warning' \u2014 treat such a result set with more caution than a normal result.\n\nExamples: web_search(query=\"best tinned tuna brand France supermarket\"), web_search(query=\"asyncio TaskGroup cancel\", categories=\"it\"), web_search(query=\"average monthly rainfall Lyon table\", size=\"full\").",
+ "parameters": {
+  "type": "object",
+  "properties": {
+   "query": {
+    "type": "string",
+    "description": "Search query text."
+   },
+   "categories": {
+    "type": "string",
+    "description": "Search category. Options: general (default), news (past week), it (developer sites), science (research sites). Any other value searches the general web."
+   },
+   "size": {
+    "type": "string",
+    "enum": [
+     "brief",
+     "full"
+    ],
+    "description": "How much text each result carries. 'brief' (default): short excerpts. 'full': longer excerpts, for when brief ones miss the detail you need."
+   },
+   "time_range": {
+    "type": "string",
+    "description": "Filter results by time. Options: 'day', 'week', 'month', 'year'. Omit for no time filter."
+   }
+  },
+  "required": [
+   "query"
+  ]
+ }
+}

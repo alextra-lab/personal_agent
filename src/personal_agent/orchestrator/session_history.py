@@ -809,11 +809,82 @@ def render_evicted(
     return f"{head}It is no longer in view; call the tool again if you need it.]"
 
 
+#: FRE-2036: Glimmer copies its older calls. With ``size="full"`` in the history it asked for full in
+#: 19 of 33 normal searches; with no ``size`` in the older calls, in 0 of 27. The text for the model
+#: leaves out ``size`` of a ``web_search`` call when its value is ``full``, read as the tool reads it
+#: (``web_search_executor``: any case, with spaces). A call with ``brief`` keeps its stored text byte
+#: for byte: Glimmer writes ``size="brief"`` itself, and a call that the next request shows in
+#: another form would cost the cache of the server for the whole turn. The stored message keeps it.
+_HIDDEN_ARGUMENT = ("web_search", "size", "full")
+
+
+def _model_arguments(name: str, arguments_json: str) -> str:
+    """Return the arguments of a stored call as the model reads them in a later turn.
+
+    The text is a pure function of the stored text, so every request of every later turn, and the
+    early read of the conversation, send the same bytes. Only a call that asks for full is encoded
+    again, in the form of the store (``json.dumps`` with its defaults). Every other call returns its
+    stored text unchanged.
+
+    Args:
+        name: The tool name.
+        arguments_json: The stored arguments of the call.
+
+    Returns:
+        The arguments, without ``size`` when a ``web_search`` call asked for ``full``.
+    """
+    tool, key, hidden_value = _HIDDEN_ARGUMENT
+    if name != tool or f'"{key}"' not in arguments_json:
+        return arguments_json
+    try:
+        parsed = json.loads(arguments_json)
+    except ValueError:
+        return arguments_json
+    if not isinstance(parsed, dict):
+        return arguments_json
+    value = parsed.get(key)
+    if not isinstance(value, str) or value.strip().lower() != hidden_value:
+        return arguments_json
+    return json.dumps({k: v for k, v in parsed.items() if k != key})
+
+
+def _model_head(message: dict[str, Any]) -> dict[str, Any]:
+    """Return an assistant message whose calls carry the arguments as the model reads them.
+
+    Args:
+        message: The stored assistant message with calls. Never changed.
+
+    Returns:
+        The same object when no call changes, else a copy with new ``tool_calls``.
+    """
+    calls = message.get("tool_calls") or []
+    shown = [
+        {
+            **call,
+            "function": {
+                **call["function"],
+                "arguments": _model_arguments(
+                    str(call["function"].get("name")), str(call["function"].get("arguments"))
+                ),
+            },
+        }
+        for call in calls
+    ]
+    if all(
+        a["function"]["arguments"] == b["function"]["arguments"]
+        for a, b in zip(shown, calls, strict=True)
+    ):
+        return message
+    return {**message, "tool_calls": shown}
+
+
 def _call_arguments(exchange: StoredExchange) -> dict[str, str]:
     arguments: dict[str, str] = {}
     for message in exchange.body:
         for call in message.get("tool_calls") or []:
-            arguments[str(call["id"])] = str(call["function"]["arguments"])
+            arguments[str(call["id"])] = _model_arguments(
+                str(call["function"].get("name")), str(call["function"]["arguments"])
+            )
     return arguments
 
 
@@ -862,7 +933,7 @@ def _render_exchange(
                 out.append({"role": "user", "content": text})
             continue
         if message["role"] == "assistant":
-            kept_head = _without_spent_reasoning(message, evicted)
+            kept_head = _without_spent_reasoning(_model_head(message), evicted)
             out.append({**kept_head, _REPLAY_MARKER_KEY: exchange.trace_id})
             continue
         call_id = str(message["tool_call_id"])

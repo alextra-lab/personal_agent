@@ -12,10 +12,10 @@ import json
 import re
 import time
 from collections import OrderedDict
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Literal, NoReturn
+from typing import Any, Literal, NoReturn
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
@@ -38,6 +38,44 @@ class WebSearchError(ToolError[WebSearchCode]):
     """A ``web_search`` failure (ADR-0156 D6.1)."""
 
 
+#: FRE-2036: the paragraph of the tool text about the size option, for a primary whose reading
+#: speed is not known. It claims no speed. ``SIZE_TEXT_GLIMMER`` replaces it for Glimmer.
+SIZE_TEXT = (
+    "\n\nSize: 'brief' (default) returns short excerpts. 'full' returns longer excerpts, and "
+    "each full search makes the person wait longer. Use 'full' in two cases only: the person asks "
+    "you to look deeper, in detail or thoroughly, or a brief result showed the right page but not "
+    "the detail you need. At most two full searches run for one question."
+)
+
+#: FRE-2036: the paragraph for Glimmer, word for word as tested on 2026-12-31 (the first step of 20
+#: questions: 0 full of 43 searches with no ``size`` in the older calls). The numbers are Glimmer's
+#: reading speed on the local server. No other model gets them.
+SIZE_TEXT_GLIMMER = (
+    "\n\nSize: 'brief' (default) returns short excerpts. 'full' returns longer excerpts. Why brief "
+    "is the default: you read new text slowly, about 375 tokens a second. A full search adds about "
+    "10,000 tokens, so each one makes the person wait about 25 seconds longer, and three make it "
+    "more than a minute. In a blind test, answers from brief results were as good as answers from "
+    "full results. Use 'full' in two cases only: the person asks you to look deeper, in detail or "
+    "thoroughly, or a brief result showed the right page but not the detail you need. At most two "
+    "full searches run for one question."
+)
+
+#: The example of the tested text. A helper has no ``size``, so its text leaves the example out.
+SIZE_EXAMPLE = ', web_search(query="average monthly rainfall Lyon table", size="full")'
+
+_SIZE_PARAMETER_TEXT = (
+    "How much text each result carries. 'brief' (default): short excerpts. "
+    "'full': longer excerpts, for when brief ones miss the detail you need."
+)
+
+#: FRE-2036: the most full searches of one turn. A further one runs brief.
+MAX_FULL_SEARCHES_PER_TURN = 2
+
+_DOWNGRADE_NOTE = (
+    "This search ran brief, not full: at most two full searches run for one question, and this "
+    "question has had two."
+)
+
 web_search_tool = ToolDefinition(
     result_retention="session",  # FRE-1990
     name="web_search",
@@ -58,11 +96,12 @@ web_search_tool = ToolDefinition(
         "(past week). 'it' searches developer sites (GitHub, Stack Overflow, MDN, Hugging "
         "Face, Docker Hub). 'science' searches research sites (arXiv, PubMed, Semantic "
         "Scholar, Crossref, OpenAlex). Any other value searches the general web."
+        f"{SIZE_TEXT}"
         "\n\nIf one of the two providers fails, the result carries 'degraded_retrieval': "
         "true, names the failed provider in 'failed_providers', and adds a "
         "'retrieval_warning' — treat such a result set with more caution than a normal result."
         '\n\nExamples: web_search(query="best tinned tuna brand France supermarket"), '
-        'web_search(query="asyncio TaskGroup cancel", categories="it").'
+        f'web_search(query="asyncio TaskGroup cancel", categories="it"){SIZE_EXAMPLE}.'
     ),
     category="network",
     parameters=[
@@ -87,6 +126,19 @@ web_search_tool = ToolDefinition(
             json_schema=None,
         ),
         ToolParameter(
+            name="size",
+            type="string",
+            description=_SIZE_PARAMETER_TEXT,
+            required=False,
+            default=None,
+            # The schema that was tested (FRE-2036): the registry sends ``json_schema`` as it is.
+            json_schema={
+                "type": "string",
+                "enum": ["brief", "full"],
+                "description": _SIZE_PARAMETER_TEXT,
+            },
+        ),
+        ToolParameter(
             name="time_range",
             type="string",
             description=(
@@ -105,11 +157,83 @@ web_search_tool = ToolDefinition(
     requires_sandbox=False,
     timeout_seconds=15,
     error_codes=error_codes(WebSearchError),
-    # FRE-2035: a model search is always brief. The ceiling was set for the full size (FRE-1766:
-    # 19,245 result tokens measured); brief stays far below it.
+    # FRE-1766: a recorded size='full' search (24 merged pages, markdown tables) measured 19,245
+    # result tokens, and Exa returned up to 5,757 characters for a 2,000-character highlight limit.
+    # The contract ceiling leaves headroom above that; brief stays far below. A full search for
+    # recent things never meets the cut of the contract: ``web_search_executor`` drops its oldest
+    # results first (FRE-2036).
     max_result_tokens=25_000,
     truncation_next_action="Call web_search again with a narrower query.",
 )
+
+
+def _edit_web_search(
+    definitions: Sequence[dict[str, Any]],
+    edit: Callable[[dict[str, Any], dict[str, Any]], None],
+) -> list[dict[str, Any]]:
+    """Return copies of tool definitions in which ``edit`` changed the ``web_search`` one.
+
+    Args:
+        definitions: Tool definitions in OpenAI format. Never changed.
+        edit: Called with a copy of the function body and a copy of its ``properties``.
+
+    Returns:
+        A new list. A definition of another tool is the same object.
+    """
+    out: list[dict[str, Any]] = []
+    for definition in definitions:
+        function = definition.get("function")
+        if not isinstance(function, dict) or function.get("name") != web_search_tool.name:
+            out.append(dict(definition))
+            continue
+        body = dict(function)
+        parameters = dict(body.get("parameters") or {})
+        properties = dict(parameters.get("properties") or {})
+        edit(body, properties)
+        parameters["properties"] = properties
+        body["parameters"] = parameters
+        out.append({**definition, "function": body})
+    return out
+
+
+def with_glimmer_size_text(
+    definitions: Sequence[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Give the ``web_search`` definition the size paragraph that is true for Glimmer (FRE-2036).
+
+    Args:
+        definitions: Tool definitions in OpenAI format, as the registry builds them.
+
+    Returns:
+        New definitions. The paragraph of :data:`SIZE_TEXT` becomes :data:`SIZE_TEXT_GLIMMER`.
+    """
+
+    def edit(body: dict[str, Any], _properties: dict[str, Any]) -> None:
+        body["description"] = str(body["description"]).replace(SIZE_TEXT, SIZE_TEXT_GLIMMER)
+
+    return _edit_web_search(definitions, edit)
+
+
+def without_size_option(
+    definitions: Sequence[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Take the size option out of the ``web_search`` definition, for a helper (FRE-2036).
+
+    Args:
+        definitions: Tool definitions in OpenAI format, as the registry builds them.
+
+    Returns:
+        New definitions without the ``size`` property, its paragraph and its example.
+    """
+
+    def edit(body: dict[str, Any], properties: dict[str, Any]) -> None:
+        properties.pop("size", None)
+        body["description"] = (
+            str(body["description"]).replace(SIZE_TEXT, "").replace(SIZE_EXAMPLE, "")
+        )
+
+    return _edit_web_search(definitions, edit)
+
 
 # ── Direct providers (FRE-1766) ─────────────────────────────────────────────
 
@@ -760,6 +884,39 @@ def _note_lookup_served(trace_id: str, query: str) -> None:
     _lookup_failures.pop(_lookup_key(trace_id, query), None)
 
 
+_FULL_SEARCHES_MAX_TURNS = 256
+_full_searches: OrderedDict[str, int] = OrderedDict()
+"""Full searches that were sent, per turn (FRE-2036), keyed by trace id. The bound keeps a long-running
+process from collecting a key for every turn: the oldest key goes first."""
+
+
+def _take_full_slot(trace_id: str) -> bool:
+    """Count one full search of this turn, when the turn has one left.
+
+    The check and the count run with no ``await`` between them, so calls that run at the same time
+    (a model can send four at once) cannot pass the check together.
+
+    Args:
+        trace_id: The turn's trace id.
+
+    Returns:
+        True when the search may run full. False when the turn already sent the most.
+    """
+    count = _full_searches.pop(trace_id, 0)
+    allowed = count < MAX_FULL_SEARCHES_PER_TURN
+    _full_searches[trace_id] = count + 1 if allowed else count
+    while len(_full_searches) > _FULL_SEARCHES_MAX_TURNS:
+        _full_searches.popitem(last=False)
+    return allowed
+
+
+def _give_back_full_slot(trace_id: str) -> None:
+    """Give back the slot of a full search that no provider served: the model got nothing."""
+    count = _full_searches.pop(trace_id, 0) - 1
+    if count > 0:
+        _full_searches[trace_id] = count
+
+
 def _raise_both_failed(
     failures: Sequence[ProviderFailure], trace_id: str, *, attempt: int = 1
 ) -> NoReturn:
@@ -800,6 +957,7 @@ def _raise_both_failed(
 async def web_search_executor(
     query: str = "",
     categories: str | None = None,
+    size: str | None = None,
     time_range: str | None = None,
     *,
     ctx: TraceContext,
@@ -813,16 +971,21 @@ async def web_search_executor(
     Args:
         query: Search query text.
         categories: ``general``, ``news``, ``it`` or ``science``; anything else is general.
+        size: ``brief`` (default) or ``full``; anything else is brief. A turn runs at most
+            ``MAX_FULL_SEARCHES_PER_TURN`` full searches, and a further one runs brief (FRE-2036).
+            A helper never names it: its call carries ``brief`` (``tools.yaml``).
         time_range: ``day``, ``week``, ``month`` or ``year``, or ``None``.
         ctx: Trace context for logging and cost rows.
 
     Returns:
         Dict with ``results`` (each ``title``, ``url``, ``content``, ``provider``, and
         ``published_date`` when the provider gave one), ``result_count``, ``query``,
-        ``category``, ``size``, ``providers_contributed``,
+        ``category``, ``providers_contributed``,
         ``failed_providers`` (each ``provider``, ``kind``, ``reason``) and
         ``degraded_retrieval``. A ``retrieval_warning`` is added when a provider failed. A
-        search for recent things has its results in date order and a ``note`` (FRE-2037).
+        search for recent things has its results in date order and a ``note`` (FRE-2037). A
+        ``note`` also says so when a full search ran brief (FRE-2036). A full search for recent
+        things that passes the tool's bound loses its oldest results, never the newest.
 
     Raises:
         WebSearchError: When the query is empty, or neither provider returned results.
@@ -837,10 +1000,12 @@ async def web_search_executor(
         )
 
     category = resolve_category(categories)
-    # FRE-2035: a model has no size option. Glimmer asked for full in every search, and it reads
-    # new text slowly. The facts check asks for full itself (``search_for_fact_check``).
-    resolved_size: SearchSize = "brief"
     trace_id = ctx.trace_id
+    # FRE-2036: a full search takes one of the two slots of the turn when it is sent. The facts check
+    # asks for full itself (``search_for_fact_check``) and takes no slot.
+    wants_full = (size or "").strip().lower() == "full"
+    resolved_size: SearchSize = "full" if wants_full and _take_full_slot(trace_id) else "brief"
+    downgraded = wants_full and resolved_size == "brief"
 
     log.info(
         "web_search_started",
@@ -848,6 +1013,7 @@ async def web_search_executor(
         query=query[:120],
         categories=category,
         size=resolved_size,
+        size_downgraded=downgraded,
         time_range=time_range,
     )
 
@@ -855,23 +1021,31 @@ async def web_search_executor(
         query, category=category, size=resolved_size, time_range=time_range
     )
     providers: tuple[ProviderName, ProviderName] = ("exa", "brave")
-    async with create_guarded_http_client(
-        timeout=settings.web_search_timeout_seconds,
-    ) as client:
-        calls = await asyncio.gather(
-            *(_call_provider(p, client, request, trace_id) for p in providers)
-        )
+    try:
+        async with create_guarded_http_client(
+            timeout=settings.web_search_timeout_seconds,
+        ) as client:
+            calls = await asyncio.gather(
+                *(_call_provider(p, client, request, trace_id) for p in providers)
+            )
 
-    # ADR-0160 D9.3: one api_costs row per 2xx call, results or not.
-    billed = [(call.provider, call.cost_usd) for call in calls if call.cost_usd is not None]
-    for provider, cost_usd in billed:
-        await _record_search_cost(provider, cost_usd, ctx)
+        # ADR-0160 D9.3: one api_costs row per 2xx call, results or not.
+        billed = [(call.provider, call.cost_usd) for call in calls if call.cost_usd is not None]
+        for provider, cost_usd in billed:
+            await _record_search_cost(provider, cost_usd, ctx)
+    except BaseException:
+        # A cancelled call or a timeout of the tool layer: the model got nothing, so the slot returns.
+        if resolved_size == "full":
+            _give_back_full_slot(trace_id)
+        raise
 
     failures = [call.failure for call in calls if call.failure is not None]
     served = [call for call in calls if call.failure is None]
     contributed: list[ProviderName] = [call.provider for call in served]
 
     if not contributed:
+        if resolved_size == "full":
+            _give_back_full_slot(trace_id)  # the model got nothing, so its retry may run full
         # FRE-1768: one owner alert per outage when both providers refused.
         web_search_alerts.note_search_failed(failures, trace_id=trace_id)
         _raise_both_failed(failures, trace_id, attempt=_note_lookup_failed(trace_id, query))
@@ -885,42 +1059,68 @@ async def web_search_executor(
     recent = asks_for_recent(category, time_range)
     if recent:
         hits = sort_by_date(hits)
-    results: list[dict[str, object]] = []
-    for h in hits:
-        entry: dict[str, object] = {
-            "title": h.title,
-            "url": h.url,
-            "content": h.content,
-            "provider": h.provider,
-        }
-        if h.published_date is not None:
-            entry["published_date"] = h.published_date
-        results.append(entry)
-    output: dict[str, object] = {
-        "results": results,
-        "result_count": len(hits),
-        "query": query,
-        "category": category,
-        "size": resolved_size,
-        "providers_contributed": sorted(contributed),
-        "failed_providers": [
-            {"provider": f.provider, "kind": f.kind, "reason": f.reason} for f in failures
-        ],
-        "degraded_retrieval": bool(failures),
-    }
+    notes: list[str] = []
     if recent:
-        output["note"] = _RECENT_NOTE
-    if failures:
-        failed = ", ".join(f"{f.provider} ({f.reason})" for f in failures)
-        output["retrieval_warning"] = (
-            f"A search provider failed this search: {failed}. Results came only from "
-            f"{', '.join(sorted(contributed))}. Treat this result set with caution — it may "
-            "miss what a healthy search would return."
-        )
+        notes.append(_RECENT_NOTE)
+    if downgraded:
+        notes.append(_DOWNGRADE_NOTE)
+
+    def assemble(omitted: int) -> dict[str, object]:
+        """Build the result without the ``omitted`` oldest hits."""
+        shown = hits[omitted:]
+        results: list[dict[str, object]] = []
+        for h in shown:
+            entry: dict[str, object] = {
+                "title": h.title,
+                "url": h.url,
+                "content": h.content,
+                "provider": h.provider,
+            }
+            if h.published_date is not None:
+                entry["published_date"] = h.published_date
+            results.append(entry)
+        built: dict[str, object] = {
+            "results": results,
+            "result_count": len(shown),
+            "query": query,
+            "category": category,
+            "providers_contributed": sorted(contributed),
+            "failed_providers": [
+                {"provider": f.provider, "kind": f.kind, "reason": f.reason} for f in failures
+            ],
+            "degraded_retrieval": bool(failures),
+        }
+        extra = [f"{omitted} older results were left out to fit the size limit."] if omitted else []
+        if notes or extra:
+            built["note"] = " ".join([*notes, *extra])
+        if failures:
+            failed = ", ".join(f"{f.provider} ({f.reason})" for f in failures)
+            built["retrieval_warning"] = (
+                f"A search provider failed this search: {failed}. Results came only from "
+                f"{', '.join(sorted(contributed))}. Treat this result set with caution — it may "
+                "miss what a healthy search would return."
+            )
+        return built
 
     # ADR-0160 D9.8: the result as the contract renders it (``render_content``), before
     # the contract's token bound.
+    omitted = 0
+    output = assemble(omitted)
     rendered = json.dumps({"ok": True, **output}, default=str)
+    # FRE-2036: the contract cuts a result from the end, and a search for recent things has the
+    # newest hits and the note last. Over the bound, the oldest hits go, so that the newest and the
+    # note stay. The first cut is in proportion to the excess; single hits go after that.
+    bound = web_search_tool.max_result_tokens
+    tokens = result_tokens(rendered)
+    if recent and tokens > bound and len(hits) > 1:
+        omitted = min(len(hits) - 1, int(len(hits) * (1 - bound / tokens)))
+        while True:
+            output = assemble(omitted)
+            rendered = json.dumps({"ok": True, **output}, default=str)
+            if omitted >= len(hits) - 1 or result_tokens(rendered) <= bound:
+                break
+            omitted += 1
+    hits = hits[omitted:]
     log.info(
         "web_search_completed",
         trace_id=trace_id,

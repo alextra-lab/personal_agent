@@ -164,7 +164,7 @@ class SubAgentToolDecision(BaseModel):
         ),
     )
 
-    param_forced: dict[str, bool] = Field(
+    param_forced: dict[str, bool | str] = Field(
         default_factory=dict,
         description=(
             "Per-parameter values pinned only for the sub-agent principal (FRE-1564). The "
@@ -216,7 +216,7 @@ class SubAgentToolDecision(BaseModel):
 
     @field_validator("param_forced")
     @classmethod
-    def _forced_names_are_not_blank(cls, value: dict[str, bool]) -> dict[str, bool]:
+    def _forced_names_are_not_blank(cls, value: dict[str, bool | str]) -> dict[str, bool | str]:
         """Reject a blank parameter name.
 
         Args:

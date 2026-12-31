@@ -127,6 +127,7 @@ from personal_agent.telemetry.trace import TraceContext
 from personal_agent.tools.argument_aliases import canonical_arguments
 from personal_agent.tools.contract import dispatch_error, result_tokens
 from personal_agent.tools.read_skill import ReadSkillError, narrow_read_skill_definition
+from personal_agent.tools.web import without_size_option
 
 logger = structlog.get_logger(__name__)
 
@@ -325,6 +326,8 @@ def _build_tool_defs(tool_names: list[str]) -> list[dict[str, Any]] | None:
         mode=None, include_worker_only=True, revealed=None
     )
     defs = [d for d in all_defs if d.get("function", {}).get("name") in granted]
+    # FRE-2036: only the main model may ask web_search for full results. A helper sees no `size`.
+    defs = without_size_option(defs)
     held = tool_names
     if is_restricted_turn():
         # FRE-2007: the registry left out the tools that are closed to this identity. The skills

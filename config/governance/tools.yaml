@@ -45,7 +45,13 @@ sub_agent_tools:
 
   web_search:
     granted: true
+    param_forced:
+      size: brief
     reason: >-
+      FRE-2036, 2026-12-31: `size` is pinned to brief. Only the main model may ask for full
+      results (at most two for each turn); a helper sees no `size` in its tool text, and a helper
+      that names it still gets brief.
+
       FRE-1463, 2026-09-08. Its absence produces confabulation, not silence: two
       research sub-agents refused this tool wrote a ranked agency table and a
       pricing verification from parametric recall, then ran run_python over the

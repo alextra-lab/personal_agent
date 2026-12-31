@@ -23,6 +23,7 @@ from personal_agent.config import settings
 from personal_agent.config.env_loader import Environment
 from personal_agent.owner_context import closed_arguments, is_restricted_turn
 from personal_agent.telemetry import get_logger
+from personal_agent.tools.web import with_glimmer_size_text
 
 if TYPE_CHECKING:
     from personal_agent.governance.models import Mode
@@ -206,7 +207,60 @@ def _without_unheld_cross_references(
     return out
 
 
+def _primary_reads_slowly() -> bool:
+    """Tell whether the primary of this turn is Glimmer, whose reading speed the tool text names.
+
+    The text of ``web_search`` gives Glimmer's numbers (FRE-2036). The primary is read as every other
+    call site reads it: the selection of the turn, else the binding of the role. The answer holds for
+    a whole session, because the selection does. A change of the primary starts a new prompt anyway.
+
+    Returns:
+        True when the primary deployment has the ``splash_glimmer`` dialect.
+    """
+    from personal_agent.config.model_loader import (  # noqa: PLC0415
+        load_model_config,
+        resolve_role_target,
+    )
+    from personal_agent.config.selection import get_current_selection  # noqa: PLC0415
+    from personal_agent.llm_client.models import Dialect  # noqa: PLC0415
+
+    config = load_model_config()
+    _, definition = resolve_role_target(
+        "primary", model_key=get_current_selection("primary"), config=config
+    )
+    if definition is None:
+        return False
+    provider = config.providers.get(definition.provider) if definition.provider else None
+    dialect = definition.resolve_dialect(provider)
+    return dialect is Dialect.SPLASH_GLIMMER
+
+
 def primary_tool_definitions(
+    registry: ToolRegistry,
+    mode: Mode | None,
+    revealed: Collection[str],
+    probe_tools: Collection[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Return the primary's tool definitions: the base tools, then the revealed ones.
+
+    The size paragraph of ``web_search`` is the one for the primary model (FRE-2036): Glimmer gets its
+    reasons with its reading speed, any other primary gets a text that claims no speed. Both callers of
+    the prompt start (the turn and the warm-up) come here, so the two texts cannot differ.
+
+    Args:
+        registry: The tool registry.
+        mode: The operational mode that filters the tools.
+        revealed: The skill-provided tools that the session revealed (ADR-0156 A5.8).
+        probe_tools: The probe allow-list, as for :func:`_registry_definitions`.
+
+    Returns:
+        The tool definitions in OpenAI function-calling format.
+    """
+    definitions = _registry_definitions(registry, mode, revealed, probe_tools)
+    return with_glimmer_size_text(definitions) if _primary_reads_slowly() else definitions
+
+
+def _registry_definitions(
     registry: ToolRegistry,
     mode: Mode | None,
     revealed: Collection[str],
@@ -278,8 +332,7 @@ def prompt_tool_names(
         The tool names, in registry order.
     """
     return tuple(
-        tool["function"]["name"]
-        for tool in primary_tool_definitions(registry, mode, (), probe_tools)
+        tool["function"]["name"] for tool in _registry_definitions(registry, mode, (), probe_tools)
     )
 
 

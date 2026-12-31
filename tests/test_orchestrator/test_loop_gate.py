@@ -185,7 +185,9 @@ def test_consecutive_warn_repeated_above_threshold():
 def test_consecutive_never_terminally_blocks_when_flag_false():
     """Repeated consecutive calls (even 20) never produce a terminal BLOCK when flag is off."""
     gate = ToolLoopGate()
-    policy = ToolLoopPolicy(loop_max_per_signature=100, loop_max_consecutive=2, loop_consecutive_terminal=False)
+    policy = ToolLoopPolicy(
+        loop_max_per_signature=100, loop_max_consecutive=2, loop_consecutive_terminal=False
+    )
     for i in range(20):
         result = gate.check_before("read_file", f"hash_{i}", policy)
         # Each call past threshold is advisory, never terminal
@@ -223,7 +225,9 @@ def test_consecutive_terminal_when_flag_set():
     """
     gate = ToolLoopGate()
     # With terminal=True, the threshold is hit when 2 calls in a row failed (loop_max_consecutive=2)
-    policy = ToolLoopPolicy(loop_max_per_signature=10, loop_max_consecutive=2, loop_consecutive_terminal=True)
+    policy = ToolLoopPolicy(
+        loop_max_per_signature=10, loop_max_consecutive=2, loop_consecutive_terminal=True
+    )
     r1 = gate.check_before("query_elasticsearch", "hash_a", policy)
     assert r1.decision == GateDecision.ALLOW
     gate.record_result("query_elasticsearch", failed=True)
@@ -250,7 +254,9 @@ def test_consecutive_terminal_default_false_preserves_warn():
 def test_consecutive_terminal_blocked_tool_stays_blocked():
     """Once BLOCK_CONSECUTIVE fires, every subsequent call for that tool is also terminal."""
     gate = ToolLoopGate()
-    policy = ToolLoopPolicy(loop_max_per_signature=10, loop_max_consecutive=2, loop_consecutive_terminal=True)
+    policy = ToolLoopPolicy(
+        loop_max_per_signature=10, loop_max_consecutive=2, loop_consecutive_terminal=True
+    )
     gate.check_before("run_python", "hash_a", policy)  # ALLOW
     gate.record_result("run_python", failed=True)
     gate.check_before("run_python", "hash_b", policy)  # ALLOW
@@ -350,7 +356,9 @@ def test_full_request_scenario_self_telemetry():
     gate = ToolLoopGate()
     # Use loop_max_consecutive=10 so consecutive blocking doesn't interfere.
     # max=2 → advisory at count 3,4; terminal at count 5+
-    policy = ToolLoopPolicy(loop_max_per_signature=2, loop_output_sensitive=True, loop_max_consecutive=10)
+    policy = ToolLoopPolicy(
+        loop_max_per_signature=2, loop_output_sensitive=True, loop_max_consecutive=10
+    )
     args_hash = stable_hash({"query_type": "health"})
 
     r1 = gate.check_before("self_telemetry_query", args_hash, policy)
@@ -540,3 +548,23 @@ def test_gate_blocked_result_is_a_loop_blocked_failure(decision: GateDecision, h
     assert content["error"]["retryable"] is False
     assert decision.value in content["error"]["message"]
     assert hint in content["error"]["next_action"]
+
+
+def test_a_full_search_after_a_brief_one_of_the_same_query_is_not_a_repeat():
+    """FRE-2036: asking for full after a brief result is a different call, so the gate allows it.
+
+    ``size`` is part of the arguments, so the two calls have two signatures. The gate needs no
+    change for the option that returns for the main model. The same call twice still advises.
+    """
+    gate = ToolLoopGate()
+    policy = ToolLoopPolicy()
+    brief = stable_hash({"query": "lyon rainfall", "size": "brief"})
+    plain = stable_hash({"query": "lyon rainfall"})
+    full = stable_hash({"query": "lyon rainfall", "size": "full"})
+
+    assert gate.check_before("web_search", plain, policy).decision == GateDecision.ALLOW
+    # Two calls of one tool in a row only warn (advisory); a repeat of the call would advise.
+    second = gate.check_before("web_search", full, policy)
+    assert second.decision in (GateDecision.ALLOW, GateDecision.WARN_CONSECUTIVE)
+    assert brief != plain != full
+    assert gate.check_before("web_search", full, policy).decision == GateDecision.ADVISE_IDENTITY

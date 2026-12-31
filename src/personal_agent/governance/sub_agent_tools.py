@@ -128,7 +128,7 @@ class ParamClamp:
 
     param: str
     requested: int | float | str
-    applied: int
+    applied: int | str
 
 
 def clamp_sub_agent_tool_params(

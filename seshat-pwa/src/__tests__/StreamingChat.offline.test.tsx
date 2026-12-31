@@ -62,7 +62,8 @@ const Q2 = { role: 'user', content: 'And a second question?', timestamp: T0, tra
 const A2 = { role: 'assistant', content: 'A second answer.', timestamp: T0, trace_id: 't2' };
 
 const offline = () => new LoadError('offline', 'getSessionMessages');
-const SAVED = new Date(2026, 11, 28, 14, 5).getTime();
+// Today at 14:05: the page says "today" only for a copy of this day.
+const SAVED = new Date().setHours(14, 5, 0, 0);
 
 let store: CopyStore;
 

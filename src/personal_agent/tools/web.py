@@ -58,14 +58,11 @@ web_search_tool = ToolDefinition(
         "(past week). 'it' searches developer sites (GitHub, Stack Overflow, MDN, Hugging "
         "Face, Docker Hub). 'science' searches research sites (arXiv, PubMed, Semantic "
         "Scholar, Crossref, OpenAlex). Any other value searches the general web."
-        "\n\nSize: 'brief' (default) returns short excerpts. Use 'full' when brief excerpts "
-        "miss the detail you need, such as a whole table; it returns longer excerpts."
         "\n\nIf one of the two providers fails, the result carries 'degraded_retrieval': "
         "true, names the failed provider in 'failed_providers', and adds a "
         "'retrieval_warning' — treat such a result set with more caution than a normal result."
         '\n\nExamples: web_search(query="best tinned tuna brand France supermarket"), '
-        'web_search(query="asyncio TaskGroup cancel", categories="it"), '
-        'web_search(query="average monthly rainfall Lyon table", size="full").'
+        'web_search(query="asyncio TaskGroup cancel", categories="it").'
     ),
     category="network",
     parameters=[
@@ -90,17 +87,6 @@ web_search_tool = ToolDefinition(
             json_schema=None,
         ),
         ToolParameter(
-            name="size",
-            type="string",
-            description=(
-                "How much text each result carries. 'brief' (default): short excerpts. "
-                "'full': longer excerpts, for when brief ones miss the detail you need."
-            ),
-            required=False,
-            default=None,
-            json_schema={"type": "string", "enum": ["brief", "full"]},
-        ),
-        ToolParameter(
             name="time_range",
             type="string",
             description=(
@@ -119,11 +105,10 @@ web_search_tool = ToolDefinition(
     requires_sandbox=False,
     timeout_seconds=15,
     error_codes=error_codes(WebSearchError),
-    # FRE-1766: a recorded size='full' search (24 merged pages, markdown tables) measured
-    # 19,245 result tokens, and Exa returned up to 5,757 characters for a 2,000-character
-    # highlight limit. The contract ceiling leaves headroom above that; brief stays far below.
+    # FRE-2035: a model search is always brief. The ceiling was set for the full size (FRE-1766:
+    # 19,245 result tokens measured); brief stays far below it.
     max_result_tokens=25_000,
-    truncation_next_action="Call web_search again with size='brief' or a narrower query.",
+    truncation_next_action="Call web_search again with a narrower query.",
 )
 
 # ── Direct providers (FRE-1766) ─────────────────────────────────────────────
@@ -778,7 +763,6 @@ def _raise_both_failed(
 async def web_search_executor(
     query: str = "",
     categories: str | None = None,
-    size: str | None = None,
     time_range: str | None = None,
     *,
     ctx: TraceContext,
@@ -792,7 +776,6 @@ async def web_search_executor(
     Args:
         query: Search query text.
         categories: ``general``, ``news``, ``it`` or ``science``; anything else is general.
-        size: ``brief`` (default) or ``full``; anything else is brief.
         time_range: ``day``, ``week``, ``month`` or ``year``, or ``None``.
         ctx: Trace context for logging and cost rows.
 
@@ -816,7 +799,9 @@ async def web_search_executor(
         )
 
     category = resolve_category(categories)
-    resolved_size: SearchSize = "full" if (size or "").strip().lower() == "full" else "brief"
+    # FRE-2035: a model has no size option. Glimmer asked for full in every search, and it reads
+    # new text slowly. The facts check asks for full itself (``search_for_fact_check``).
+    resolved_size: SearchSize = "brief"
     trace_id = ctx.trace_id
 
     log.info(

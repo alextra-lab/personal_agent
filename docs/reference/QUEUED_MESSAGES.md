@@ -115,6 +115,14 @@ bytes of the last user message), and, for a local primary, when its template wou
 of the earlier rounds (thinking on and `preserve_thinking` not sent as true; the thinking-off mode is
 fine). The turn then keeps the message for the end of the turn, as in stage 1. The turn must have inlined its `<turn_context>` block already (it is added once per turn).
 
+A second safe point serves a turn where the gateway starts helpers (repair of 2027-01-01). Its first call of the main model
+follows the helpers and does not follow a tool round. `step_init` opens the mark when the helper reports are in the
+request (a Stop, a pause with a composed reply, and a planner that declined or failed leave it clear). The block of the
+turn is not inlined at the top of that call, and the inline step targets the newest user message, so that call takes
+after the inline step and after the memory and correction exchanges. The request then ends with: the request and the
+synthesis instruction (one user message, with the block), the `worker_reports` exchange, the memory exchange, the
+message of the owner. Every call that has inlined its block takes at the place above, as before.
+
 **Take.** `take_running_turn` is one transaction: it marks the `waiting` `running_turn` rows with no
 file as `delivered` (with the trace id of the turn and `meta.mid_turn`), and it appends ONE user row
 to `sessions.messages` (oldest first, joined by a blank line, `mid_turn: true`,

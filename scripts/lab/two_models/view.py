@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from scripts.lab.core.control import DeliveredNote
+from scripts.lab.core.cooling import TEST_PROMPT, TEST_PURPOSE
 from scripts.lab.core.wire import MODEL_NAMES, Catalog, Message, ModelName, est_tokens
 from scripts.lab.two_models import texts
 from scripts.lab.two_models.plan import (
@@ -451,6 +452,7 @@ PROMPT_NAMES = (
     "p2_handoff",
     "exam_proposal",
     "plan_step",
+    TEST_PURPOSE,
 )
 
 
@@ -489,6 +491,7 @@ def render_all(parts: ViewParts, folder: Path) -> list[Path]:
         book.p2_stale(me, 6, ph, ph, ph, ph),
         book.p2_handoff(me, ph),
         book.exam_proposal(me, ph, ph),
+        Prompt(TEST_PURPOSE, "(no system message)", TEST_PROMPT),
     ]
     folder.mkdir(parents=True, exist_ok=True)
     written: list[Path] = []

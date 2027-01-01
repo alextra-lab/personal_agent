@@ -21,8 +21,10 @@ from scripts.lab.core.events import (
     PlanChecked,
     Probe,
     ReportWritten,
+    Rested,
     RunEnded,
     RunStarted,
+    Waited,
     read_blob,
     read_events,
 )
@@ -223,3 +225,30 @@ async def test_the_run_ends_at_the_time_limit_and_the_scenario_cannot_change_on_
             clock=clock,
             dry=True,
         )
+
+
+@pytest.mark.asyncio
+async def test_the_driver_rests_by_the_numbers_of_its_scenario(tmp_path: Path) -> None:
+    fake, clock = script(tmp_path)
+    fake.actions.clear()
+    clock.on_sleep.clear()
+    scenario = tmp_path / "scenario" / "scenario.json"
+    data = json.loads(scenario.read_text())
+    data["cooling"] = {"cool_work_min": 2, "cool_rest_min": 1}
+    scenario.write_text(json.dumps(data))
+    reason = await execute(
+        tmp_path,
+        tmp_path / "scenario",
+        fake,
+        sleep=clock.sleep,
+        clock=clock,
+        dry=True,
+        phase_wait_s=PHASE_WAIT_S,
+        poll_s=POLL_S,
+    )
+    events = read_events(tmp_path)
+    rests = [e for e in events if isinstance(e, Rested)]
+    assert reason == "final_proposal"
+    assert rests and all(r.why == "regular" and r.seconds == 60.0 for r in rests)
+    waited = [e for e in events if isinstance(e, Waited) and e.why == "cooling"]
+    assert len(waited) == len(rests)

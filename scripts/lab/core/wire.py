@@ -24,7 +24,7 @@ from typing import Literal, Protocol
 from urllib.parse import urlsplit
 
 import httpx
-from pydantic import BaseModel, ConfigDict, JsonValue
+from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from scripts.lab.core import isolation
 
@@ -66,6 +66,7 @@ class CallResult(BaseModel):
     seconds: float
     ttfb: float = 0.0
     finish: str = "stop"
+    usage: dict[str, JsonValue] = Field(default_factory=dict)
 
     @property
     def tok_per_s(self) -> float:
@@ -182,6 +183,7 @@ def build_body(
     setting: str,
     messages: Sequence[Message],
     max_tokens: int,
+    temperature: float | None = None,
 ) -> dict[str, JsonValue]:
     """Build the JSON body of one streaming request.
 
@@ -191,6 +193,7 @@ def build_body(
         setting: One of ``catalog.settings(name)``.
         messages: The chat messages.
         max_tokens: The output cap of this request.
+        temperature: Replaces the temperature of the catalog mode. ``None`` keeps the mode.
 
     Returns:
         The body. Values that the catalog mode does not declare are left out.
@@ -210,13 +213,18 @@ def build_body(
         if value is not None:
             body[key] = value
 
+    def body_for(final: dict[str, JsonValue]) -> dict[str, JsonValue]:
+        if temperature is not None:
+            final["temperature"] = temperature
+        return final
+
     if dialect is Dialect.SPLASH_GLIMMER:
         put("reasoning_effort", mode.reasoning_effort)
         put("top_k", mode.top_k)
         put("temperature", mode.temperature)
         put("top_p", mode.top_p)
         put("seed", mode.seed)
-        return body
+        return body_for(body)
     body["cache_prompt"] = True
     put("top_k", mode.top_k)
     put("min_p", mode.min_p)
@@ -228,7 +236,7 @@ def build_body(
     put("presence_penalty", mode.presence_penalty)
     put("frequency_penalty", mode.frequency_penalty)
     put("seed", mode.seed)
-    return body
+    return body_for(body)
 
 
 def split_in_parts(
@@ -350,4 +358,5 @@ def parse_stream(lines: Sequence[str], *, seconds: float, ttfb: float) -> CallRe
         seconds=round(seconds, 3),
         ttfb=round(ttfb, 3),
         finish=finish,
+        usage=usage,
     )

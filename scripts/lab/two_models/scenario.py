@@ -20,6 +20,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from scripts.lab.core.cooling import CoolingConfig
 from scripts.lab.core.score import self_check
 from scripts.lab.core.wire import ModelName
 from scripts.lab.two_models.plan import Plan, check_plan
@@ -76,6 +77,7 @@ class Scenario(BaseModel):
     exchange_rounds: int = Field(default=2, ge=1)
     stale_rounds: int = Field(default=6, ge=1)
     darwin_every: int = Field(default=4, ge=1)
+    cooling: CoolingConfig = Field(default_factory=CoolingConfig)
     good_roles: tuple[str, ...] = ()
     bad_roles: tuple[str, ...] = ()
 

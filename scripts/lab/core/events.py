@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Annotated, Literal, TypeVar
 
 import structlog
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, ValidationError
 
 from scripts.lab.core.locks import FileLock
 
@@ -67,8 +67,28 @@ class Waited(_Event):
     """The run waited for a person. The time does not count against the time limit."""
 
     kind: Literal["waited"] = "waited"
-    why: Literal["pause", "hold", "phase_end"]
+    why: Literal["pause", "hold", "phase_end", "cooling"]
     seconds: float
+
+
+class Rested(_Event):
+    """The lab rested so that the Mac does not stay at full load. The rest is not active time."""
+
+    kind: Literal["rested"] = "rested"
+    why: Literal["regular", "slow_call"]
+    model: str
+    seconds: float
+    factor: int = 1
+    speed: float | None = None
+    usual: float | None = None
+
+
+class CoolingNotice(_Event):
+    """Several extra rests came in a row. The watch page tells the owner. The run goes on."""
+
+    kind: Literal["cooling_notice"] = "cooling_notice"
+    extra_rests_in_a_row: int
+    model: str
 
 
 class PhaseStarted(_Event):
@@ -121,6 +141,10 @@ class ModelCallDone(_Event):
     finish: str
     nonce: str
     parts: int
+    retried: int = 0
+    temperature: float | None = None
+    usage: dict[str, JsonValue] | None = None
+    usage_hash: str | None = None
 
 
 class ModelCallFailed(_Event):
@@ -266,6 +290,8 @@ Event = Annotated[
     RunStarted
     | RunEnded
     | Waited
+    | Rested
+    | CoolingNotice
     | PhaseStarted
     | PhaseEnded
     | RoundStarted

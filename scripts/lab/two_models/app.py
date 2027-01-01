@@ -11,7 +11,15 @@ import structlog
 
 from scripts.lab.core.caller import Caller, CallFailed
 from scripts.lab.core.control import Control, SleepFn, StopRun
-from scripts.lab.core.events import EventLog, ReportWritten, RunEnded, RunStarted, read_events
+from scripts.lab.core.cooling import TEST_PURPOSE, Cooler
+from scripts.lab.core.events import (
+    EventLog,
+    ModelCallDone,
+    ReportWritten,
+    RunEnded,
+    RunStarted,
+    read_events,
+)
 from scripts.lab.core.run import Run
 from scripts.lab.core.wire import CallFn, Catalog
 from scripts.lab.two_models.exam import run_exam
@@ -94,7 +102,13 @@ async def execute(
             run_dir, events, sleep=sleep, clock=clock, poll_s=poll_s, phase_wait_s=phase_wait_s
         )
         catalog = Catalog()
-        caller = Caller(events, control, catalog, call_fn, sleep)
+        cooler = Cooler(loaded.scenario.cooling, control, events)
+        cooler.seed(
+            (e.model, e.tokens_in, e.tok_per_s)
+            for e in read_events(run_dir)
+            if isinstance(e, ModelCallDone) and not e.purpose.startswith(TEST_PURPOSE)
+        )
+        caller = Caller(events, control, catalog, call_fn, sleep, cooler=cooler)
         run = Run.assemble(run_dir, events, control, caller, clock)
         return await _drive(run, loaded, catalog)
     finally:

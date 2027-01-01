@@ -67,6 +67,26 @@ goes on. It does not deliver a note again and it does not run a finished item ag
   recorded and not delivered. A note without an author is refused. A `time` note may carry
   `time_limit_s`.
 
+## Cooling rests
+
+The Mac does not stay at full load for hours (`core/cooling.py`). After `cool_work_min` minutes
+(default 20) of model work, the lab rests `cool_rest_min` minutes (3). When a call runs more
+than `slow_ratio` (0.30) below the usual speed of that model for that input size (a running
+median for each model and size band), the lab rests `slow_rest_min` minutes (5) and then sends
+one short test call before the next real call. The test call is recorded and not scored. After
+`notice_after` (3) extra rests in a row, a `cooling_notice` event tells the owner (the watch page
+shows it), and the rests are doubled until a call runs at its usual speed again. The run never
+stops for heat. Each rest is a `rested` event. It does not count against the time limit, and
+`STOP` ends it. The numbers are the `cooling` object of `scenario.json`.
+
+## Options of one call
+
+`Caller.call` takes `marker` (`"new"` is the default and puts a random first line in the system
+message, `"none"` sends the messages as they are, any other string is a marker that calls may
+share), `retries` (default 2, `0` makes one attempt) and `temperature` (replaces the catalog
+value). The event records the marker, the retry count, the temperature and the raw `usage`
+object of the final response (as a blob when it is large).
+
 ## Plans
 
 A model writes its plan as JSON: at most 8 steps, at most 12 model calls for one task,

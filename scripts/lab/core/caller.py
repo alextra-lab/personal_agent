@@ -10,11 +10,13 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import Sequence
+from typing import Literal
 
 import httpx
 import structlog
 
 from scripts.lab.core.control import Control, SleepFn
+from scripts.lab.core.cooling import TEST_MAX_TOKENS, TEST_PROMPT, TEST_PURPOSE, Cooler
 from scripts.lab.core.events import EventLog, ModelCallDone, ModelCallFailed
 from scripts.lab.core.wire import (
     PART_TOKENS,
@@ -29,8 +31,10 @@ from scripts.lab.core.wire import (
 )
 
 log = structlog.get_logger(__name__)
-RETRIES = 3
+RETRIES = 2  # retries after the first attempt, so three attempts in all
 RETRY_WAIT_S = 30.0
+USAGE_INLINE_CHARS = 2_000
+Marker = Literal["new", "none"] | str
 
 
 class CallFailed(RuntimeError):
@@ -61,6 +65,7 @@ class Caller:
         call_fn: The injected call function.
         sleep: Async sleep for the retry wait.
         part_tokens: The most new tokens that one request may add.
+        cooler: The cooling rests. ``None`` means no rests.
     """
 
     def __init__(
@@ -71,6 +76,7 @@ class Caller:
         call_fn: CallFn,
         sleep: SleepFn,
         part_tokens: int = PART_TOKENS,
+        cooler: Cooler | None = None,
     ) -> None:
         """Hold the parts of the call path."""
         self._events = events
@@ -79,6 +85,7 @@ class Caller:
         self._call_fn = call_fn
         self._sleep = sleep
         self._part_tokens = part_tokens
+        self._cooler = cooler
         self.last_speed: dict[str, float] = {}
 
     async def call(
@@ -90,7 +97,9 @@ class Caller:
         setting: str,
         messages: Sequence[Message],
         max_tokens: int,
-        nonce: str | None = None,
+        marker: Marker = "new",
+        retries: int = RETRIES,
+        temperature: float | None = None,
     ) -> CallResult:
         """Send one prompt to a model and return its answer.
 
@@ -101,8 +110,11 @@ class Caller:
             setting: A setting from the catalog.
             messages: The prompt.
             max_tokens: The output cap.
-            nonce: A marker line for the system message. Use one value for all the requests of
-                one task run, so that the parts of a long prompt share the cache.
+            marker: ``"new"`` puts a random marker line first, so that the cache of the server
+                starts empty. ``"none"`` sends the messages as they are. Any other string is
+                used as the marker, so that calls with the same string share the cache.
+            retries: Retries after a failed first attempt. ``0`` makes one attempt.
+            temperature: Replaces the temperature of the catalog mode. It is recorded.
 
         Returns:
             The answer. ``seconds`` is the sum over the parts and the final request.
@@ -111,21 +123,39 @@ class Caller:
             StopRun: The owner's ``STOP`` file stands.
             CallFailed: The request failed on every attempt.
         """
-        marker = nonce or new_nonce()
-        prompt = with_nonce(messages, marker)
+        is_test = purpose.startswith(TEST_PURPOSE)
+        if self._cooler is not None and not is_test:
+            due = self._cooler.take_test()
+            if due is not None:
+                await self.call(
+                    purpose=f"{TEST_PURPOSE}:{due}",
+                    prompt_name=TEST_PURPOSE,
+                    model=due,
+                    setting=self._catalog.settings(due)[0],
+                    messages=[Message(role="user", content=TEST_PROMPT)],
+                    max_tokens=TEST_MAX_TOKENS,
+                )
+        used = "" if marker == "none" else (new_nonce() if marker == "new" else marker)
+        prompt = list(messages) if marker == "none" else with_nonce(messages, used)
         prefixes = split_in_parts(prompt, self._part_tokens)
         call_id = uuid.uuid4().hex[:12]
         total = len(prefixes) + 1
         seconds = 0.0
         result: CallResult | None = None
+        failed = 0
         for index, part in enumerate([*prefixes, prompt]):
             last = index == len(prefixes)
-            body = build_body(self._catalog, model, setting, part, max_tokens if last else 1)
+            body = build_body(
+                self._catalog, model, setting, part, max_tokens if last else 1, temperature
+            )
             wire = WireCall(body=body, purpose=purpose, model=model, part=index, of_parts=total)
-            result = await self._send(wire, call_id)
+            result, tries = await self._send(wire, call_id, retries)
+            failed += tries
             seconds += result.seconds
         assert result is not None  # the loop runs at least once
         final = result.model_copy(update={"seconds": round(seconds, 3)})
+        usage_text = json.dumps(final.usage, ensure_ascii=False, sort_keys=True)
+        inline = len(usage_text) <= USAGE_INLINE_CHARS
         self._events.emit(
             ModelCallDone(
                 call_id=call_id,
@@ -144,28 +174,37 @@ class Caller:
                 ttfb=final.ttfb,
                 tok_per_s=final.tok_per_s,
                 finish=final.finish,
-                nonce=marker,
+                nonce=used,
                 parts=total,
+                retried=failed,
+                temperature=temperature,
+                usage=final.usage if inline else None,
+                usage_hash=None if inline else self._events.blob(usage_text),
             )
         )
+        if is_test:
+            return final
         if final.tok_per_s:
             self.last_speed[model] = final.tok_per_s
+        if self._cooler is not None:
+            await self._cooler.after_call(model, final)
         return final
 
-    async def _send(self, wire: WireCall, call_id: str) -> CallResult:
+    async def _send(self, wire: WireCall, call_id: str, retries: int) -> tuple[CallResult, int]:
+        """Send one request. Returns the result and the number of failed attempts before it."""
         error = "no attempt"
-        for attempt in range(1, RETRIES + 1):
+        for attempt in range(retries + 1):
             await self._control.before_call(wire.purpose)
             try:
-                return await self._call_fn(wire)
+                return await self._call_fn(wire), attempt
             except (RuntimeError, OSError, ValueError, httpx.HTTPError) as exc:
                 error = f"{type(exc).__name__}: {exc}"[:300]
-                log.warning("lab_call_failed", purpose=wire.purpose, attempt=attempt)
+                log.warning("lab_call_failed", purpose=wire.purpose, attempt=attempt + 1)
                 self._events.emit(
                     ModelCallFailed(
                         call_id=call_id, purpose=wire.purpose, model=wire.model, error=error
                     )
                 )
-                if attempt < RETRIES:
+                if attempt < retries:
                     await self._sleep(RETRY_WAIT_S)
         raise CallFailed(error)

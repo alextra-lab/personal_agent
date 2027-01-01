@@ -112,7 +112,9 @@ class Control:
         """A time limit that the owner set in a note of kind ``time``, or ``None``."""
         return self._time_limit_s
 
-    def record_wait(self, why: Literal["pause", "hold", "phase_end"], seconds: float) -> None:
+    def record_wait(
+        self, why: Literal["pause", "hold", "phase_end", "cooling"], seconds: float
+    ) -> None:
         """Record time spent waiting for a person. It does not count against the time limit."""
         if seconds <= 0:
             return
@@ -159,6 +161,31 @@ class Control:
             self.record_wait("pause", (self._clock() - began).total_seconds())
         self.paused = False
         self._signal("PAUSE", "released", where)
+
+    async def rest(self, seconds: float, where: str) -> None:
+        """Rest for a time. It does not count against the time limit.
+
+        ``STOP`` ends the rest. ``PAUSE`` holds the next call after the rest, at its gate.
+
+        Args:
+            seconds: The length of the rest.
+            where: A short name, for the event of a stop.
+
+        Raises:
+            StopRun: ``STOP`` stands now or appears during the rest.
+        """
+        began = self._clock()
+        left = seconds
+        try:
+            while left > 0:
+                if self._exists("STOP"):
+                    self._signal("STOP", "seen", where, durable=True)
+                    raise StopRun
+                step = min(self._poll, left)
+                await self._sleep(step)
+                left -= step
+        finally:
+            self.record_wait("cooling", (self._clock() - began).total_seconds())
 
     async def _hold(self, where: str) -> None:
         if not self._exists("HOLD"):

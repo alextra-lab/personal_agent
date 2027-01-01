@@ -9,15 +9,16 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Literal
 
 import httpx
 import structlog
+from pydantic import JsonValue
 
 from scripts.lab.core.control import Control, SleepFn
 from scripts.lab.core.cooling import TEST_MAX_TOKENS, TEST_PROMPT, TEST_PURPOSE, Cooler
-from scripts.lab.core.events import EventLog, ModelCallDone, ModelCallFailed
+from scripts.lab.core.events import EventLog, ModelCallDone, ModelCallFailed, PartRecord
 from scripts.lab.core.wire import (
     PART_TOKENS,
     CallFn,
@@ -25,6 +26,7 @@ from scripts.lab.core.wire import (
     Catalog,
     Message,
     ModelName,
+    PartUsage,
     WireCall,
     build_body,
     split_in_parts,
@@ -34,6 +36,7 @@ log = structlog.get_logger(__name__)
 RETRIES = 2  # retries after the first attempt, so three attempts in all
 RETRY_WAIT_S = 30.0
 USAGE_INLINE_CHARS = 2_000
+REASONING_INLINE_CHARS = 2_000
 Marker = Literal["new", "none"] | str
 
 
@@ -94,12 +97,14 @@ class Caller:
         purpose: str,
         prompt_name: str,
         model: ModelName,
-        setting: str,
+        setting: str | None = None,
         messages: Sequence[Message],
         max_tokens: int,
         marker: Marker = "new",
         retries: int = RETRIES,
         temperature: float | None = None,
+        mode: str | None = None,
+        tools: Sequence[Mapping[str, JsonValue]] | None = None,
     ) -> CallResult:
         """Send one prompt to a model and return its answer.
 
@@ -107,22 +112,35 @@ class Caller:
             purpose: An internal tag for the record. It is not sent on the wire.
             prompt_name: The name of the prompt template, for the check of the rendered prompts.
             model: The model.
-            setting: A setting from the catalog.
-            messages: The prompt.
+            setting: A setting from the catalog (an effort, or ``off``). Give it, or ``mode``.
+            messages: The prompt. Assistant messages can carry tool calls and reasoning, and
+                ``tool`` messages carry their results.
             max_tokens: The output cap.
             marker: ``"new"`` puts a random marker line first, so that the cache of the server
                 starts empty. ``"none"`` sends the messages as they are. Any other string is
                 used as the marker, so that calls with the same string share the cache.
             retries: Retries after a failed first attempt. ``0`` makes one attempt.
             temperature: Replaces the temperature of the catalog mode. It is recorded.
+            mode: The name of a catalog mode (``worker``, ``fast``, ``default``, ``deep``, ...).
+                It takes the place of ``setting`` and is recorded by name.
+            tools: The tool definitions. They go into every request of the call, after the
+                messages, and the record keeps them by hash.
 
         Returns:
-            The answer. ``seconds`` is the sum over the parts and the final request.
+            The answer. ``seconds`` is the sum over the parts and the final request. ``parts``
+            holds the usage of each request, the last one included. ``tokens_read`` is the sum
+            of in less cached.
 
         Raises:
+            ValueError: Both or neither of ``setting`` and ``mode`` is given.
             StopRun: The owner's ``STOP`` file stands.
             CallFailed: The request failed on every attempt.
         """
+        if (setting is None) == (mode is None):
+            raise ValueError("give either a setting or a mode name")
+        used_setting = (
+            setting if setting is not None else self._catalog.setting_of_mode(model, mode or "")
+        )
         is_test = purpose.startswith(TEST_PURPOSE)
         if self._cooler is not None and not is_test:
             due = self._cooler.take_test()
@@ -140,31 +158,54 @@ class Caller:
         prefixes = split_in_parts(prompt, self._part_tokens)
         call_id = uuid.uuid4().hex[:12]
         total = len(prefixes) + 1
-        seconds = 0.0
+        usages: list[PartUsage] = []
         result: CallResult | None = None
         failed = 0
         for index, part in enumerate([*prefixes, prompt]):
             last = index == len(prefixes)
             body = build_body(
-                self._catalog, model, setting, part, max_tokens if last else 1, temperature
+                self._catalog,
+                model,
+                setting,
+                part,
+                max_tokens if last else 1,
+                temperature,
+                tools=tools,
+                mode=mode,
             )
             wire = WireCall(body=body, purpose=purpose, model=model, part=index, of_parts=total)
             result, tries = await self._send(wire, call_id, retries)
             failed += tries
-            seconds += result.seconds
+            usages.append(
+                PartUsage(
+                    tokens_in=result.tokens_in,
+                    cached=result.cached,
+                    seconds=result.seconds,
+                    ttft=result.ttft,
+                    usage=result.usage,
+                )
+            )
         assert result is not None  # the loop runs at least once
-        final = result.model_copy(update={"seconds": round(seconds, 3)})
+        final = result.model_copy(
+            update={
+                "seconds": round(sum(u.seconds for u in usages), 3),
+                "parts": tuple(usages),
+                "retried": failed,
+                "call_id": call_id,
+            }
+        )
         usage_text = json.dumps(final.usage, ensure_ascii=False, sort_keys=True)
         inline = len(usage_text) <= USAGE_INLINE_CHARS
+        reasoning_inline = len(final.reasoning) <= REASONING_INLINE_CHARS
         self._events.emit(
             ModelCallDone(
                 call_id=call_id,
                 purpose=purpose,
                 prompt_name=prompt_name,
                 model=model,
-                setting=setting,
+                setting=used_setting,
                 prompt_hash=self._events.blob(
-                    json.dumps([m.model_dump() for m in prompt], ensure_ascii=False)
+                    json.dumps([m.to_wire() for m in prompt], ensure_ascii=False)
                 ),
                 response_hash=self._events.blob(final.text),
                 tokens_in=final.tokens_in,
@@ -180,6 +221,26 @@ class Caller:
                 temperature=temperature,
                 usage=final.usage if inline else None,
                 usage_hash=None if inline else self._events.blob(usage_text),
+                mode=mode,
+                ttft=final.ttft,
+                tokens_read=final.tokens_read,
+                parts_usage=tuple(self._part_record(u) for u in usages),
+                reasoning_chars=final.reasoning_chars,
+                reasoning=final.reasoning if reasoning_inline else None,
+                reasoning_hash=None if reasoning_inline else self._events.blob(final.reasoning),
+                tool_call_names=tuple(c.name for c in final.tool_calls),
+                tool_calls_hash=(
+                    self._events.blob(
+                        json.dumps([c.to_wire() for c in final.tool_calls], ensure_ascii=False)
+                    )
+                    if final.tool_calls
+                    else None
+                ),
+                tools_hash=(
+                    self._events.blob(json.dumps(tools, ensure_ascii=False))
+                    if tools is not None
+                    else None
+                ),
             )
         )
         if is_test:
@@ -189,6 +250,19 @@ class Caller:
         if self._cooler is not None:
             await self._cooler.after_call(model, final)
         return final
+
+    def _part_record(self, part: PartUsage) -> PartRecord:
+        """Make the record of one request: the raw usage inline, or by hash when it is large."""
+        text = json.dumps(part.usage, ensure_ascii=False, sort_keys=True)
+        inline = len(text) <= USAGE_INLINE_CHARS
+        return PartRecord(
+            tokens_in=part.tokens_in,
+            cached=part.cached,
+            seconds=part.seconds,
+            ttft=part.ttft,
+            usage=part.usage if inline else None,
+            usage_hash=None if inline else self._events.blob(text),
+        )
 
     async def _send(self, wire: WireCall, call_id: str, retries: int) -> tuple[CallResult, int]:
         """Send one request. Returns the result and the number of failed attempts before it."""

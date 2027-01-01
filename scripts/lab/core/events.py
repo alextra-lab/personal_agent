@@ -220,6 +220,19 @@ class RoundEnded(_Event):
     round: int
 
 
+class PartRecord(BaseModel):
+    """The usage of one request of a call. ``usage`` is the raw object, or its hash when large."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    tokens_in: int
+    cached: int
+    seconds: float
+    ttft: float = 0.0
+    usage: dict[str, JsonValue] | None = None
+    usage_hash: str | None = None
+
+
 class ModelCallDone(_Event):
     """One request to a model finished. The texts are in blobs."""
 
@@ -244,6 +257,16 @@ class ModelCallDone(_Event):
     temperature: float | None = None
     usage: dict[str, JsonValue] | None = None
     usage_hash: str | None = None
+    mode: str | None = None  # the catalog mode that the call named, None when it chose an effort
+    ttft: float = 0.0  # the time to the first token of the last request
+    tokens_read: int = 0  # the sum over the parts of in less cached
+    parts_usage: tuple[PartRecord, ...] = ()
+    reasoning_chars: int = 0
+    reasoning: str | None = None
+    reasoning_hash: str | None = None
+    tool_call_names: tuple[str, ...] = ()
+    tool_calls_hash: str | None = None
+    tools_hash: str | None = None
 
 
 class ModelCallFailed(_Event):
@@ -347,6 +370,45 @@ class Note(_Event):
     time_limit_s: int | None = None
 
 
+class Compaction(_Event):
+    """A compaction changed a list, and the next main call read it (driver 2).
+
+    ``tokens_in`` and ``cached`` are those of the first part of that call, the only part whose
+    cache state is the one before the read. ``read_again`` is in less cached, summed over the
+    parts. ``predicted_cached`` comes from the first changed token. ``gap`` is ``cached`` less
+    ``predicted_cached``. ``estimate`` says that the first changed token is an estimate.
+    """
+
+    kind: Literal["compaction"] = "compaction"
+    call_id: str
+    case: str
+    arm: str
+    n: int
+    tokens_in: int
+    cached: int
+    first_changed_token: int | None
+    predicted_cached: int | None
+    gap: int | None
+    read_again: int
+    estimate: bool = False
+    list_hash: str | None = None
+
+
+class Contaminated(_Event):
+    """A call whose cache reading cannot be trusted as a measure.
+
+    ``cached_above_prediction``: the server cached more than the offline prediction allows.
+    ``after_retry``: the call followed a failed attempt. ``after_restart``: the call came from a
+    process that took a run over.
+    """
+
+    kind: Literal["contaminated"] = "contaminated"
+    call_id: str
+    reason: Literal["cached_above_prediction", "after_retry", "after_restart"]
+    cached: int
+    predicted_cached: int | None
+
+
 class ItemDone(_Event):
     """An item of the run finished. A second start skips it and reads its payload."""
 
@@ -411,6 +473,8 @@ Event = Annotated[
     | FileOp
     | ControlSignal
     | Note
+    | Compaction
+    | Contaminated
     | ItemDone
     | MacState
     | RoundScored

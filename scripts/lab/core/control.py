@@ -202,6 +202,20 @@ class Control:
             self.record_wait("hold", (self._clock() - began).total_seconds())
         self._signal("HOLD", "released", where)
 
+    async def hold(self, where: str) -> None:
+        """Wait while the ``HOLD`` file stands. A driver calls this at a point that it names.
+
+        Use it between arms or between cases, for example ``hold("arm-B/end")``. It returns at
+        once when no ``HOLD`` file stands. The wait is not active time. ``STOP`` ends it.
+
+        Args:
+            where: The name of the point, written in the control events.
+
+        Raises:
+            StopRun: ``STOP`` stands during the hold.
+        """
+        await self._hold(where)
+
     async def round_end(self, phase: str, round_no: int) -> tuple[DeliveredNote, ...]:
         """Read ``HOLD`` and the new notes at the end of a round.
 

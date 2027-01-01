@@ -87,6 +87,25 @@ share), `retries` (default 2, `0` makes one attempt) and `temperature` (replaces
 value). The event records the marker, the retry count, the temperature and the raw `usage`
 object of the final response (as a blob when it is large).
 
+Stage 4a adds these options and fields (`test_lab_core_4a.py`):
+
+* `mode` names a catalog mode (`worker`, `fast`, `default`, `deep`, ...) in place of `setting`.
+  Give one of the two. The event records `mode` (the name, or none when an effort was chosen).
+* `tools` is a list of tool definitions. They go into every request of the call, after the
+  messages, as they are. The event keeps them by hash (`tools_hash`).
+* A `Message` can have the role `tool` (with `tool_call_id`), and an assistant message can carry
+  `tool_calls` and `reasoning_content`. `Message.to_wire()` is the one wire form: a plain message
+  is still `{"role", "content"}`.
+* The result holds `tool_calls` (streamed deltas joined by index), `reasoning` (the text, for a
+  replay; the event keeps it inline up to 2,000 characters, else as a blob), `ttft` (the time to
+  the first text, reasoning or tool-call delta; `ttfb` is still the first `data:` line), and
+  `parts`: the usage (in, cached, seconds, raw usage) of each request of a read in parts, the
+  last one included. `tokens_read` is the sum of in less cached over the parts.
+* `encode_body` is the one encoding of a request body. Two calls with the same messages, the
+  same tools and `marker="none"` send the same bytes.
+* A message with reasoning or tool calls is never cut by a read in parts. A prefix can end on an
+  assistant message whose calls have no result yet, or inside the first result.
+
 ## Plans
 
 A model writes its plan as JSON: at most 8 steps, at most 12 model calls for one task,
@@ -112,6 +131,20 @@ public `declared_chat_template_kwargs`. Qwen4 gets the full `chat_template_kwarg
 request. Glimmer gets a top-level `reasoning_effort` and no penalty. Every body has a unit test
 (`test_lab_wire.py`). A prompt longer than 40,000 new tokens is read in parts: prefix requests
 with `max_tokens=1`, each one gated by the control files.
+
+## Token counter, hold point, compaction events (stage 4a)
+
+* `core/tokens.py`: `ServerTokenCounter(post, catalog)` renders the request with `/apply-template`
+  and counts it with `/tokenize`. When the server refuses or cannot be reached, it returns an
+  estimate with `exact=False`, and a report must show that mark. The VPS router of the Seshat
+  server answers both paths with HTTP 403, so the exact count works only where the server
+  answers them (untested against the Mac: no test reaches it). `HttpPostFn(server)` is the real
+  HTTP function.
+* `Control.hold(where)`: a driver waits here while `HOLD` stands, for example between arms.
+* `core/cache.py`: `predicted_cached(first_changed_token)` (steps of 32 tokens),
+  `record_compaction` (event `compaction`: in and cached of the first part, the prediction, the
+  gap, the tokens read again) and `mark_contamination` (event `contaminated`: cached above the
+  prediction, a call after a retry, a call after a restart; `Run.restarted`).
 
 ## File tools
 

@@ -280,7 +280,7 @@ async def test_marker_none_sends_the_messages_byte_equal(tmp_path: Path) -> None
     await _plain(caller)
     log.close()
     sent = fn.calls[0].body["messages"]
-    assert json.dumps(sent) == json.dumps([m.model_dump() for m in MESSAGES])
+    assert json.dumps(sent) == json.dumps([m.to_wire() for m in MESSAGES])
     assert "run marker" not in json.dumps(fn.calls[0].body)
     assert "run marker" in json.dumps(fn.calls[1].body)  # the default is a new marker
     done = [e for e in read_events(tmp_path) if isinstance(e, ModelCallDone)]

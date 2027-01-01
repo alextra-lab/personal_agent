@@ -51,6 +51,9 @@ class Run:
         started_at: The time when this process took the run over.
         prior_active_s: The active seconds of the earlier starts. A pause, a hold, a wait for the
             owner and the gap between two starts do not count.
+        restarted: True when this process took over a run that an earlier start had begun. A
+            driver passes it to ``mark_contamination``: the cache state of the server is then
+            not the one that the log shows.
     """
 
     dir: Path
@@ -61,6 +64,7 @@ class Run:
     started_at: datetime
     done: dict[str, str]
     prior_active_s: float = 0.0
+    restarted: bool = False
 
     @classmethod
     def assemble(
@@ -83,6 +87,7 @@ class Run:
             clock(),
             done,
             prior_active_s=_prior_active_s(existing),
+            restarted=any(isinstance(e, RunStarted) and e.resumed for e in existing),
         )
 
     def box(self, model: ModelName) -> FileBox:

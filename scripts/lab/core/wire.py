@@ -19,12 +19,12 @@ from __future__ import annotations
 import json
 import math
 import time
-from collections.abc import Sequence
-from typing import Literal, Protocol
+from collections.abc import Mapping, Sequence
+from typing import Literal, Protocol, Self
 from urllib.parse import urlsplit
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
 from scripts.lab.core import isolation
 
@@ -44,35 +44,119 @@ PART_TOKENS = 40_000
 THINKING_OFF = "off"
 
 
-class Message(BaseModel):
-    """One chat message."""
+class ToolCall(BaseModel):
+    """One call of a tool that a model made: the id, the name and the JSON text of the arguments."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    role: Literal["system", "user", "assistant"]
+    id: str
+    name: str
+    arguments: str
+
+    def to_wire(self) -> dict[str, JsonValue]:
+        """Return the form that a request carries inside an assistant message."""
+        return {
+            "id": self.id,
+            "type": "function",
+            "function": {"name": self.name, "arguments": self.arguments},
+        }
+
+
+class Message(BaseModel):
+    """One chat message.
+
+    A ``tool`` message answers one call and names it in ``tool_call_id``. An ``assistant``
+    message can carry ``tool_calls`` and ``reasoning_content``. A template that renders the
+    reasoning of each message needs it sent back, or the prompt changes.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    role: Literal["system", "user", "assistant", "tool"]
     content: str
+    tool_call_id: str | None = None
+    tool_calls: tuple[ToolCall, ...] = ()
+    reasoning_content: str | None = None
+
+    @model_validator(mode="after")
+    def _fields_fit_the_role(self) -> Self:
+        if (self.role == "tool") != (self.tool_call_id is not None):
+            raise ValueError("a tool message has a tool_call_id, and no other message has one")
+        if self.role != "assistant" and (self.tool_calls or self.reasoning_content is not None):
+            raise ValueError("only an assistant message has tool_calls or reasoning_content")
+        return self
+
+    def to_wire(self) -> dict[str, JsonValue]:
+        """Return the message as the request carries it.
+
+        The key order is fixed, and a field that is not set is left out. A plain message is
+        ``{"role", "content"}``, as before, so that old prompt hashes stay the same.
+        """
+        wire: dict[str, JsonValue] = {"role": self.role, "content": self.content}
+        if self.tool_calls:
+            wire["tool_calls"] = [call.to_wire() for call in self.tool_calls]
+        if self.tool_call_id is not None:
+            wire["tool_call_id"] = self.tool_call_id
+        if self.reasoning_content is not None:
+            wire["reasoning_content"] = self.reasoning_content
+        return wire
+
+
+class PartUsage(BaseModel):
+    """The usage of one request of a call: the parts that read a long prompt, then the last one."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    tokens_in: int
+    cached: int = 0
+    seconds: float
+    ttft: float = 0.0
+    usage: dict[str, JsonValue] = Field(default_factory=dict)
+
+    @property
+    def read(self) -> int:
+        """The tokens that the server read new in this request."""
+        return max(0, self.tokens_in - self.cached)
 
 
 class CallResult(BaseModel):
-    """What one request gave back, with its measured cost."""
+    """What one request gave back, with its measured cost.
+
+    ``ttfb`` is the time to the first ``data:`` line. ``ttft`` is the time to the first token
+    (text, reasoning or a tool call). ``tokens_in``, ``cached`` and ``usage`` are those of the
+    last request. A call that read in parts also fills ``parts``, with the usage of each request.
+    """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     text: str
+    reasoning: str = ""
     reasoning_chars: int = 0
+    tool_calls: tuple[ToolCall, ...] = ()
     tokens_in: int
     tokens_out: int
     cached: int = 0
     seconds: float
     ttfb: float = 0.0
+    ttft: float = 0.0
     finish: str = "stop"
     usage: dict[str, JsonValue] = Field(default_factory=dict)
+    parts: tuple[PartUsage, ...] = ()
+    retried: int = 0
+    call_id: str = ""
 
     @property
     def tok_per_s(self) -> float:
         """Output tokens for each second after the first token."""
         span = self.seconds - self.ttfb
         return round(self.tokens_out / span, 2) if span > 0 and self.tokens_out else 0.0
+
+    @property
+    def tokens_read(self) -> int:
+        """The new tokens that the server read: ``in`` less ``cached``, summed over the parts."""
+        if self.parts:
+            return sum(part.read for part in self.parts)
+        return max(0, self.tokens_in - self.cached)
 
 
 class WireCall(BaseModel):
@@ -98,6 +182,17 @@ class CallFn(Protocol):
 def est_tokens(text: str) -> int:
     """Estimate a token count. It runs high on purpose (three characters for a token)."""
     return math.ceil(len(text) / 3)
+
+
+def est_message_tokens(message: Message) -> int:
+    """Estimate the tokens of a message: its text, its reasoning and its tool calls."""
+    return est_tokens(message.content) + _extra_tokens(message)
+
+
+def _extra_tokens(message: Message) -> int:
+    """The estimate for what a cut cannot split: the reasoning and the tool calls."""
+    extra = est_tokens(message.reasoning_content or "")
+    return extra + sum(est_tokens(c.name) + est_tokens(c.arguments) + 8 for c in message.tool_calls)
 
 
 class Catalog:
@@ -162,6 +257,29 @@ class Catalog:
                 return definition.modes[mode_name]
         raise ValueError(f"{name} has no mode for setting {setting!r}")
 
+    def mode_names(self, name: ModelName) -> tuple[str, ...]:
+        """Return the names of all modes of a model in the catalog."""
+        return tuple(self._defs[name].modes)
+
+    def named_mode(self, name: ModelName, mode: str) -> ModeSpec:
+        """Return a catalog mode by its name (``worker``, ``fast``, ``default``, ``deep``, ...).
+
+        Raises:
+            ValueError: The catalog has no mode of this name for the model.
+        """
+        modes = self._defs[name].modes
+        if mode not in modes:
+            raise ValueError(f"{name} has no mode named {mode!r}: {sorted(modes)}")
+        return modes[mode]
+
+    def setting_of_mode(self, name: ModelName, mode: str) -> str:
+        """Return the setting of a named mode: its effort, ``off`` for thinking off, else ``""``."""
+        spec = self.named_mode(name, mode)
+        if spec.reasoning_effort:
+            return spec.reasoning_effort
+        qwen4 = self._dialects[name] is Dialect.LLAMACPP_QWEN4
+        return THINKING_OFF if qwen4 and spec.enable_thinking is False else ""
+
     def thinking_setting(self, name: ModelName, *, thinking: bool) -> str:
         """Map the ``thinking`` flag of a plan step to a setting.
 
@@ -180,30 +298,45 @@ class Catalog:
 def build_body(
     catalog: Catalog,
     name: ModelName,
-    setting: str,
+    setting: str | None,
     messages: Sequence[Message],
     max_tokens: int,
     temperature: float | None = None,
+    *,
+    tools: Sequence[Mapping[str, JsonValue]] | None = None,
+    mode: str | None = None,
 ) -> dict[str, JsonValue]:
     """Build the JSON body of one streaming request.
 
     Args:
         catalog: The loaded catalog.
         name: The model.
-        setting: One of ``catalog.settings(name)``.
+        setting: One of ``catalog.settings(name)``. ``None`` when ``mode`` names the mode.
         messages: The chat messages.
         max_tokens: The output cap of this request.
         temperature: Replaces the temperature of the catalog mode. ``None`` keeps the mode.
+        tools: The tool definitions, sent as they are after the messages. ``None`` sends none.
+        mode: The name of a catalog mode. It takes the place of ``setting``.
 
     Returns:
-        The body. Values that the catalog mode does not declare are left out.
+        The body. Values that the catalog mode does not declare are left out. The keys come
+        in a fixed order, so that the same input gives the same bytes.
+
+    Raises:
+        ValueError: Both or neither of ``setting`` and ``mode`` is given, or the name is unknown.
     """
+    if (setting is None) == (mode is None):
+        raise ValueError("give either a setting or a mode name")
     definition = catalog.definition(name)
     dialect = catalog.dialect(name)
-    mode = catalog.mode(name, setting)
+    spec = catalog.named_mode(name, mode) if mode is not None else catalog.mode(name, setting or "")
     body: dict[str, JsonValue] = {
         "model": definition.id,
-        "messages": [{"role": m.role, "content": m.content} for m in messages],
+        "messages": [m.to_wire() for m in messages],
+    }
+    if tools is not None:
+        body["tools"] = [dict(tool) for tool in tools]
+    body |= {
         "max_tokens": max_tokens,
         "stream": True,
         "stream_options": {"include_usage": True},
@@ -219,23 +352,23 @@ def build_body(
         return final
 
     if dialect is Dialect.SPLASH_GLIMMER:
-        put("reasoning_effort", mode.reasoning_effort)
-        put("top_k", mode.top_k)
-        put("temperature", mode.temperature)
-        put("top_p", mode.top_p)
-        put("seed", mode.seed)
+        put("reasoning_effort", spec.reasoning_effort)
+        put("top_k", spec.top_k)
+        put("temperature", spec.temperature)
+        put("top_p", spec.top_p)
+        put("seed", spec.seed)
         return body_for(body)
     body["cache_prompt"] = True
-    put("top_k", mode.top_k)
-    put("min_p", mode.min_p)
-    put("repetition_penalty", mode.repeat_penalty)
-    kwargs = declared_chat_template_kwargs(dialect, mode)
+    put("top_k", spec.top_k)
+    put("min_p", spec.min_p)
+    put("repetition_penalty", spec.repeat_penalty)
+    kwargs = declared_chat_template_kwargs(dialect, spec)
     put("chat_template_kwargs", dict(kwargs) if kwargs is not None else None)
-    put("temperature", mode.temperature)
-    put("top_p", mode.top_p)
-    put("presence_penalty", mode.presence_penalty)
-    put("frequency_penalty", mode.frequency_penalty)
-    put("seed", mode.seed)
+    put("temperature", spec.temperature)
+    put("top_p", spec.top_p)
+    put("presence_penalty", spec.presence_penalty)
+    put("frequency_penalty", spec.frequency_penalty)
+    put("seed", spec.seed)
     return body_for(body)
 
 
@@ -244,9 +377,14 @@ def split_in_parts(
 ) -> list[list[Message]]:
     """Cut a long prompt into prefixes that each add at most ``part_tokens`` new tokens.
 
-    Every message can be cut, at a line end when there is one. A prefix holds the messages
-    before the cut and the cut message up to it. The caller sends each prefix with a cap of
-    one output token, so that the server caches it, and then sends the whole prompt.
+    Every message with no reasoning and no tool calls can be cut, at a line end when there is
+    one. A cut message keeps its role and its ``tool_call_id``. A message with reasoning or
+    tool calls is never cut: a cut would leave tool calls that the rest of the text does not
+    follow, and the prefix would not be a prefix of the whole prompt. Its size counts in full.
+    A prefix holds the messages before the cut and the cut message up to it. It can end with
+    an assistant message that has tool calls and with no result yet, or inside the first
+    result. The caller sends each prefix with a cap of one output token, so that the server
+    caches it, and then sends the whole prompt.
 
     Args:
         messages: The whole prompt.
@@ -255,22 +393,52 @@ def split_in_parts(
     Returns:
         The prefixes, shortest first. The list is empty when one request is enough.
     """
-    if sum(est_tokens(m.content) for m in messages) <= part_tokens:
+    if sum(est_message_tokens(m) for m in messages) <= part_tokens:
         return []
     prefixes: list[list[Message]] = []
     added = 0  # the tokens that the next request adds, counted from the last prefix
     for at, message in enumerate(messages):
         cut = 0
-        while added + est_tokens(message.content[cut:]) > part_tokens:
+        extra = _extra_tokens(message)
+        cuttable = not message.tool_calls and message.reasoning_content is None
+        while cuttable and added + est_tokens(message.content[cut:]) > part_tokens:
             room = (part_tokens - added) * 3  # characters that still fit
             if room > 0:
                 newline = message.content.rfind("\n", cut + 1, cut + room)
                 cut = newline + 1 if newline > cut else cut + room
-            cut_message = [Message(role=message.role, content=message.content[:cut])] if cut else []
+            cut_message = (
+                [message.model_copy(update={"content": message.content[:cut]})] if cut else []
+            )
             prefixes.append([*messages[:at], *cut_message])
             added = 0
-        added += est_tokens(message.content[cut:])
+        if not cuttable and added and added + est_message_tokens(message) > part_tokens:
+            prefixes.append(list(messages[:at]))  # the whole message starts the next request
+            added = 0
+        added += est_tokens(message.content[cut:]) + extra
     return prefixes
+
+
+def plain_origin(server: str) -> str:
+    """Return the origin of a server address, after a check that it is plain.
+
+    Raises:
+        ValueError: The address is not a plain http or https origin.
+    """
+    parts = urlsplit(server)
+    plain = parts.scheme in ("http", "https") and parts.hostname and not parts.username
+    if not plain or parts.query or parts.fragment or parts.path not in ("", "/"):
+        raise ValueError("the server address must be a plain http or https origin")
+    return f"{parts.scheme}://{parts.netloc}"
+
+
+def encode_body(body: dict[str, JsonValue]) -> bytes:
+    """Encode a request body to the bytes that go on the wire.
+
+    One form for all requests: the key order of the dict, fixed separators, no escaping of
+    non-ASCII text. Two bodies that are equal as dicts and in key order give equal bytes, which
+    a prefix cache needs.
+    """
+    return json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
 class HttpCallFn:
@@ -288,11 +456,7 @@ class HttpCallFn:
         Raises:
             ValueError: The address is not a plain http or https origin.
         """
-        parts = urlsplit(server)
-        plain = parts.scheme in ("http", "https") and parts.hostname and not parts.username
-        if not plain or parts.query or parts.fragment or parts.path not in ("", "/"):
-            raise ValueError("the server address must be a plain http or https origin")
-        self._url = f"{parts.scheme}://{parts.netloc}/v1/chat/completions"
+        self._url = f"{plain_origin(server)}/v1/chat/completions"
         self._timeout = timeout_s
 
     async def __call__(self, call: WireCall) -> CallResult:
@@ -304,17 +468,26 @@ class HttpCallFn:
         """
         started = time.monotonic()
         lines: list[str] = []
+        stamps: list[float] = []
         first: float | None = None
         async with (
             httpx.AsyncClient(timeout=self._timeout) as client,
-            client.stream("POST", self._url, json=call.body) as response,
+            client.stream(
+                "POST",
+                self._url,
+                content=encode_body(call.body),
+                headers={"Content-Type": "application/json"},
+            ) as response,
         ):
             response.raise_for_status()
             async for line in response.aiter_lines():
                 lines.append(line)
+                stamps.append(time.monotonic() - started)
                 if first is None and line.startswith("data: ") and line != "data: [DONE]":
-                    first = time.monotonic() - started
-        return parse_stream(lines, seconds=time.monotonic() - started, ttfb=first or 0.0)
+                    first = stamps[-1]
+        return parse_stream(
+            lines, seconds=time.monotonic() - started, ttfb=first or 0.0, stamps=stamps
+        )
 
 
 def _int(value: JsonValue | None) -> int:
@@ -322,17 +495,32 @@ def _int(value: JsonValue | None) -> int:
     return int(value) if isinstance(value, int | float) else 0
 
 
-def parse_stream(lines: Sequence[str], *, seconds: float, ttfb: float) -> CallResult:
+def parse_stream(
+    lines: Sequence[str],
+    *,
+    seconds: float,
+    ttfb: float,
+    stamps: Sequence[float] | None = None,
+) -> CallResult:
     """Read the server-sent events of one streamed answer.
+
+    Args:
+        lines: The lines of the stream.
+        seconds: The time of the whole request.
+        ttfb: The time to the first ``data:`` line.
+        stamps: The time of each line, counted from the start. With it, ``ttft`` is the time
+            of the first line that carries text, reasoning or a tool call. Without it, 0.
 
     Raises:
         RuntimeError: An event carries an error, or the stream has no finish reason.
     """
     text = ""
-    reasoning = 0
+    reasoning = ""
+    calls: dict[int, dict[str, str]] = {}
     usage: dict[str, JsonValue] = {}
     finish: str | None = None
-    for line in lines:
+    ttft: float | None = None
+    for at, line in enumerate(lines):
         line = line.strip()
         if not line.startswith("data: ") or line == "data: [DONE]":
             continue
@@ -343,20 +531,39 @@ def parse_stream(lines: Sequence[str], *, seconds: float, ttfb: float) -> CallRe
         for choice in data.get("choices") or []:
             delta = choice.get("delta") or {}
             finish = choice.get("finish_reason") or finish
-            text += delta.get("content") or ""
-            reasoning += len(delta.get("reasoning_content") or delta.get("reasoning") or "")
+            content = delta.get("content") or ""
+            think = delta.get("reasoning_content") or delta.get("reasoning") or ""
+            text += content
+            reasoning += think
+            deltas = delta.get("tool_calls") or []
+            for piece in deltas:
+                entry = calls.setdefault(
+                    piece.get("index") or 0, {"id": "", "name": "", "args": ""}
+                )
+                entry["id"] = entry["id"] or piece.get("id") or ""
+                function = piece.get("function") or {}
+                entry["name"] += function.get("name") or ""
+                entry["args"] += function.get("arguments") or ""
+            if ttft is None and stamps is not None and (content or think or deltas):
+                ttft = stamps[at]
     if finish is None:
         raise RuntimeError("the stream ended with no finish reason")
     details = usage.get("prompt_tokens_details")
     cached = details.get("cached_tokens") if isinstance(details, dict) else 0
     return CallResult(
         text=text.strip(),
-        reasoning_chars=reasoning,
+        reasoning=reasoning,
+        reasoning_chars=len(reasoning),
+        tool_calls=tuple(
+            ToolCall(id=c["id"], name=c["name"], arguments=c["args"])
+            for _, c in sorted(calls.items())
+        ),
         tokens_in=_int(usage.get("prompt_tokens")),
         tokens_out=_int(usage.get("completion_tokens")),
         cached=_int(cached),
         seconds=round(seconds, 3),
         ttfb=round(ttfb, 3),
+        ttft=round(ttft or 0.0, 3),
         finish=finish,
         usage=usage,
     )

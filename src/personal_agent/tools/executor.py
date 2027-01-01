@@ -42,6 +42,7 @@ from personal_agent.tools.contract import (
     ToolError,
     dispatch_error,
     legacy_failure_marker,
+    render_json,
 )
 from personal_agent.tools.contract import (
     TerminalToolError as TerminalToolError,
@@ -1615,7 +1616,7 @@ class ToolExecutionLayer:
                     dispatch_error(
                         "contract_violation",
                         f"{tool_name} returned an error in a pre-contract shape ({violation}): "
-                        f"{json.dumps(result, default=str)}",
+                        f"{render_json(result)}",
                         retryable=False,
                         next_action="Do not retry this call. Use another tool.",
                     ),

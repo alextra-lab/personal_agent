@@ -26,6 +26,7 @@ FRE-1575.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping
 from typing import Generic, Literal, TypeVar, get_args
 
@@ -208,6 +209,33 @@ def legacy_failure_marker(output: object) -> str | None:
     return None
 
 
+#: Half of a broken character. ``json.dumps`` writes it as ``\\ud83d``; written as it is, it cannot be
+#: encoded as UTF-8.
+_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
+def render_json(value: object) -> str:
+    r"""Write a value as the JSON text that a model reads in a tool message (FRE-2038).
+
+    ``json.dumps`` writes each character outside ASCII as a code (``\u00e9`` for ``é``), and the
+    model pays tokens to read it. This writes the characters as they are. A lone surrogate is
+    replaced with U+FFFD first, because it cannot be sent as UTF-8; a valid pair (an emoji) stays.
+    Control characters below U+0020 stay escaped, as ``json.dumps`` writes them. Every writer of
+    the content of a tool message uses this, so that the text that a bound measures and the text
+    that the model reads have one form. The arguments of a call, the hashes and the keys do not.
+
+    Args:
+        value: Any value that ``json.dumps`` can write, or that ``str`` can stand in for.
+
+    Returns:
+        The JSON text, valid UTF-8 when encoded.
+    """
+    text = json.dumps(value, ensure_ascii=False, default=str)
+    if _SURROGATE.search(text):
+        text = text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+    return text
+
+
 def failure_payload(detail: ToolErrorDetail) -> dict[str, object]:
     """Return the failure shape for one error.
 
@@ -246,7 +274,7 @@ def render_content(
         failure = failure_payload(error_detail)
         if approval is not None:
             failure["approval"] = approval
-        return json.dumps(failure)
+        return render_json(failure)
 
     payload: dict[str, object] = {"ok": True}
     if isinstance(output, Mapping):
@@ -255,7 +283,7 @@ def render_content(
         payload["result"] = output
     if approval is not None:
         payload["approval"] = approval
-    content = json.dumps(payload, default=str)
+    content = render_json(payload)
     return _bound_content(
         content, min(max_result_tokens, RESULT_TOKEN_CEILING), truncation_next_action, approval
     )
@@ -304,7 +332,7 @@ def _bound_content(content: str, bound: int, next_action: str, approval: str | N
         }
         if approval is not None:
             record["approval"] = approval
-        truncated = json.dumps(record)
+        truncated = render_json(record)
         if result_tokens(truncated) <= bound or chars == 0:
             return truncated
         chars = int(chars * 0.85)

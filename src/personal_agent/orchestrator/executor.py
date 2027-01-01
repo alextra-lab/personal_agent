@@ -185,7 +185,7 @@ from personal_agent.telemetry.spans import close_step_span, open_step_span
 from personal_agent.telemetry.trace import TraceContext
 from personal_agent.tools import ToolExecutionLayer, get_default_registry
 from personal_agent.tools.argument_aliases import canonical_arguments
-from personal_agent.tools.contract import DispatchCode, dispatch_error
+from personal_agent.tools.contract import DispatchCode, dispatch_error, render_json
 from personal_agent.tools.executor import argument_length, mode_refusal
 from personal_agent.tools.private_arguments import (
     mask_arguments,
@@ -2667,7 +2667,7 @@ def _with_citation_marker(content: str, identifier: str) -> str:
         parsed = None
     if isinstance(parsed, dict):
         parsed["_citation"] = marker
-        return json.dumps(parsed)
+        return render_json(parsed)
     return f"{content}\n\n{marker}" if content else marker
 
 
@@ -2739,7 +2739,7 @@ def _with_entry_sources(
             # setdefault: an object that is also an entry keeps its own, admitted marker.
             if isinstance(item, dict):
                 item.setdefault("_citation", f"[{call_identifier}]")
-    return json.dumps(parsed)
+    return render_json(parsed)
 
 
 def _entailment_judge() -> "ModelEntailmentJudge":
@@ -10293,7 +10293,7 @@ async def step_tool_execution(
                             f"{dr['gate_result'].total_calls}x. "
                             "Consider whether the result is stable or use prior output."
                         )
-                    content = json.dumps(parsed)
+                    content = render_json(parsed)
             except json.JSONDecodeError, TypeError:
                 pass
 

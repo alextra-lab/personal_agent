@@ -680,12 +680,13 @@ async def test_fre1770_ac1_started_and_completed_carry_size(keys: None) -> None:
 @pytest.mark.asyncio
 async def test_fre1770_ac1_completed_carries_result_chars_and_tokens(keys: None) -> None:
     """AC-1: length and contract token count of the shaped result rendered as JSON."""
-    from personal_agent.tools.contract import result_tokens
+    from personal_agent.tools.contract import render_json, result_tokens
 
     with patch("personal_agent.tools.web.log") as mock_log:
         result = await _search(_Providers())
 
-    rendered = json.dumps({"ok": True, **result}, default=str)
+    # FRE-2038: the contract writes the characters as they are, so this measures that form.
+    rendered = render_json({"ok": True, **result})
     completed = _logged(mock_log, "web_search_completed")
     assert completed["result_chars"] == len(rendered)
     assert completed["result_tokens"] == result_tokens(rendered)

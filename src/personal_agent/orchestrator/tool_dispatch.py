@@ -32,7 +32,12 @@ from personal_agent.orchestrator.skills import providers_of
 from personal_agent.telemetry import TOOL_CALL_COMPLETED, get_logger
 from personal_agent.telemetry.events import SUB_AGENT_TOOL_PARAM_CLAMPED
 from personal_agent.telemetry.trace import TraceContext
-from personal_agent.tools.contract import dispatch_error, failure_payload, render_content
+from personal_agent.tools.contract import (
+    dispatch_error,
+    failure_payload,
+    render_content,
+    render_json,
+)
 from personal_agent.tools.types import RESULT_TOKEN_CEILING, ToolErrorDetail
 
 if TYPE_CHECKING:
@@ -173,7 +178,7 @@ def undispatched_failure(tool_name: str, detail: ToolErrorDetail, *, trace_id: s
         executed=False,
         trace_id=trace_id,
     )
-    return json.dumps(failure_payload(detail))
+    return render_json(failure_payload(detail))
 
 
 def tool_exception_error(tool_name: str, exc: BaseException) -> ToolErrorDetail:

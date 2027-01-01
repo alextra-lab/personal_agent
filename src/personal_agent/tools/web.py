@@ -8,7 +8,6 @@ It used to go through a self-hosted metasearch proxy (ADR-0034), removed by FRE-
 from __future__ import annotations
 
 import asyncio
-import json
 import re
 import time
 from collections import OrderedDict
@@ -26,7 +25,7 @@ from personal_agent.llm_client.cost_tracker import record_vendor_cost
 from personal_agent.security import create_guarded_http_client
 from personal_agent.telemetry import TraceContext, get_logger
 from personal_agent.tools import web_search_alerts
-from personal_agent.tools.contract import ToolError, error_codes, result_tokens
+from personal_agent.tools.contract import ToolError, error_codes, render_json, result_tokens
 from personal_agent.tools.types import ToolDefinition, ToolParameter
 
 log = get_logger(__name__)
@@ -1106,7 +1105,7 @@ async def web_search_executor(
     # the contract's token bound.
     omitted = 0
     output = assemble(omitted)
-    rendered = json.dumps({"ok": True, **output}, default=str)
+    rendered = render_json({"ok": True, **output})
     # FRE-2036: the contract cuts a result from the end, and a search for recent things has the
     # newest hits and the note last. Over the bound, the oldest hits go, so that the newest and the
     # note stay. The first cut is in proportion to the excess; single hits go after that.
@@ -1116,7 +1115,7 @@ async def web_search_executor(
         omitted = min(len(hits) - 1, int(len(hits) * (1 - bound / tokens)))
         while True:
             output = assemble(omitted)
-            rendered = json.dumps({"ok": True, **output}, default=str)
+            rendered = render_json({"ok": True, **output})
             if omitted >= len(hits) - 1 or result_tokens(rendered) <= bound:
                 break
             omitted += 1

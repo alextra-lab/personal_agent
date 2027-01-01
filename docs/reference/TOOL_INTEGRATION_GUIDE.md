@@ -95,6 +95,12 @@ Rules:
 - **Messages** are bounded at 2,000 characters, never clipped shorter.
 - **Size.** `max_result_tokens` (at most 25,000) bounds the result; a longer one is truncated
   with `truncation_next_action`.
+- **Text form (FRE-2038).** The result is written with `tools/contract.py:render_json`: the
+  characters as they are (`é`, not `\u00e9`), a lone surrogate replaced with U+FFFD, and control
+  characters below U+0020 still escaped. Every place that writes or rewrites the content of a tool
+  message uses it (the contract, the citation markers, the repeat hint, the failure before the
+  execution layer), and so does the size that `web_search` measures. The arguments of a call, the
+  hashes and the keys keep `json.dumps`: their bytes feed the cache of the model server.
 - **Telemetry.** Every call logs `tool_call_completed` once, with `success` equal to `ok` and
   `error_code` on a failure.
 - **Description (S5).** At least 3 sentences: what it does, when to use it, when not (name the

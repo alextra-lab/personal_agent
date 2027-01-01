@@ -55,7 +55,8 @@ async def safe_execute(name: str, args: dict[str, Any], ctx: TraceContext):
 An executor returns its success payload and raises its typed `ToolError` subclass on a
 failure. The model reads `{"ok": true, ...payload}` or
 `{"ok": false, "error": {"code", "message", "retryable", "next_action"}}`, built only by
-`tools/contract.py:render_content`. See `docs/reference/TOOL_INTEGRATION_GUIDE.md`
+`tools/contract.py:render_content`, in the text form of `render_json` (FRE-2038: accents as they are,
+not as `\uXXXX` codes). See `docs/reference/TOOL_INTEGRATION_GUIDE.md`
 ("The tool contract").
 
 ## Telemetry

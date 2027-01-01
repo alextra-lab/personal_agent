@@ -57,6 +57,20 @@ FILE_DONE_READ = "Content of `{path}`:\n{text}"
 NO_ENTRIES = "(no entries)"
 FILE_READ_CUT = "The text was cut here. One reply may read at most {limit} characters of files."
 FILE_UNKNOWN_OP = "File operation refused: the operation `{op}` is not offered."
+SEARCH_NOT_OFFERED = "Search is not offered in this request."
+SEARCH_EMPTY = "The search has no query."
+SEARCH_TOO_LONG = "The query is longer than {limit} characters."
+SEARCH_TOO_MANY = "One reply may hold at most {limit} searches. This one was not run."
+SEARCH_UNAVAILABLE = "Search is not available now. Go on without it."
+SEARCH_LIMIT = (
+    "The search was not run. You may have used all {limit} searches of this phase, or the "
+    "query cannot be used. Go on without it, or write another query."
+)
+SEARCH_BUDGET = "The search budget is reached. Go on without searches."
+SEARCH_RESULT_HEAD = "Results of the search `{query}`:"
+SEARCH_HIT = "- {title} ({url})\n  {content}"
+SEARCH_NO_RESULTS = "The search found no results."
+SEARCH_RESULTS_HEAD = "Results of your searches:"
 TRIAL_LIMIT = "You have used both trial calls of this round."
 TRIAL_TASK = "There is no practice task `{task}`."
 
@@ -80,17 +94,35 @@ SYSTEM_FILES = (
     '`{"op": "read_file", "path": "notes.txt"}`. Paths are relative to your folder. You can '
     "read no other place. The results come back in your next request."
 )
+SYSTEM_SEARCH = (
+    "In this request you may search the web. Put the queries in the field `searches` of your "
+    'reply, as a list of `{{"query": "..."}}`. One reply may hold at most {per_reply} queries. '
+    "You may run at most {limit} searches in this phase. A query goes to outside services, so "
+    "write it in your own words and put no text of a task in it. Each result has a title, a "
+    "web address and an excerpt. You cannot open a page. The results come back in your next "
+    "request."
+)
 SYSTEM_LIMITS_HEAD = "Limits of the run:"
 SYSTEM_GOALS_HEAD = "Goals:"
 SYSTEM_SCORE_HEAD = "How a script scores a plan (models never score):"
 SYSTEM_TASK_FORM = (
     "A task has a request, search entries numbered from 1 (at most 2,000 characters each, "
     "20,000 to 45,000 tokens in all, with facts that repeat across entries) and a question "
-    "that needs 2 to 5 facts. Tasks are fact questions, study tasks (explain a concept for a "
-    "learner) and writing tasks (a short section from the sources). The practice tasks show "
+    "or an assignment. Tasks are fact questions (each needs {fact_points} facts), study tasks "
+    "(explain a concept for a learner) and writing tasks (a short section from the sources). "
+    "A study task or a writing task has {other_points} key points. The practice tasks show "
     "you their entries, the misses and the right values. The check tasks show you only the "
     "total score."
 )
+TASK_POINTS_FACT = "2 to 5"
+TASK_POINTS_OTHER = "6 to 11"
+
+
+def task_form() -> str:
+    """Return the text about the form of a task, with the number of points of each task kind."""
+    return SYSTEM_TASK_FORM.format(fact_points=TASK_POINTS_FACT, other_points=TASK_POINTS_OTHER)
+
+
 SYSTEM_PHASE0 = (
     "Phase 0: explore each other. The goal is to learn what each model can and cannot do. "
     "Test, do not ask: an answer to a question about itself is weak evidence. A probe with an "

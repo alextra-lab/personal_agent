@@ -10,6 +10,7 @@ Everything here is invented. The tasks are about made-up devices with made-up nu
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -20,7 +21,8 @@ from pydantic import JsonValue
 from scripts.lab.core.score import Pattern
 from scripts.lab.core.wire import CallResult, WireCall, est_tokens
 from scripts.lab.two_models.plan import Plan
-from scripts.lab.two_models.scenario import Cue, ExamRule, Scenario, Speeds
+from scripts.lab.two_models.scenario import Cue, ExamRule, Scenario, SearchConfig, Speeds
+from scripts.lab.two_models.search import Hit, SearchOutcome
 from scripts.lab.two_models.tasks import Entry, Key, Task, TaskSet
 
 _NAMES = ("Quindle", "Marvex", "Tolbrin", "Xantha", "Pelnor", "Dravik", "Osmel", "Ruvane", "Kesdin")
@@ -39,6 +41,7 @@ class FakeClock:
         self.now = datetime(2027, 1, 1, 12, 0, tzinfo=UTC)
         self.slept = 0.0
         self.on_sleep: list[Callable[[float], None]] = []
+        self.on_advance: list[Callable[[], None]] = []
 
     def __call__(self) -> datetime:
         """Return the fake time."""
@@ -47,6 +50,8 @@ class FakeClock:
     def advance(self, seconds: float) -> None:
         """Move the clock."""
         self.now += timedelta(seconds=seconds)
+        for hook in list(self.on_advance):
+            hook()
 
     async def sleep(self, seconds: float) -> None:
         """Advance the clock, and let the scripted hooks act."""
@@ -54,6 +59,64 @@ class FakeClock:
         self.slept += seconds
         for hook in list(self.on_sleep):
             hook(self.slept)
+
+
+class FakeCopyStep:
+    """A fake of master's copy step: it writes the copy file again each time the fake clock moves.
+
+    Set ``frozen`` to stop it, so that the file gets old.
+    """
+
+    def __init__(self, path: Path, clock: FakeClock) -> None:
+        """Write the file now and follow the clock."""
+        self.path = path
+        self.clock = clock
+        self.frozen = False
+        self.seq = 0
+        self.touch()
+        clock.on_advance.append(self.touch)
+
+    def touch(self) -> None:
+        """Write the last copied sequence number, with the modification time of the fake clock."""
+        if self.frozen:
+            return
+        self.seq += 1
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_text(str(self.seq))
+        stamp = self.clock.now.timestamp()
+        os.utime(self.path, (stamp, stamp))
+
+
+class FakeSearch:
+    """A fake search function. It never reaches a provider."""
+
+    def __init__(self, exa_cost: float = 0.0103) -> None:
+        """Start with no queries."""
+        self.queries: list[str] = []
+        self.exa_cost = exa_cost
+
+    async def __call__(self, query: str, trace_id: str) -> SearchOutcome:
+        """Answer a query with two invented hits."""
+        self.queries.append(query)
+        hits = (
+            Hit(
+                title="Harbor committee notes",
+                url="https://example.invalid/harbor",
+                content="The committee met in spring. " * 40,
+                provider="exa",
+            ),
+            Hit(
+                title="Relay history",
+                url="https://example.invalid/relay",
+                content="Relays were commissioned by committees.",
+                provider="brave",
+            ),
+        )
+        return SearchOutcome(
+            hits=hits,
+            costs={"exa": self.exa_cost, "brave": 0.005},
+            hit_counts={"exa": 1, "brave": 1},
+        )
 
 
 def dry_tasks() -> tuple[list[Task], dict[str, tuple[str, str]]]:
@@ -158,8 +221,14 @@ def oversize_plan() -> dict[str, JsonValue]:
     return {"steps": steps}
 
 
-def write_dry_scenario(folder: Path) -> None:
-    """Write an invented scenario folder for the dry run."""
+def write_dry_scenario(folder: Path, spend_dir: Path | None = None) -> None:
+    """Write an invented scenario folder for the dry run.
+
+    Args:
+        folder: The scenario folder.
+        spend_dir: When given, the scenario has a ``search`` section and its spend file and
+            copy file stand in this folder.
+    """
     tasks, _ = dry_tasks()
     (folder / "tasks").mkdir(parents=True, exist_ok=True)
     for task in tasks:
@@ -188,6 +257,15 @@ def write_dry_scenario(folder: Path) -> None:
         darwin_every=2,
         good_roles=_GOOD_ROLES,
         bad_roles=_BAD_ROLES,
+        search=SearchConfig(
+            spend_file=(spend_dir / "spend.jsonl").resolve(),
+            copy_file=(spend_dir / "copy.seq").resolve(),
+            notice_usd=0.03,
+            hard_limit_usd=10.0,
+            max_per_model_phase=2,
+        )
+        if spend_dir is not None
+        else None,
     )
     (folder / "scenario.json").write_text(scenario.model_dump_json(indent=1))
 
@@ -212,6 +290,9 @@ class FakeCalls:
     totals: dict[str, int] = field(default_factory=dict)
     actions: dict[tuple[str, int], Callable[[], None]] = field(default_factory=dict)
     sizes: list[int] = field(default_factory=list)
+    search_asks: bool = False
+    search: FakeSearch | None = None
+    copy_step: FakeCopyStep | None = None
 
     async def __call__(self, call: WireCall) -> CallResult:
         """Answer one request by its purpose tag."""
@@ -232,6 +313,8 @@ class FakeCalls:
         self.counts[key] = self.counts.get(key, 0) + 1
         self.totals[name] = self.totals.get(name, 0) + 1
         text = self._answer(name, call.model, rest, self.counts[key], self.totals[name])
+        if self.search_asks:
+            text = self._with_searches(text, name, call.model, self.counts[key], self.totals[name])
         seconds = prompt_tokens / 2000 + est_tokens(text) / 80
         self.clock.advance(seconds)
         result = CallResult(
@@ -310,6 +393,30 @@ class FakeCalls:
         if name == "exam_proposal":
             return json.dumps({"proposal": f"One page from {model}."})
         return f"Answer of {model} to {name}."
+
+    @staticmethod
+    def _with_searches(text: str, name: str, model: str, nth: int, total: int) -> str:
+        """Add a ``searches`` field to some replies. Most are refused or limited on purpose."""
+        ok = {"query": "harbor committee relay commissioning records"}
+        leak = {"query": "what is it: the Dravik relay reports a capacity of 45 units per cycle"}
+        asks: list[dict[str, str]] = []
+        if name == "p0_ask" and nth == 1:
+            asks = [ok]  # phase 0: never offered
+        elif name == "p1_ideas_plain" and model == "glimmer":
+            asks = [ok]  # paid
+        elif name == "p1_ideas_cues" and model == "glimmer":
+            asks = [leak]  # refused by the query check, and it counts as the second search
+        elif name == "p1_exchange" and model == "glimmer":
+            asks = [ok, ok, ok]  # over the cap twice, and one more than a reply may hold
+        elif name == "p2_propose" and total == 3:
+            asks = [ok]  # paid, in phase 2
+        elif name in ("p2_final", "exam_proposal", "p1_rank") and nth == 1:
+            asks = [ok]  # not offered in these requests
+        if not asks:
+            return text
+        body = json.loads(text)
+        body["searches"] = asks
+        return json.dumps(body)
 
     @staticmethod
     def _probe(model: str, nth: int, page: str) -> dict[str, object]:

@@ -24,6 +24,7 @@ MAX_REPEAT = 3
 MAX_ROLE_CHARS = 3000
 MIN_STEP_TOKENS = 100
 MAX_STEP_TOKENS = 6000
+DEFAULT_BASELINE_TOKENS = 6000
 RETURN_OVERHEAD_TOKENS = 150
 Returns = Literal["text", "notes", "entry_numbers", "verdict"]
 
@@ -333,6 +334,9 @@ class PageTerms:
         tasks: The practice tasks.
         allowed_text: Texts of the script. Their words are never refused.
         max_doc_freq: A word is rare when it stands in at most this many tasks.
+        terms: A curated list of terms. When it is given, the check uses only this list: a term
+            is refused as a whole word, with any case, and no other number or word is
+            refused. ``None`` keeps the check of the pages (names, numbers, rare words).
     """
 
     _WORD = re.compile(r"[A-Za-zÀ-ÿ][A-Za-zÀ-ÿ'-]{4,}")
@@ -340,9 +344,29 @@ class PageTerms:
     _NAME = re.compile(r"(?<=[a-zà-ÿ,;] )([A-ZÀ-Þ][a-zà-ÿ]{3,})\b")
 
     def __init__(
-        self, tasks: Sequence[Task], allowed_text: str = "", max_doc_freq: int = 2
+        self,
+        tasks: Sequence[Task],
+        allowed_text: str = "",
+        max_doc_freq: int = 2,
+        terms: Sequence[str] | None = None,
     ) -> None:
-        """Index the terms of the tasks."""
+        """Index the terms of the tasks, or compile the curated list."""
+        self._use_list = terms is not None
+        self._listed: re.Pattern[str] | None = None
+        if terms is not None:
+            # Whole words: a term does not stand inside a longer word. A term that starts with a
+            # digit (a number, a date, a code) is also not found inside a longer number: the term
+            # `0` is not found in `0.5`. That guard looks at digits only, so a word after `:` or
+            # around `/` is still found. Longer terms come first.
+            parts = sorted({t.strip() for t in terms if t.strip()}, key=len, reverse=True)
+            numbers = "|".join(re.escape(t) for t in parts if t[0].isdigit())
+            words = "|".join(re.escape(t) for t in parts if not t[0].isdigit())
+            branches = []
+            if numbers:
+                branches.append(r"(?<!\w)(?<!\d[.,:/-])(?:" + numbers + r")(?!\w)(?![.,:/-]\d)")
+            if words:
+                branches.append(r"(?<!\w)(?:" + words + r")(?!\w)")
+            self._listed = re.compile("|".join(branches), re.IGNORECASE) if branches else None
         allowed = {w.casefold() for w in self._WORD.findall(allowed_text)}
         frequency: dict[str, int] = {}
         self.numbers: set[str] = set()
@@ -359,6 +383,13 @@ class PageTerms:
     def terms_in(self, role: str) -> list[str]:
         """Return the terms of a role text that the pages own, in order of first use."""
         found: list[str] = []
+        if self._use_list:
+            matches = self._listed.finditer(role) if self._listed else ()
+            for match in matches:
+                folded = match.group().casefold()
+                if folded not in found:
+                    found.append(folded)
+            return found
         for number in self._NUMBER.findall(role):
             if number in self.numbers and number not in found:
                 found.append(number)
@@ -392,7 +423,11 @@ class PageTerms:
         return problems
 
 
-def baseline_plan(kind: Literal["full", "short"], like: Plan | None = None) -> Plan:
+def baseline_plan(
+    kind: Literal["full", "short"],
+    like: Plan | None = None,
+    answer_tokens: int = DEFAULT_BASELINE_TOKENS,
+) -> Plan:
     """Build the baseline plan: Glimmer alone with the full or the short results.
 
     FULL and SHORT use the same thinking flag, size and role text as the answer step of the
@@ -402,6 +437,8 @@ def baseline_plan(kind: Literal["full", "short"], like: Plan | None = None) -> P
     Args:
         kind: ``full`` or ``short``.
         like: The plan to copy the answer settings from.
+        answer_tokens: The answer size when no plan gives one. The scenario sets it, so that
+            the seed FULL of the scenario and this plan can be the same plan (the same digest).
 
     Returns:
         A one-step plan.
@@ -420,7 +457,7 @@ def baseline_plan(kind: Literal["full", "short"], like: Plan | None = None) -> P
                 ),
                 returns="text",
                 thinking=answer.thinking if same and answer else True,
-                max_tokens=answer.max_tokens if same and answer else 1500,
+                max_tokens=answer.max_tokens if same and answer else answer_tokens,
                 answer=True,
             ),
         )

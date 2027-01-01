@@ -1,9 +1,9 @@
 # Model lab (FRE-2040)
 
 A reusable harness to run an experiment between two local models, to watch it, and to guide it.
-Stage 1 holds the shared core and driver 1 (the two-model experiment). It has no web search and
-no spend. The stages that follow (search and spend guard, watch page, driver 2, real runs) are
-tracked on FRE-2040.
+Stage 1 holds the shared core and driver 1 (the two-model experiment). Stage 2 adds web search
+with a spend guard (section "Search and spend"). The stages that follow (watch page, driver 2,
+real runs) are tracked on FRE-2040.
 
 The lab writes nothing to Postgres, Elasticsearch, Neo4j or the Captain's Log. It forces the test
 environment before it imports any Seshat module (`scripts/lab/core/isolation.py`, FRE-375).
@@ -93,7 +93,17 @@ A model writes its plan as JSON: at most 8 steps, at most 12 model calls for one
 at most 120,000 tokens read for one task, `repeat` at most 3 times, exactly one `answer` step.
 The script checks the limits twice: when it accepts the plan (worst case), and during the run
 (a plan that passes a limit is stopped mid-task and scored on what it gave). The text of a
-plan is also checked against the practice pages: no number, name or rare word of a page.
+plan is also checked against the practice pages: no number, name or rare word of a page. A scenario
+may name a curated list instead (`plan_terms_file` in `scenario.json`, one term on each line, a
+path relative to the scenario folder or absolute). Then the check refuses only the terms of the
+list, as whole words and with any case. It refuses no other number or word. The file is part of
+the scenario hash.
+
+**Baselines.** `baseline_plan("full")` is one Glimmer step that sees the request and the full
+results. Its answer size is the scenario field `baseline_answer_tokens` (default 6000, inside the
+plan limits), so that the seed FULL of the scenario and the lab's `full` can be one plan with one
+digest. A seed plan with the digest of the baseline is not run again. The exam takes the answer
+settings of the winner when the winner's answer step is Glimmer's, else this size.
 
 ## Wire forms
 
@@ -126,7 +136,74 @@ concurrency, function calling, vision, and the values of each setting). Unknown 
 Every prompt is built from this allow-list by `two_models/view.py`, and the neutral script
 texts are all in `two_models/texts.py`. Tests use invented tasks only.
 
-## Not in stage 1
+## Search and spend (stage 2)
 
-Web search and page fetch, the spend guard and budget display, the watch page, driver 2
-(compaction) and real runs.
+A scenario with a `search` section gives the models web search. A scenario without it behaves
+as in stage 1.
+
+```jsonc
+"search": {
+  "spend_file": "/abs/path/spend.jsonl",   // ONE file for the experiment, every run uses it
+  "copy_file": "/abs/path/copy.seq",       // master's copy step writes its last sequence number
+  "notice_usd": 5.0, "hard_limit_usd": 10.0,
+  "max_per_model_phase": 5, "copy_max_age_s": 900,
+  "reserve_margin": 2.0, "max_results": 6, "hit_chars": 700
+}
+```
+
+**Where.** Search is offered only in the discussion prompts of phase 1 and phase 2
+(`SEARCH_PROMPTS` in `two_models/view.py`). A model asks in the field `searches` of its reply
+(a list of `{"query": "..."}`, at most two in one reply). Phase 0, the ranking, the handoffs, the
+final plan of a round, the exam and every step of a plan never offer it. The plan runner and the
+exam runner hold no search tool. A search asked for where it is not offered gets a neutral
+refusal and a `search_refused` event. No page is fetched.
+
+**Gates**, in this order: not offered, empty or long query, query check, the control gate
+(`PAUSE` waits, `STOP` ends the run, as before a model call), the copy gate, the ledger. A
+cooling rest always ends inside the model call before it, so no search starts in a rest.
+
+* **Query check.** A query must not hold a run of five words from an exam A or exam B task, and
+  no number or name that such a task owns. The refusal counts in the cap of the model and the
+  phase, like a search, and its text is the text of the cap (`SEARCH_LIMIT`), so a model cannot
+  probe the check for free or tell a refusal of the check from the cap. The event holds the hash
+  of the query, not its text. The same holds for a query that is refused before the check
+  (`not_offered`, `empty`, `too_long`, `too_many`): the log keeps a hash only.
+* **Ledger** (`core/spend.py`). The total is the sum of the settled costs plus the reservation
+  of each intent with no result. Before each paid call, under an exclusive `flock`, the guard
+  reserves the worst price (Exa list price plus Brave list price, times `reserve_margin`) and
+  refuses when the total plus the reservation passes `hard_limit_usd`. It writes the intent with
+  fsync, then the call runs, then the real cost goes in (Exa: `costDollars.total` when present,
+  else the list price; Brave: the list price). A crash after the call leaves an intent that
+  counts at its reserved price. A spend file that cannot be read refuses the call.
+  A provider with a key that ends with no HTTP status (a timeout, a connect error) may have
+  billed: the guard settles it at its reserved share (its list price times the margin), marks
+  `billing_unknown` in `search_paid`, and writes a `search_failed` event. A provider with no key
+  costs nothing and gets one `search_no_key` event for each run.
+* **Start of the ledger.** A search never creates the spend file. The first line is `init`, and
+  only `uv run python -m scripts.lab.two_models spend-init --scenario <folder>`, or the first start
+  of a run whose log holds no `search_intent`, writes it. With a missing or empty file, or with a
+  file that lacks an intent that the log of the run holds, every search refuses (`ledger`).
+  `settle` cuts a broken last line of another process before it appends.
+* **Copy gate.** A paid call goes ahead only when `copy_file` exists, holds a number, and is
+  younger than `copy_max_age_s` (15 minutes). So no spend happens that the owner cannot see. The
+  file is read after any pause, and the text to the model does not name the page.
+* **Limits.** `max_per_model_phase` counts the paid searches of one model in one phase of one
+  run. At the hard limit the tool answers "budget reached" and makes no paid call. The run goes
+  on. The code never raises a limit: the owner edits `notice_usd` or `hard_limit_usd` in the
+  scenario file (at most 50 dollars each; `inf` and `NaN` are refused). Each start writes a
+  `search_limits` event with the limits, the spend file, the prices and the reservation, and
+  `changed` is true when a limit moved since the last start. These two fields are not part of the scenario hash, so a second start of a run
+  still goes on. The paths and the caps are in the hash: a new spend file would reset the spend.
+* **Events.** `search_intent` (before the call), one `search_paid` for each provider that billed
+  (time, model, provider, query, cost, total), `search_refused`, `search_failed` (each intent
+  that ends with no clean result), `search_no_key`, `search_limits`, and `spend_notice` (once at
+  the notice level). All are written with fsync.
+* **No cost row.** The lab never writes to `api_costs` (owner, 2027-01-01). The search goes
+  through `personal_agent.tools.web.search_providers`, which writes no cost row and sends no
+  alert. The lab never names `web_search_executor` or `record_vendor_cost` (a test scans for it).
+  The provider keys come from the settings of Seshat.
+* **Dry run.** It uses a fake search function and a fake copy step. It reaches no provider.
+
+## Not built yet
+
+The watch page and master's copy step, driver 2 (compaction) and real runs.

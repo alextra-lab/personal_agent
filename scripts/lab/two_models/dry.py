@@ -20,10 +20,21 @@ from scripts.lab.core.events import (
     PlanChecked,
     RunEnded,
     RunStarted,
+    SearchIntent,
+    SearchPaid,
+    SearchRefused,
+    SpendNotice,
     read_events,
 )
 from scripts.lab.two_models.app import execute
-from scripts.lab.two_models.fake import FakeCalls, FakeClock, dry_tasks, write_dry_scenario
+from scripts.lab.two_models.fake import (
+    FakeCalls,
+    FakeClock,
+    FakeCopyStep,
+    FakeSearch,
+    dry_tasks,
+    write_dry_scenario,
+)
 
 PHASE_WAIT_S = 30.0
 POLL_S = 10.0
@@ -47,20 +58,27 @@ def _release_after(clock: FakeClock, flag: Path, sleeps: int) -> None:
     clock.on_sleep.append(hook)
 
 
-def script(run_dir: Path) -> tuple[FakeCalls, FakeClock]:
+def script(run_dir: Path, *, search: bool = False) -> tuple[FakeCalls, FakeClock]:
     """Build the fake call function with the scripted control actions.
 
     Args:
         run_dir: The run folder. The scenario is written to ``run_dir/scenario``.
+        search: Whether the scenario has a ``search`` section. Then the models ask for
+            searches, a fake copy step keeps the copy file fresh, and ``fake.search`` is the
+            fake search function to pass to ``execute``.
 
     Returns:
         The fake call function and its clock. Use the same objects for every start of a run.
     """
-    write_dry_scenario(run_dir / "scenario")
+    write_dry_scenario(run_dir / "scenario", run_dir / "lab-spend" if search else None)
     clock = FakeClock()
     tasks, answers = dry_tasks()
     practice = tuple(t.id for t in tasks if t.set == "practice")
     fake = FakeCalls(clock=clock, practice_ids=practice, answers=answers)
+    if search:
+        fake.search_asks = True
+        fake.search = FakeSearch()
+        fake.copy_step = FakeCopyStep(run_dir / "lab-spend" / "copy.seq", clock)
 
     def notes() -> None:
         _note(
@@ -95,7 +113,7 @@ async def run_scripted_dry(run_dir: Path) -> dict[str, object]:
         A summary of the events that the run wrote.
     """
     run_dir.mkdir(parents=True, exist_ok=True)
-    fake, clock = script(run_dir)
+    fake, clock = script(run_dir, search=True)
 
     def start() -> Awaitable[str]:
         return execute(
@@ -107,6 +125,7 @@ async def run_scripted_dry(run_dir: Path) -> dict[str, object]:
             dry=True,
             phase_wait_s=PHASE_WAIT_S,
             poll_s=POLL_S,
+            search_fn=fake.search,
         )
 
     first = await start()
@@ -133,6 +152,14 @@ def summarize(run_dir: Path) -> dict[str, object]:
         "refused_files": [e.reason for e in events if isinstance(e, FileOp) and not e.ok],
         "starts": [e.resumed for e in events if isinstance(e, RunStarted)],
         "run_ended": [e.reason for e in events if isinstance(e, RunEnded)],
+        "searches": {
+            "intents": sum(isinstance(e, SearchIntent) for e in events),
+            "paid": [
+                (e.phase, e.provider, e.cost_usd) for e in events if isinstance(e, SearchPaid)
+            ],
+            "refused": [(e.phase, e.reason) for e in events if isinstance(e, SearchRefused)],
+            "notices": sum(isinstance(e, SpendNotice) for e in events),
+        },
         "model_calls": sum(isinstance(e, ModelCallDone) for e in events),
         "report": (run_dir / "REPORT.md").exists(),
     }

@@ -1165,6 +1165,61 @@ def fact_check_search_price_usd() -> float:
     return sum(_cost_per_call_usd(p) for p in _CHECK_PROVIDERS)
 
 
+@dataclass(frozen=True)
+class ProviderSearch:
+    """What one search of both providers returned, with no cost row written (FRE-2040).
+
+    Attributes:
+        calls: The call of each provider, in the order Exa, Brave.
+        hits: The merged hits of the providers that answered.
+        cost_usd: The cost of the billed calls: Exa's ``costDollars.total`` when it sent one.
+    """
+
+    calls: tuple[ProviderCall, ...]
+    hits: tuple[SearchHit, ...]
+    cost_usd: float
+
+
+async def search_providers(
+    query: str,
+    *,
+    client: httpx.AsyncClient,
+    trace_id: str,
+    category: SearchCategory = "general",
+    size: SearchSize = "brief",
+    time_range: str | None = None,
+) -> ProviderSearch:
+    """Search Exa and Brave once and return the calls. It writes no ``api_costs`` row.
+
+    The model lab uses this, and keeps its own spend record. It is not ``web_search_executor``:
+    it writes no cost row, sends no owner alert and never raises for a failed provider. The
+    caller owns the HTTP client, so a test can pass a mock transport.
+
+    Args:
+        query: The search query.
+        client: The HTTP client (``create_guarded_http_client`` in production).
+        trace_id: Trace id for logging.
+        category: The resolved category.
+        size: ``brief`` or ``full``.
+        time_range: ``day``, ``week``, ``month`` or ``year``, or ``None``.
+
+    Returns:
+        The calls, the merged hits of the providers that answered, and the billed cost.
+    """
+    request = build_provider_request(query, category=category, size=size, time_range=time_range)
+    calls = tuple(
+        await asyncio.gather(
+            *(_call_provider(p, client, request, trace_id) for p in _CHECK_PROVIDERS)
+        )
+    )
+    served = [call for call in calls if call.failure is None]
+    return ProviderSearch(
+        calls=calls,
+        hits=tuple(merge_hits(*(call.hits for call in served))),
+        cost_usd=sum(call.cost_usd for call in calls if call.cost_usd is not None),
+    )
+
+
 async def search_for_fact_check(query: str, *, ctx: TraceContext) -> CheckSearch:
     """Search Exa and Brave once for the facts check and record the cost with purpose ``fact_check``.
 

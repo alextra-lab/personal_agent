@@ -311,7 +311,7 @@ def test_only_the_discussion_prompts_offer_search(dry: tuple[Path, dict[str, obj
             assert call.prompt_name not in offering
 
 
-def test_the_scenario_file_is_not_changed_and_the_hash_ignores_the_search_section(
+def test_the_hash_ignores_the_two_limits_of_the_search_section_and_nothing_else(
     tmp_path: Path,
 ) -> None:
     from scripts.lab.two_models.fake import write_dry_scenario
@@ -321,9 +321,20 @@ def test_the_scenario_file_is_not_changed_and_the_hash_ignores_the_search_sectio
     before = load_scenario(folder).digest
     data = json.loads((folder / "scenario.json").read_text())
     data["search"]["hard_limit_usd"] = 20.0  # the owner raises the limit
+    data["search"]["notice_usd"] = 8.0
     (folder / "scenario.json").write_text(json.dumps(data))
     assert load_scenario(folder).digest == before
     assert load_scenario(folder).scenario.search.hard_limit_usd == 20.0  # type: ignore[union-attr]
+    moved = json.loads(json.dumps(data))
+    moved["search"]["spend_file"] = str(tmp_path / "other" / "spend.jsonl")  # a new, empty ledger
+    (folder / "scenario.json").write_text(json.dumps(moved))
+    assert load_scenario(folder).digest != before
+    for field, value in (("max_per_model_phase", 9), ("reserve_margin", 1.0)):
+        other = json.loads(json.dumps(data))
+        other["search"][field] = value
+        (folder / "scenario.json").write_text(json.dumps(other))
+        assert load_scenario(folder).digest != before, field
+    (folder / "scenario.json").write_text(json.dumps(data))
     data["time_limit_s"] += 1
     (folder / "scenario.json").write_text(json.dumps(data))
     assert load_scenario(folder).digest != before
@@ -363,3 +374,36 @@ def test_the_rendered_prompts_show_search_only_in_the_discussion_prompts(tmp_pat
     with_search = {p.stem for p in written if "`searches`" in p.read_text()}
     assert with_search == SEARCH_PROMPTS
     assert not any("searches" in p.read_text() for p in written if p.stem.startswith("plan_step"))
+
+
+@pytest.mark.asyncio
+async def test_no_search_starts_inside_a_cooling_rest(tmp_path: Path) -> None:
+    fake, clock = script(tmp_path, search=True)
+    fake.actions.clear()
+    clock.on_sleep.clear()
+    scenario = tmp_path / "scenario" / "scenario.json"
+    data = json.loads(scenario.read_text())
+    data["cooling"] = {"cool_work_min": 2, "cool_rest_min": 1}
+    scenario.write_text(json.dumps(data))
+    reason = await execute(
+        tmp_path,
+        tmp_path / "scenario",
+        fake,
+        sleep=clock.sleep,
+        clock=clock,
+        dry=True,
+        phase_wait_s=PHASE_WAIT_S,
+        poll_s=POLL_S,
+        search_fn=fake.search,
+    )
+    events = read_events(tmp_path)
+    assert reason == "final_proposal" and any(isinstance(e, SearchIntent) for e in events)
+    assert any(isinstance(e, Rested) for e in events)
+    resting = False
+    for event in events:
+        if isinstance(event, Rested):
+            resting = True
+        elif isinstance(event, Waited) and event.why == "cooling":
+            resting = False
+        elif isinstance(event, SearchIntent | SearchRefused):
+            assert not resting, event.seq

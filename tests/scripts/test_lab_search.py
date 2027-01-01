@@ -26,7 +26,7 @@ from scripts.lab.core.events import (
     read_events,
 )
 from scripts.lab.core.run import Run
-from scripts.lab.core.spend import SpendLedger
+from scripts.lab.core.spend import SpendLedger, SpendRefused
 from scripts.lab.core.wire import CallResult, Catalog, WireCall
 from scripts.lab.two_models import texts
 from scripts.lab.two_models.fake import FakeClock, FakeCopyStep, FakeSearch, dry_tasks
@@ -353,3 +353,17 @@ def test_no_step_of_a_plan_and_no_exam_code_holds_a_search_tool() -> None:
         source = (folder / name).read_text()
         assert "two_models.search" not in source and "SearchTool" not in source, name
         assert "search_fn" not in source and "provider_search" not in source, name
+
+
+@pytest.mark.asyncio
+async def test_a_failed_write_of_the_result_does_not_end_the_run_and_the_intent_stays_open(
+    rig: Rig,
+) -> None:
+    with patch.object(rig.tool._ledger, "settle", side_effect=SpendRefused("ledger")):  # noqa: SLF001
+        text = await ask(rig)
+    assert text == texts.SEARCH_UNAVAILABLE  # the call was made, and the run goes on
+    assert rig.search.queries == [OK]
+    assert [json.loads(x)["t"] for x in rig.spend_lines()] == ["intent"]
+    assert SpendLedger(rig.config.spend_file, rig.clock).total() == pytest.approx(PRICE)
+    assert "Harbor" in await ask(rig)  # the next search works and sees the open reservation
+    assert rig.seen(SearchIntent)[-1].total_usd == pytest.approx(2 * PRICE)

@@ -57,8 +57,9 @@ class ExamRule(BaseModel):
 class SearchConfig(BaseModel):
     """Web search and its spend guard (stage 2). No model sees this section.
 
-    The owner raises a limit by editing this section. The section is left out of the scenario
-    hash, so an edit does not stop a second start of a run.
+    The owner raises a limit by editing ``notice_usd`` or ``hard_limit_usd``. These two fields
+    are left out of the scenario hash, so an edit does not stop a second start of a run. Every
+    other field is in the hash: a new spend file would reset the spend.
 
     Attributes:
         spend_file: The ONE spend file of the experiment, shared by every run of it. Absolute.
@@ -162,9 +163,14 @@ def load_scenario(folder: Path) -> LoadedScenario:
     """
     raw = (folder / "scenario.json").read_bytes()
     scenario = Scenario.model_validate_json(raw)
-    # The search section is not part of the hash: the owner raises a limit by editing it, and
-    # a second start of a run must still go on.
-    fixed = {k: v for k, v in json.loads(raw).items() if k != "search"}
+    # The two limits of the search section are not part of the hash: the owner raises a limit by
+    # editing them, and a second start of a run must still go on. The paths and the caps are
+    # part of it, so that a new spend file cannot reset the spend of an experiment.
+    fixed = json.loads(raw)
+    if isinstance(fixed.get("search"), dict):
+        fixed["search"] = {
+            k: v for k, v in fixed["search"].items() if k not in ("notice_usd", "hard_limit_usd")
+        }
     hasher = hashlib.sha256(json.dumps(fixed, sort_keys=True).encode("utf-8"))
     tasks: dict[TaskSet, list[Task]] = {}
     for path in sorted((folder / "tasks").glob("*.json")):

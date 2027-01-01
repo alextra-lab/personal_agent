@@ -131,7 +131,7 @@ texts are all in `two_models/texts.py`. Tests use invented tasks only.
 A scenario with a `search` section gives the models web search. A scenario without it behaves
 as in stage 1.
 
-```json
+```jsonc
 "search": {
   "spend_file": "/abs/path/spend.jsonl",   // ONE file for the experiment, every run uses it
   "copy_file": "/abs/path/copy.seq",       // master's copy step writes its last sequence number
@@ -167,8 +167,9 @@ cooling rest always ends inside the model call before it, so no search starts in
   file is read after any pause, and the text to the model does not name the page.
 * **Limits.** `max_per_model_phase` counts the paid searches of one model in one phase of one
   run. At the hard limit the tool answers "budget reached" and makes no paid call. The run goes
-  on. The code never raises a limit: the owner edits the scenario file, and the `search` section
-  is not part of the scenario hash, so a second start of a run still goes on.
+  on. The code never raises a limit: the owner edits `notice_usd` or `hard_limit_usd` in the
+  scenario file. These two fields are not part of the scenario hash, so a second start of a run
+  still goes on. The paths and the caps are in the hash: a new spend file would reset the spend.
 * **Events.** `search_intent` (before the call), one `search_paid` for each provider that billed
   (time, model, provider, query, cost, total), `search_refused`, and `spend_notice` (once at the
   notice level). All are written with fsync.

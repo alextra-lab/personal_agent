@@ -285,7 +285,12 @@ class SearchTool:
         except Exception as exc:  # noqa: BLE001 - whether it billed is unknown: the intent stays
             log.error("lab_search_failed", error_type=type(exc).__name__)
             return texts.SEARCH_UNAVAILABLE
-        total = self._ledger.settle(reservation.call_id, events.run_id, outcome.costs)
+        try:
+            total = self._ledger.settle(reservation.call_id, events.run_id, outcome.costs)
+        except SpendRefused as exc:
+            # The intent stays open at its reserved price, and the next reservation fails closed.
+            log.error("lab_spend_file_refused_result", detail=str(exc)[:200])
+            return texts.SEARCH_UNAVAILABLE
         for provider, cost in outcome.costs.items():
             events.emit(
                 SearchPaid(

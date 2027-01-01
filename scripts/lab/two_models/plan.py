@@ -354,19 +354,19 @@ class PageTerms:
         self._use_list = terms is not None
         self._listed: re.Pattern[str] | None = None
         if terms is not None:
-            # Whole words: a term does not stand inside a longer word or number, so the term
-            # `0` is not found in `0.5` or in `10`. Longer terms come first.
+            # Whole words: a term does not stand inside a longer word. A term that starts with a
+            # digit (a number, a date, a code) is also not found inside a longer number: the term
+            # `0` is not found in `0.5`. That guard looks at digits only, so a word after `:` or
+            # around `/` is still found. Longer terms come first.
             parts = sorted({t.strip() for t in terms if t.strip()}, key=len, reverse=True)
-            self._listed = (
-                re.compile(
-                    r"(?<!\w)(?<!\w[.,:/-])(?:"
-                    + "|".join(re.escape(t) for t in parts)
-                    + r")(?!\w)(?![.,:/-]\w)",
-                    re.IGNORECASE,
-                )
-                if parts
-                else None
-            )
+            numbers = "|".join(re.escape(t) for t in parts if t[0].isdigit())
+            words = "|".join(re.escape(t) for t in parts if not t[0].isdigit())
+            branches = []
+            if numbers:
+                branches.append(r"(?<!\w)(?<!\d[.,:/-])(?:" + numbers + r")(?!\w)(?![.,:/-]\d)")
+            if words:
+                branches.append(r"(?<!\w)(?:" + words + r")(?!\w)")
+            self._listed = re.compile("|".join(branches), re.IGNORECASE) if branches else None
         allowed = {w.casefold() for w in self._WORD.findall(allowed_text)}
         frequency: dict[str, int] = {}
         self.numbers: set[str] = set()

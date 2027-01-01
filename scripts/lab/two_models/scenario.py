@@ -60,6 +60,10 @@ class ExamRule(BaseModel):
     behind_margin: float = Field(ge=0)
 
 
+#: The highest limit that a scenario may name. A larger number is a typing error.
+MAX_LIMIT_USD = 50.0
+
+
 class SearchConfig(BaseModel):
     """Web search and its spend guard (stage 2). No model sees this section.
 
@@ -83,11 +87,11 @@ class SearchConfig(BaseModel):
 
     spend_file: Path
     copy_file: Path
-    notice_usd: float = Field(default=5.0, gt=0)
-    hard_limit_usd: float = Field(default=10.0, gt=0)
+    notice_usd: float = Field(default=5.0, gt=0, le=MAX_LIMIT_USD, allow_inf_nan=False)
+    hard_limit_usd: float = Field(default=10.0, gt=0, le=MAX_LIMIT_USD, allow_inf_nan=False)
     max_per_model_phase: int = Field(default=5, ge=1)
-    copy_max_age_s: float = Field(default=900.0, gt=0)
-    reserve_margin: float = Field(default=2.0, ge=1)
+    copy_max_age_s: float = Field(default=900.0, gt=0, le=86_400, allow_inf_nan=False)
+    reserve_margin: float = Field(default=2.0, ge=1, le=10, allow_inf_nan=False)
     max_results: int = Field(default=6, ge=1)
     hit_chars: int = Field(default=700, ge=100)
 

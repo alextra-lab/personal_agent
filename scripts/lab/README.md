@@ -163,8 +163,11 @@ refusal and a `search_refused` event. No page is fetched.
 cooling rest always ends inside the model call before it, so no search starts in a rest.
 
 * **Query check.** A query must not hold a run of five words from an exam A or exam B task, and
-  no number or name that such a task owns. The refusal text names no term, and the event holds
-  the hash of the query, not its text.
+  no number or name that such a task owns. The refusal counts in the cap of the model and the
+  phase, like a search, and its text is the text of the cap (`SEARCH_LIMIT`), so a model cannot
+  probe the check for free or tell a refusal of the check from the cap. The event holds the hash
+  of the query, not its text. The same holds for a query that is refused before the check
+  (`not_offered`, `empty`, `too_long`, `too_many`): the log keeps a hash only.
 * **Ledger** (`core/spend.py`). The total is the sum of the settled costs plus the reservation
   of each intent with no result. Before each paid call, under an exclusive `flock`, the guard
   reserves the worst price (Exa list price plus Brave list price, times `reserve_margin`) and
@@ -172,17 +175,29 @@ cooling rest always ends inside the model call before it, so no search starts in
   fsync, then the call runs, then the real cost goes in (Exa: `costDollars.total` when present,
   else the list price; Brave: the list price). A crash after the call leaves an intent that
   counts at its reserved price. A spend file that cannot be read refuses the call.
+  A provider with a key that ends with no HTTP status (a timeout, a connect error) may have
+  billed: the guard settles it at its reserved share (its list price times the margin), marks
+  `billing_unknown` in `search_paid`, and writes a `search_failed` event. A provider with no key
+  costs nothing and gets one `search_no_key` event for each run.
+* **Start of the ledger.** A search never creates the spend file. The first line is `init`, and
+  only `uv run python -m scripts.lab.two_models spend-init --scenario <folder>`, or the first start
+  of a run whose log holds no `search_intent`, writes it. With a missing or empty file, or with a
+  file that lacks an intent that the log of the run holds, every search refuses (`ledger`).
+  `settle` cuts a broken last line of another process before it appends.
 * **Copy gate.** A paid call goes ahead only when `copy_file` exists, holds a number, and is
   younger than `copy_max_age_s` (15 minutes). So no spend happens that the owner cannot see. The
   file is read after any pause, and the text to the model does not name the page.
 * **Limits.** `max_per_model_phase` counts the paid searches of one model in one phase of one
   run. At the hard limit the tool answers "budget reached" and makes no paid call. The run goes
   on. The code never raises a limit: the owner edits `notice_usd` or `hard_limit_usd` in the
-  scenario file. These two fields are not part of the scenario hash, so a second start of a run
+  scenario file (at most 50 dollars each; `inf` and `NaN` are refused). Each start writes a
+  `search_limits` event with the limits, the spend file, the prices and the reservation, and
+  `changed` is true when a limit moved since the last start. These two fields are not part of the scenario hash, so a second start of a run
   still goes on. The paths and the caps are in the hash: a new spend file would reset the spend.
 * **Events.** `search_intent` (before the call), one `search_paid` for each provider that billed
-  (time, model, provider, query, cost, total), `search_refused`, and `spend_notice` (once at the
-  notice level). All are written with fsync.
+  (time, model, provider, query, cost, total), `search_refused`, `search_failed` (each intent
+  that ends with no clean result), `search_no_key`, `search_limits`, and `spend_notice` (once at
+  the notice level). All are written with fsync.
 * **No cost row.** The lab never writes to `api_costs` (owner, 2027-01-01). The search goes
   through `personal_agent.tools.web.search_providers`, which writes no cost row and sends no
   alert. The lab never names `web_search_executor` or `record_vendor_cost` (a test scans for it).

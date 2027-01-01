@@ -9,6 +9,12 @@ scenario file). It is an append-only JSONL file with two kinds of line:
 
 The total is the sum of the settled costs plus the reservation of every intent that has no
 settled line. So a crash after the call leaves an intent that counts at its reserved price.
+
+The first line of the file is an ``init`` line. Only an explicit step writes it
+(:meth:`SpendLedger.init`: the ``spend-init`` command, or the first start of a run that holds
+no search intent). A missing file, or a file without the ``init`` line, is never started at
+zero by a search: the guard refuses. A search also refuses when an intent that its own run
+wrote is missing from the file.
 Each step runs under an exclusive ``flock`` on the ledger file, so two runs cannot both pass
 the limit. The guard fails closed: a ledger that cannot be read refuses the call.
 
@@ -21,7 +27,7 @@ import fcntl
 import json
 import os
 import uuid
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -56,6 +62,20 @@ class _Line(BaseModel):
     ts: datetime
 
 
+class Init(_Line):
+    """The ledger was started on purpose. It is always the first line."""
+
+    t: Literal["init"] = "init"
+
+
+class Refused(_Line):
+    """A query was refused by the query check. It counts in the cap, like a search."""
+
+    t: Literal["refused"] = "refused"
+    model: str
+    phase: str
+
+
 class Intent(_Line):
     """A paid call is about to start. ``reserved_usd`` is its worst price."""
 
@@ -72,10 +92,12 @@ class Settled(_Line):
     t: Literal["settled"] = "settled"
     cost_usd: float
     costs: dict[str, float]
+    unknown: tuple[str, ...] = ()
 
 
-_LINE: TypeAdapter[Annotated[Intent | Settled, Field(discriminator="t")]] = TypeAdapter(
-    Annotated[Intent | Settled, Field(discriminator="t")]
+Line = Init | Refused | Intent | Settled
+_LINE: TypeAdapter[Annotated[Line, Field(discriminator="t")]] = TypeAdapter(
+    Annotated[Line, Field(discriminator="t")]
 )
 
 
@@ -98,7 +120,15 @@ class Reservation:
     total_usd: float
 
 
-def total_of(lines: Sequence[Intent | Settled]) -> float:
+def _used(lines: Sequence[Line], run_id: str, model: str, phase: str) -> int:
+    """Count the intents and the refused queries of one run, model and phase."""
+    return sum(
+        isinstance(x, Intent | Refused) and (x.run_id, x.model, x.phase) == (run_id, model, phase)
+        for x in lines
+    )
+
+
+def total_of(lines: Sequence[Line]) -> float:
     """Return the spend: settled costs, plus the reservation of each intent with no settled line."""
     settled = {line.id: line.cost_usd for line in lines if isinstance(line, Settled)}
     open_reserved = sum(
@@ -126,11 +156,18 @@ class SpendLedger:
         return self._path
 
     @contextmanager
-    def _locked(self) -> Iterator[int]:
-        """Hold the exclusive lock on the spend file and yield its file descriptor."""
+    def _locked(self, *, create: bool = False) -> Iterator[int]:
+        """Hold the exclusive lock on the spend file and yield its file descriptor.
+
+        Only ``create`` (the explicit start of a ledger) may create the file.
+        """
+        flags = os.O_RDWR | os.O_APPEND | (os.O_CREAT if create else 0)
         try:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            fd = os.open(self._path, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o644)
+            if create:
+                self._path.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(self._path, flags, 0o644)
+        except FileNotFoundError as exc:
+            raise SpendRefused("ledger", "the spend file is missing") from exc
         except OSError as exc:
             raise SpendRefused("ledger", "the spend file cannot be opened") from exc
         try:
@@ -140,7 +177,7 @@ class SpendLedger:
             os.close(fd)  # closing the descriptor gives the lock back
 
     @staticmethod
-    def _read(fd: int) -> list[Intent | Settled]:
+    def _read(fd: int) -> list[Line]:
         """Read every line. A cut last line is cut off the file: its call never started."""
         os.lseek(fd, 0, os.SEEK_SET)
         chunks: list[bytes] = []
@@ -151,7 +188,7 @@ class SpendLedger:
             # The intent is fsynced before its call, so a cut line means that no call happened.
             data = data[: data.rfind(b"\n") + 1]
             os.ftruncate(fd, len(data))
-        lines: list[Intent | Settled] = []
+        lines: list[Line] = []
         for number, raw in enumerate(data.splitlines(), start=1):
             if not raw.strip():
                 continue
@@ -161,7 +198,14 @@ class SpendLedger:
                 raise LedgerCorrupt(f"line {number} of the spend file does not parse") from exc
         return lines
 
-    def _append(self, fd: int, line: Intent | Settled) -> None:
+    def _read_started(self, fd: int) -> list[Line]:
+        """Read the lines of a ledger that was started on purpose, else refuse."""
+        lines = self._read(fd)
+        if not lines or not isinstance(lines[0], Init):
+            raise LedgerCorrupt("the spend file has no init line")
+        return lines
+
+    def _append(self, fd: int, line: Line) -> None:
         text = json.dumps(json.loads(line.model_dump_json()), ensure_ascii=False) + "\n"
         os.write(fd, text.encode("utf-8"))
         os.fsync(fd)
@@ -177,7 +221,65 @@ class SpendLedger:
         """
         with self._locked() as fd:
             try:
-                return total_of(self._read(fd))
+                return total_of(self._read_started(fd))
+            except (LedgerCorrupt, OSError) as exc:
+                raise SpendRefused("ledger", str(exc)) from exc
+
+    def init(self, run_id: str = "") -> bool:
+        """Start the ledger on purpose: write the ``init`` line into a new or empty file.
+
+        Args:
+            run_id: The run that starts it, or empty for the ``spend-init`` command.
+
+        Returns:
+            ``True`` when this call wrote the line. ``False`` when the ledger was started before.
+
+        Raises:
+            SpendRefused: The file holds something that is not a ledger (``ledger``).
+        """
+        with self._locked(create=True) as fd:
+            try:
+                lines = self._read(fd)
+                if not lines:
+                    self._append(fd, Init(id="init", run_id=run_id, ts=self._now()))
+                    self._sync_directory()
+                    return True
+                if not isinstance(lines[0], Init):
+                    raise LedgerCorrupt("the spend file has no init line")
+                return False
+            except (LedgerCorrupt, OSError) as exc:
+                raise SpendRefused("ledger", str(exc)) from exc
+
+    def _sync_directory(self) -> None:
+        fd = os.open(self._path.parent, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+    def charge_refusal(
+        self, *, run_id: str, model: str, phase: str, max_per_model_phase: int
+    ) -> None:
+        """Count a refused query in the cap of its model and phase, with fsync.
+
+        Raises:
+            SpendRefused: ``cap`` when the cap was already used, or ``ledger``.
+        """
+        with self._locked() as fd:
+            try:
+                lines = self._read_started(fd)
+                if _used(lines, run_id, model, phase) >= max_per_model_phase:
+                    raise SpendRefused("cap")
+                self._append(
+                    fd,
+                    Refused(
+                        id=uuid.uuid4().hex[:12],
+                        run_id=run_id,
+                        ts=self._now(),
+                        model=model,
+                        phase=phase,
+                    ),
+                )
             except (LedgerCorrupt, OSError) as exc:
                 raise SpendRefused("ledger", str(exc)) from exc
 
@@ -191,6 +293,7 @@ class SpendLedger:
         price_usd: float,
         hard_limit_usd: float,
         max_per_model_phase: int,
+        known_ids: Collection[str] = (),
     ) -> Reservation:
         """Reserve the worst price of one paid call, and write its intent with fsync.
 
@@ -201,7 +304,10 @@ class SpendLedger:
             query: The query text.
             price_usd: The worst price of the call (list prices with a margin).
             hard_limit_usd: The hard limit of the experiment.
-            max_per_model_phase: The most paid searches of one model in one phase in this run.
+            max_per_model_phase: The most searches of one model in one phase in this run. A
+                refused query counts as a search.
+            known_ids: The ids of the intents that this run wrote before. The guard refuses when
+                one is missing from the file (a ledger that was reset).
 
         Returns:
             The reservation. The caller may make the paid call now.
@@ -211,11 +317,11 @@ class SpendLedger:
         """
         with self._locked() as fd:
             try:
-                lines = self._read(fd)
-                used = sum(
-                    isinstance(x, Intent) and (x.run_id, x.model, x.phase) == (run_id, model, phase)
-                    for x in lines
-                )
+                lines = self._read_started(fd)
+                present = {x.id for x in lines if isinstance(x, Intent)}
+                if not set(known_ids) <= present:
+                    raise LedgerCorrupt("an intent of this run is missing from the spend file")
+                used = _used(lines, run_id, model, phase)
                 if used >= max_per_model_phase:
                     raise SpendRefused("cap", f"{used} searches")
                 total = total_of(lines)
@@ -235,13 +341,21 @@ class SpendLedger:
                 raise SpendRefused("ledger", str(exc)) from exc
         return Reservation(intent.id, price_usd, round(total + price_usd, _ROUND))
 
-    def settle(self, call_id: str, run_id: str, costs: Mapping[str, float]) -> float:
+    def settle(
+        self,
+        call_id: str,
+        run_id: str,
+        costs: Mapping[str, float],
+        unknown: Sequence[str] = (),
+    ) -> float:
         """Write the real cost of a paid call, with fsync, and return the total after it.
 
         Args:
             call_id: The id from the reservation.
             run_id: The run that made the call.
-            costs: The cost of each provider that billed. Empty when none did.
+            costs: The cost of each provider that billed, or that is settled at its reserved
+                share because its billing is unknown. Empty when none did.
+            unknown: The providers in ``costs`` whose billing is unknown.
 
         Returns:
             The total spend after this line.
@@ -256,9 +370,11 @@ class SpendLedger:
             ts=self._now(),
             cost_usd=round(sum(costs.values()), _ROUND),
             costs=dict(costs),
+            unknown=tuple(unknown),
         )
         with self._locked() as fd:
             try:
+                self._read_started(fd)  # cuts a broken last line of another process first
                 self._append(fd, line)
                 return total_of(self._read(fd))
             except (LedgerCorrupt, OSError) as exc:

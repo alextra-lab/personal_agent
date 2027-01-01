@@ -61,12 +61,11 @@ SEARCH_NOT_OFFERED = "Search is not offered in this request."
 SEARCH_EMPTY = "The search has no query."
 SEARCH_TOO_LONG = "The query is longer than {limit} characters."
 SEARCH_TOO_MANY = "One reply may hold at most {limit} searches. This one was not run."
-SEARCH_QUERY = (
-    "The query is refused. It holds text that the script keeps private. Write the query in "
-    "other words."
-)
 SEARCH_UNAVAILABLE = "Search is not available now. Go on without it."
-SEARCH_CAP = "You have used all {limit} searches of this phase."
+SEARCH_LIMIT = (
+    "The search was not run. You may have used all {limit} searches of this phase, or the "
+    "query cannot be used. Go on without it, or write another query."
+)
 SEARCH_BUDGET = "The search budget is reached. Go on without searches."
 SEARCH_RESULT_HEAD = "Results of the search `{query}`:"
 SEARCH_HIT = "- {title} ({url})\n  {content}"

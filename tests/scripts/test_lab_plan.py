@@ -227,6 +227,16 @@ def test_a_list_keeps_the_self_check_and_the_plan_check() -> None:
     assert PageTerms(PRACTICE, terms=[]).terms_in("Quindle 1903") == []  # an empty list: no term
 
 
+def test_a_listed_word_is_found_after_a_colon_and_around_a_slash() -> None:
+    listed = PageTerms(PRACTICE, terms=["Quindle", "Marvex", "1903", "0"])
+    found = listed.terms_in("year:1903, Quindle/Marvex and Marvex/Quindle; key:quindle")
+    assert sorted(set(found)) == ["1903", "marvex", "quindle"]
+    assert listed.terms_in("score:Marvex") == ["marvex"]
+    # A number term is still not found inside a longer number, but a word beside a number is.
+    assert listed.terms_in("0.5 and 10 and 3,0") == []
+    assert listed.terms_in("0:quindle") == ["0", "quindle"]
+
+
 def test_plan_text_check_refuses_a_plan_with_a_page_term() -> None:
     plan = _plan(_step("a", role="Read the Quindle entries.", answer=True))
     reasons = _terms().check(plan)

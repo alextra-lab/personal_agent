@@ -65,7 +65,7 @@ from scripts.lab.two_models.records import (
 from scripts.lab.two_models.runner import PlanRunner, run_on_tasks
 from scripts.lab.two_models.scenario import LoadedScenario, ScenarioError
 from scripts.lab.two_models.scoring import Aggregate, aggregate, judge, order_key
-from scripts.lab.two_models.search import QueryCheck, SearchFn, SearchTool, list_price_usd
+from scripts.lab.two_models.search import QueryCheck, SearchFn, SearchTool, list_prices_usd
 from scripts.lab.two_models.view import (
     PROBE_LIMIT_OTHER,
     PROBE_LIMIT_SELF,
@@ -224,7 +224,7 @@ class Driver:
                 config,
                 search_fn,
                 QueryCheck([*loaded.of("exam_a"), *loaded.of("exam_b")], allowed),
-                list_price_usd() * config.reserve_margin,
+                list_prices_usd(),
             )
 
     # ---------------------------------------------------------------- shared helpers ------

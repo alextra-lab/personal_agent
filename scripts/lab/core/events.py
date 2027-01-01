@@ -117,6 +117,7 @@ class SearchPaid(_Event):
     cost_usd: float
     total_usd: float
     hits: int
+    billing_unknown: bool = False
 
 
 class SearchRefused(_Event):
@@ -138,6 +139,46 @@ class SearchRefused(_Event):
     ]
     query: str
     query_hash: str
+
+
+class SearchFailed(_Event):
+    """A search that has an intent ended with no result that the watch page can show as a cost.
+
+    ``billing_unknown``: a provider with a key ended with no HTTP status, so it may have billed.
+    It is settled at its reserved share. ``not_billed``: no provider billed. ``exception`` and
+    ``settle_failed``: the intent stays open at its reserved price.
+    """
+
+    kind: Literal["search_failed"] = "search_failed"
+    call_id: str
+    model: str
+    phase: str
+    reason: Literal["exception", "settle_failed", "billing_unknown", "not_billed"]
+    provider: str = ""
+    detail: str = ""
+
+
+class SearchNoKey(_Event):
+    """A provider has no API key, so it made no call and cost nothing. Once for each run."""
+
+    kind: Literal["search_no_key"] = "search_no_key"
+    provider: str
+
+
+class SearchLimits(_Event):
+    """The limits and prices in use at a start. ``changed`` says that a limit moved since the last start."""
+
+    kind: Literal["search_limits"] = "search_limits"
+    notice_usd: float
+    hard_limit_usd: float
+    spend_file: str
+    exa_price_usd: float
+    brave_price_usd: float
+    reserve_margin: float
+    reserve_usd: float
+    changed: bool
+    previous_notice_usd: float | None = None
+    previous_hard_limit_usd: float | None = None
 
 
 class SpendNotice(_Event):
@@ -353,6 +394,9 @@ Event = Annotated[
     | SearchIntent
     | SearchPaid
     | SearchRefused
+    | SearchFailed
+    | SearchNoKey
+    | SearchLimits
     | SpendNotice
     | PhaseStarted
     | PhaseEnded

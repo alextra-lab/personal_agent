@@ -405,9 +405,9 @@ class FakeCalls:
         elif name == "p1_ideas_plain" and model == "glimmer":
             asks = [ok]  # paid
         elif name == "p1_ideas_cues" and model == "glimmer":
-            asks = [ok]  # paid, the second of the phase
+            asks = [leak]  # refused by the query check, and it counts as the second search
         elif name == "p1_exchange" and model == "glimmer":
-            asks = [ok, leak, ok]  # over the cap, a leak, and one more than a reply may hold
+            asks = [ok, ok, ok]  # over the cap twice, and one more than a reply may hold
         elif name == "p2_propose" and total == 3:
             asks = [ok]  # paid, in phase 2
         elif name in ("p2_final", "exam_proposal", "p1_rank") and nth == 1:

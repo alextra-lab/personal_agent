@@ -4,6 +4,9 @@ Run with ``uv run python -m scripts.lab.two_models <command>``.
 
 * ``render``: write every prompt of a scenario to a folder, for the owner to read before a run.
 * ``check``: load a scenario and run the self-checks of its keys.
+* ``spend-init``: start the spend file of a scenario. A search never creates the file: a missing
+  or empty one is refused once a run holds a search intent, so that a lost file cannot reset the
+  spend. The first start of a run also starts it, when its log holds no search intent.
 * ``dry-run``: go from phase 0 to the report with a fake call function, and write the events
   that show PAUSE, STOP, HOLD, a note with its author, a refused plan, a refused file path
   and a second start. It reaches no model server and no search provider.
@@ -37,6 +40,8 @@ def _parser() -> argparse.ArgumentParser:
     render.add_argument("--out", type=Path, required=True)
     check = sub.add_parser("check", help="load a scenario and run its self-checks")
     check.add_argument("--scenario", type=Path, required=True)
+    init = sub.add_parser("spend-init", help="start the spend file of a scenario")
+    init.add_argument("--scenario", type=Path, required=True)
     dry = sub.add_parser("dry-run", help="run every phase with a fake call function")
     dry.add_argument("--run-dir", type=Path, default=None)
     run = sub.add_parser("run", help="a real run on the model server")
@@ -65,6 +70,19 @@ def _check(scenario: Path) -> int:
     loaded = load_scenario(scenario)
     sizes = {k: len(v) for k, v in loaded.tasks.items()}
     print(f"scenario {loaded.scenario.name}: tasks {sizes}, hash {loaded.digest[:12]}")
+    return 0
+
+
+def _spend_init(scenario: Path) -> int:
+    from scripts.lab.core.spend import SpendLedger  # noqa: PLC0415
+    from scripts.lab.two_models.scenario import load_scenario  # noqa: PLC0415
+
+    search = load_scenario(scenario).scenario.search
+    if search is None:
+        print("the scenario has no search section")
+        return 2
+    created = SpendLedger(search.spend_file, lambda: datetime.now(UTC)).init()
+    print(f"spend file {'started' if created else 'was started before'}: {search.spend_file}")
     return 0
 
 
@@ -118,6 +136,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _render(args.scenario, args.out)
     if args.command == "check":
         return _check(args.scenario)
+    if args.command == "spend-init":
+        return _spend_init(args.scenario)
     if args.command == "dry-run":
         return _dry_run(args.run_dir or _default_run_dir("dry-run"))
     return _real_run(args)

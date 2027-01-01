@@ -351,6 +351,20 @@ def test_a_search_section_needs_absolute_paths_and_a_notice_below_the_limit(
         SearchConfig(spend_file=Path("spend.jsonl"), copy_file=tmp_path / "copy")
     with pytest.raises(ValidationError):
         SearchConfig(spend_file=tmp_path / "s", copy_file=tmp_path / "c", notice_usd=11.0)
+    for bad in (51.0, float("inf"), float("nan"), 0.0, -1.0):
+        with pytest.raises(ValueError):
+            SearchConfig(spend_file=tmp_path / "s", copy_file=tmp_path / "c", hard_limit_usd=bad)
+    for bad in (float("inf"), float("nan"), 51.0):
+        with pytest.raises(ValueError):
+            SearchConfig(spend_file=tmp_path / "s", copy_file=tmp_path / "c", notice_usd=bad)
+    for bad in (float("inf"), float("nan")):
+        with pytest.raises(ValueError):
+            SearchConfig(spend_file=tmp_path / "s", copy_file=tmp_path / "c", reserve_margin=bad)
+    with pytest.raises(ValueError):
+        SearchConfig(
+            spend_file=tmp_path / "s", copy_file=tmp_path / "c", copy_max_age_s=float("inf")
+        )
+    assert SearchConfig(spend_file=tmp_path / "s", copy_file=tmp_path / "c", hard_limit_usd=50.0)
     config = SearchConfig(spend_file=tmp_path / "s", copy_file=tmp_path / "c")
     assert (config.notice_usd, config.hard_limit_usd, config.copy_max_age_s) == (5.0, 10.0, 900.0)
 

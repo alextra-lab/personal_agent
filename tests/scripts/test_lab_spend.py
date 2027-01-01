@@ -21,6 +21,7 @@ def _clock() -> datetime:
 
 
 def _reserve(ledger: SpendLedger, run_id: str = "run-a", price: float = 0.024, **kw: object):
+    ledger.init()  # only an explicit step starts a ledger
     args: dict[str, object] = {
         "run_id": run_id,
         "model": "glimmer",

@@ -297,7 +297,7 @@ async def test_a_plan_that_passes_the_token_limit_mid_task_is_stopped_and_scored
     log.close()
     assert fn.seen == ["a"]
     assert run.stopped == "tokens"
-    assert run.answer == "a draft with 42"  # what it gave
+    assert run.answer == ""  # no answer step ran, so no answer
 
 
 @pytest.mark.asyncio
@@ -448,7 +448,7 @@ async def test_the_next_group_is_not_started_when_its_estimate_would_pass_the_to
     plan = _plan(_step("a"), _step("b", sees=[{"kind": "output", "step": "a"}], answer=True))
     run = await runner.run_task(plan, PRACTICE[0])
     log.close()
-    assert fn.seen == ["a"] and run.stopped == "tokens" and run.answer == "draft"
+    assert fn.seen == ["a"] and run.stopped == "tokens" and run.answer == ""
 
 
 @pytest.mark.asyncio

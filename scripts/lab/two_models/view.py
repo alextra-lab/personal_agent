@@ -39,6 +39,7 @@ PROBE_LIMIT_OTHER = 25
 PROBE_LIMIT_SELF = 5
 PROBE_TOKENS_IN = 8_000
 PROBE_TOKENS_OUT = 2_000
+PROBE_PAGE_LIMIT = 5
 TRIAL_LIMIT = 2
 
 
@@ -78,6 +79,10 @@ class ViewParts:
     time_limit_s: int
 
 
+def _yes_no(flag: bool) -> str:
+    return "yes" if flag else "no"
+
+
 def config_sheet(catalog: Catalog, server_note: str) -> str:
     """Build the configuration sheet from the catalog fields, with the note of the scenario."""
     lines = [server_note] if server_note else []
@@ -86,7 +91,9 @@ def config_sheet(catalog: Catalog, server_note: str) -> str:
         lines.append(
             f"- {name}: `{definition.id}`, quantization {definition.quantization}, window "
             f"{definition.context_length:,} tokens, at most {definition.max_tokens:,} output "
-            f"tokens, at most {definition.max_concurrency} requests at a time."
+            f"tokens, at most {definition.max_concurrency} requests at a time, "
+            f"function calling {_yes_no(definition.supports_function_calling)}, "
+            f"vision {_yes_no(definition.supports_vision)}."
         )
         for setting in catalog.settings(name):
             mode = catalog.mode(name, setting)
@@ -158,6 +165,10 @@ class PromptBook:
                 f"- A probe is at most {PROBE_TOKENS_IN:,} tokens in and {PROBE_TOKENS_OUT:,} "
                 f"tokens out. At most {PROBE_LIMIT_OTHER} probes to the other model and "
                 f"{PROBE_LIMIT_SELF} to yourself.",
+                "- A probe may attach one whole practice page by its id. A probe with a page may "
+                f"hold more than {PROBE_TOKENS_IN:,} tokens: up to the size of the page plus "
+                f"{PROBE_TOKENS_IN:,}. At most {PROBE_PAGE_LIMIT} probes with a page from each "
+                "model.",
                 f"- At most {TRIAL_LIMIT} trial calls to the other model in a round.",
                 f"- The run ends when both models give their final proposal, at the time limit "
                 f"of {self._p.time_limit_s // 60} minutes, or when the owner stops it.",
@@ -374,7 +385,7 @@ class PromptBook:
                 blocks.append(texts.STEP_ENTRIES.format(entries=task.entries_text()))
             elif source.kind == "short":
                 blocks.append(
-                    texts.STEP_ENTRIES.format(entries=task.entries_text(task.short_entries))
+                    texts.STEP_ENTRIES.format(entries=task.entries_text(task.short_entries or ()))
                 )
             elif source.kind == "part":
                 chosen = _part_entries(

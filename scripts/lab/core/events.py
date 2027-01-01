@@ -60,7 +60,15 @@ class RunEnded(_Event):
     """The run ended: the owner stopped it, the models gave their proposal, or time ran out."""
 
     kind: Literal["run_ended"] = "run_ended"
-    reason: Literal["stop", "final_proposal", "time_limit"]
+    reason: Literal["stop", "final_proposal", "time_limit", "call_failed"]
+
+
+class Waited(_Event):
+    """The run waited for a person. The time does not count against the time limit."""
+
+    kind: Literal["waited"] = "waited"
+    why: Literal["pause", "hold", "phase_end"]
+    seconds: float
 
 
 class PhaseStarted(_Event):
@@ -257,6 +265,7 @@ class ReportWritten(_Event):
 Event = Annotated[
     RunStarted
     | RunEnded
+    | Waited
     | PhaseStarted
     | PhaseEnded
     | RoundStarted

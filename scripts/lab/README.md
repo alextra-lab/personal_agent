@@ -59,7 +59,10 @@ goes on. It does not deliver a note again and it does not run a finished item ag
   `PAUSE` waits until the file goes. `STOP` ends the run.
 * `HOLD` and the notes are read at the end of each round and of each phase.
 * A phase end waits ten minutes (`--phase-wait`) and then goes on, unless `HOLD` exists.
-* Nothing ends a run except `STOP`, the final proposal of the models and the scenario time limit.
+* Nothing ends a run except `STOP`, the final proposal of the models, the scenario time limit,
+  and a model call that failed on every attempt (`call_failed`, recorded as `run_ended`).
+* The time limit counts active time only. A pause, a hold, the wait at a phase end and the gap
+  between two starts do not count (`waited` events).
 * A note reaches a model only when its `author` is `owner`. A note from another author is
   recorded and not delivered. A note without an author is refused. A `time` note may carry
   `time_limit_s`.
@@ -84,15 +87,22 @@ with `max_tokens=1`, each one gated by the control files.
 
 A model writes files with a JSON `file_ops` directive in its reply (`write_file` and
 `read_file`). The script runs it inside the file box of that model. A path outside the box is
-refused: absolute, `~`, `..`, a symlink, an empty or NUL path. The refusal goes back to the model
+refused: absolute, `~`, `..`, a symlink, an empty or NUL path. Every OS-level error is a refusal too. The text that one reply reads is
+capped at 30,000 characters. The refusal goes back to the model
 and into the event log. Plan steps and exam tasks have no file tools.
+
+## Probes
+
+A probe is at most 8,000 tokens. A probe may attach one whole practice page by its id. Then its
+limit is the size of the page plus 8,000 tokens, and a model may send at most 5 such probes.
 
 ## Scenario folder
 
 `scenario.json` and `tasks/*.json`, outside the repository. `scenario.json` has fields that
 reach a model prompt (`server_note`, `present_jobs`, `owner_rule`, `cues`, `goals_text`,
 `score_text`, `seed_plans`) and run parameters that no model sees (speeds, limits, noise, exam
-rule). Unknown fields are an error, so a private section cannot reach a prompt by accident.
+rule). The sheet of the configuration lists catalog fields only (id, quantization, window, output cap,
+concurrency, function calling, vision, and the values of each setting). Unknown fields are an error, so a private section cannot reach a prompt by accident.
 Every prompt is built from this allow-list by `two_models/view.py`, and the neutral script
 texts are all in `two_models/texts.py`. Tests use invented tasks only.
 

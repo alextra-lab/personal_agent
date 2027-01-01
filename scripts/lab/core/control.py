@@ -22,7 +22,7 @@ from typing import Literal
 
 import structlog
 
-from scripts.lab.core.events import ControlSignal, EventLog, Note, read_blob, read_events
+from scripts.lab.core.events import ControlSignal, EventLog, Note, Waited, read_blob, read_events
 
 log = structlog.get_logger(__name__)
 
@@ -81,6 +81,7 @@ class Control:
         self._phase_wait = phase_wait_s
         self._authors = authors
         self.paused = False
+        self.waited_s = 0.0
         self._delivered: list[DeliveredNote] = []
         self._seen: set[str] = set()
         self._time_limit_s: int | None = None
@@ -111,6 +112,13 @@ class Control:
         """A time limit that the owner set in a note of kind ``time``, or ``None``."""
         return self._time_limit_s
 
+    def record_wait(self, why: Literal["pause", "hold", "phase_end"], seconds: float) -> None:
+        """Record time spent waiting for a person. It does not count against the time limit."""
+        if seconds <= 0:
+            return
+        self.waited_s += seconds
+        self._events.emit(Waited(why=why, seconds=round(seconds, 3)))
+
     def _exists(self, name: str) -> bool:
         return (self._dir / name).exists()
 
@@ -140,11 +148,15 @@ class Control:
             return
         self.paused = True
         self._signal("PAUSE", "seen", where, durable=True)
-        while self._exists("PAUSE"):
-            if self._exists("STOP"):
-                self._signal("STOP", "seen", where, durable=True)
-                raise StopRun
-            await self._sleep(self._poll)
+        began = self._clock()
+        try:
+            while self._exists("PAUSE"):
+                if self._exists("STOP"):
+                    self._signal("STOP", "seen", where, durable=True)
+                    raise StopRun
+                await self._sleep(self._poll)
+        finally:
+            self.record_wait("pause", (self._clock() - began).total_seconds())
         self.paused = False
         self._signal("PAUSE", "released", where)
 
@@ -152,11 +164,15 @@ class Control:
         if not self._exists("HOLD"):
             return
         self._signal("HOLD", "seen", where, durable=True)
-        while self._exists("HOLD"):
-            if self._exists("STOP"):
-                self._signal("STOP", "seen", where, durable=True)
-                raise StopRun
-            await self._sleep(self._poll)
+        began = self._clock()
+        try:
+            while self._exists("HOLD"):
+                if self._exists("STOP"):
+                    self._signal("STOP", "seen", where, durable=True)
+                    raise StopRun
+                await self._sleep(self._poll)
+        finally:
+            self.record_wait("hold", (self._clock() - began).total_seconds())
         self._signal("HOLD", "released", where)
 
     async def round_end(self, phase: str, round_no: int) -> tuple[DeliveredNote, ...]:
@@ -183,12 +199,16 @@ class Control:
             StopRun: ``STOP`` stands during the wait or a hold.
         """
         waited = 0.0
-        while waited < self._phase_wait:
-            if self._exists("STOP"):
-                self._signal("STOP", "seen", f"{phase}/end", durable=True)
-                raise StopRun
-            await self._sleep(self._poll)
-            waited += self._poll
+        began = self._clock()
+        try:
+            while waited < self._phase_wait:
+                if self._exists("STOP"):
+                    self._signal("STOP", "seen", f"{phase}/end", durable=True)
+                    raise StopRun
+                await self._sleep(self._poll)
+                waited += self._poll
+        finally:
+            self.record_wait("phase_end", (self._clock() - began).total_seconds())
         await self._hold(f"{phase}/end")
         return self._read_notes(phase, 0)
 

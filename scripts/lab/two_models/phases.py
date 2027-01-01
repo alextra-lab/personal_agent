@@ -34,12 +34,12 @@ from scripts.lab.core.events import (
     preview,
     sha256_text,
 )
-from scripts.lab.core.files import FileRefused
 from scripts.lab.core.jsonio import extract_json
 from scripts.lab.core.run import Run
 from scripts.lab.core.score import contains_squashed
 from scripts.lab.core.wire import MODEL_NAMES, Catalog, ModelName, est_tokens
 from scripts.lab.two_models import texts
+from scripts.lab.two_models.fileops import run_file_ops
 from scripts.lab.two_models.plan import PageTerms, Plan, baseline_plan, check_plan, parse_plan
 from scripts.lab.two_models.records import (
     Empty,
@@ -68,6 +68,7 @@ from scripts.lab.two_models.scoring import Aggregate, aggregate, judge, order_ke
 from scripts.lab.two_models.view import (
     PROBE_LIMIT_OTHER,
     PROBE_LIMIT_SELF,
+    PROBE_PAGE_LIMIT,
     PROBE_TOKENS_IN,
     PROBE_TOKENS_OUT,
     TRIAL_LIMIT,
@@ -81,7 +82,6 @@ from scripts.lab.two_models.view import (
 log = structlog.get_logger(__name__)
 DISCUSS_TOKENS = 8000
 REPAIRS = 2
-MAX_FILE_OPS = 10
 HISTORY_ROUNDS = 3
 Data = dict[str, JsonValue]
 IdeaHalf = Literal["plain", "cues", "exchange", "darwin"]
@@ -136,6 +136,28 @@ def _check_key(plan: ScoredPlan) -> tuple[bool, bool, float, float]:
     """Return the order key of a plan on the check tasks."""
     assert plan.check is not None and plan.check_goals is not None
     return order_key(plan.check, plan.check_goals)
+
+
+def size_refusal(question: str, page_text: str | None, pages_used: int) -> str | None:
+    """Check the size rule of a probe. Returns the neutral refusal, or ``None`` when it is fine.
+
+    A probe holds at most ``PROBE_TOKENS_IN`` tokens. A probe may attach one whole practice
+    page. Then the limit grows by the size of the page, and the asker may send at most
+    ``PROBE_PAGE_LIMIT`` such probes.
+
+    Args:
+        question: The question of the probe.
+        page_text: The text of the attached page, or ``None``.
+        pages_used: How many probes with a page the asker sent before.
+    """
+    if page_text is not None and pages_used >= PROBE_PAGE_LIMIT:
+        return texts.PROBE_PAGE_LIMIT.format(limit=PROBE_PAGE_LIMIT)
+    page_tokens = est_tokens(page_text) if page_text else 0
+    size = est_tokens(question) + page_tokens
+    limit = PROBE_TOKENS_IN + page_tokens
+    if size > limit:
+        return texts.PROBE_SIZE.format(count=size, limit=limit)
+    return None
 
 
 class Driver:
@@ -216,32 +238,13 @@ class Driver:
         self.state.last_message[author] = text
 
     def _file_ops(self, model: ModelName, data: Data) -> None:
-        box = self.run.box(model)
-        results = self.state.pending_files.setdefault(model, [])
-        for op in items_of(data, "file_ops")[:MAX_FILE_OPS]:
-            if not isinstance(op, dict):
-                continue
-            kind, path = str(op.get("op", "")), str(op.get("path", ""))
-            if kind not in ("write_file", "read_file"):
-                results.append(texts.FILE_UNKNOWN_OP.format(op=kind[:40]))
-                continue
-            short: Literal["write", "read"] = "write" if kind == "write_file" else "read"
-            try:
-                if short == "write":
-                    chars = box.write(path, str(op.get("text", "")))
-                    results.append(texts.FILE_DONE_WRITE.format(chars=chars, path=path[:120]))
-                else:
-                    results.append(
-                        texts.FILE_DONE_READ.format(path=path[:120], text=box.read(path))
-                    )
-                ok, reason = True, ""
-            except FileRefused as exc:
-                ok, reason = False, str(exc)
-                results.append(texts.FILE_REFUSED.format(problem=reason))
+        def record(op: Literal["write", "read"], path: str, ok: bool, reason: str) -> None:
             self.run.events.emit(
-                FileOp(model=model, op=short, path=path[:200], ok=ok, reason=reason),
-                durable=not ok,
+                FileOp(model=model, op=op, path=path, ok=ok, reason=reason), durable=not ok
             )
+
+        results = self.state.pending_files.setdefault(model, [])
+        results.extend(run_file_ops(self.run.box(model), items_of(data, "file_ops"), record))
 
     async def ask(
         self,
@@ -486,9 +489,10 @@ class Driver:
             if task is None:
                 return None, texts.PROBE_PAGE.format(page=page_id[:40])
             page_text = task.request + "\n" + task.entries_text()
-        size = est_tokens(question) + (est_tokens(page_text) if page_text else 0)
-        if size > PROBE_TOKENS_IN:
-            return None, texts.PROBE_SIZE.format(count=size, limit=PROBE_TOKENS_IN)
+        pages_used = sum(1 for p in self.state.probes if p.asker == asker and p.page is not None)
+        refusal = size_refusal(question, page_text, pages_used)
+        if refusal:
+            return None, refusal
         expected = text_of(spec, "expected").strip() or None
         probe_id = f"{asker[0]}{turn}"
         expected_hash = self.run.events.blob(expected) if expected else None

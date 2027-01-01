@@ -14,9 +14,11 @@ from __future__ import annotations
 import os
 import sys
 from pathlib import Path
+from urllib.parse import urlparse
 
 # The placeholder has a reserved top-level domain, so that it can never resolve.
 _PLACEHOLDER_SLM = "http://lab-placeholder.invalid"
+_PROD_POSTGRES_PORT = 5432
 _TEST_DB = "postgresql+asyncpg://agent:lab_placeholder@localhost:5433/personal_agent"
 
 _FORCED: dict[str, str] = {
@@ -75,3 +77,10 @@ def assert_isolated() -> None:
     ):
         if name.endswith(":" + port):
             raise IsolationError("a production store address is set")
+    for database in (
+        settings.database_url,
+        settings.database_admin_url,
+        settings.sysgraph_database_url,
+    ):
+        if urlparse(database).port == _PROD_POSTGRES_PORT:
+            raise IsolationError("a production database address is set")

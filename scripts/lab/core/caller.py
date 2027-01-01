@@ -11,6 +11,7 @@ import json
 import uuid
 from collections.abc import Sequence
 
+import httpx
 import structlog
 
 from scripts.lab.core.control import Control, SleepFn
@@ -157,7 +158,7 @@ class Caller:
             await self._control.before_call(wire.purpose)
             try:
                 return await self._call_fn(wire)
-            except (RuntimeError, OSError, ValueError) as exc:
+            except (RuntimeError, OSError, ValueError, httpx.HTTPError) as exc:
                 error = f"{type(exc).__name__}: {exc}"[:300]
                 log.warning("lab_call_failed", purpose=wire.purpose, attempt=attempt)
                 self._events.emit(

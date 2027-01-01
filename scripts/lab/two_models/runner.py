@@ -17,7 +17,7 @@ from typing import TypeVar
 import structlog
 from pydantic import BaseModel, ConfigDict
 
-from scripts.lab.core.caller import Caller
+from scripts.lab.core.caller import Caller, CallFailed
 from scripts.lab.core.control import StopRun
 from scripts.lab.core.events import EventLog, TaskRunDone
 from scripts.lab.core.jsonio import extract_json
@@ -59,14 +59,26 @@ class TaskRun(BaseModel):
 
 async def gather_all(coros: Sequence[Coroutine[object, object, T]]) -> list[T]:
     """Run coroutines at the same time. A ``STOP`` in one of them stops all of them."""
-    results: list[T] = []
     try:
         async with asyncio.TaskGroup() as group:
             tasks = [group.create_task(c) for c in coros]
-        results = [t.result() for t in tasks]
-    except* StopRun as stop:
-        raise stop.exceptions[0] from None
-    return results
+    except BaseExceptionGroup as group_error:
+        # A raise inside ``except*`` would wrap the error in a new group. Unwrap by hand, so
+        # that the caller sees a StopRun or a CallFailed as itself.
+        leaves = _leaves(group_error)
+        for kind in (StopRun, CallFailed):
+            found = next((e for e in leaves if isinstance(e, kind)), None)
+            if found is not None:
+                raise found from None
+        raise
+    return [t.result() for t in tasks]
+
+
+def _leaves(error: BaseException) -> list[BaseException]:
+    """Return the errors inside a (nested) exception group, or the error itself."""
+    if isinstance(error, BaseExceptionGroup):
+        return [leaf for inner in error.exceptions for leaf in _leaves(inner)]
+    return [error]
 
 
 def parse_entry_numbers(text: str, task: Task) -> tuple[int, ...]:
@@ -165,7 +177,9 @@ class PlanRunner:
                     again = True
             at = next_group(plan, groups, at, again)
         answer_step = next(s for s in plan.steps if s.answer)
-        answer = outputs.get(answer_step.id) or (list(outputs.values())[-1] if outputs else "")
+        # A plan that stopped before its answer step has no answer. The output of another step
+        # is not the answer, so it is not scored as one.
+        answer = outputs.get(answer_step.id, "")
         notes = "\n".join(t for step_id, t in outputs.items() if step_id != answer_step.id)
         run = TaskRun(
             task_id=task.id,

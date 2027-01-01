@@ -9,7 +9,7 @@ from pathlib import Path
 
 import structlog
 
-from scripts.lab.core.caller import Caller
+from scripts.lab.core.caller import Caller, CallFailed
 from scripts.lab.core.control import Control, SleepFn, StopRun
 from scripts.lab.core.events import EventLog, ReportWritten, RunEnded, RunStarted, read_events
 from scripts.lab.core.run import Run
@@ -67,7 +67,8 @@ async def execute(
 
     Returns:
         ``stop`` when the owner's ``STOP`` file ended this start, else the reason that
-        phase 2 ended (``final_proposal`` or ``time_limit``).
+        phase 2 ended (``final_proposal`` or ``time_limit``), or
+        ``call_failed`` when a model call failed on every attempt.
 
     Raises:
         ScenarioChanged: A second start found another scenario than the first.
@@ -114,3 +115,7 @@ async def _drive(run: Run, loaded: LoadedScenario, catalog: Catalog) -> str:
         run.events.emit(RunEnded(reason="stop"), durable=True)
         log.info("lab_run_stopped_by_owner")
         return "stop"
+    except CallFailed as exc:
+        run.events.emit(RunEnded(reason="call_failed"), durable=True)
+        log.error("lab_run_ended_by_failed_call", error=str(exc)[:200])
+        return "call_failed"

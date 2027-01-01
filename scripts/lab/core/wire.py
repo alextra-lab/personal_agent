@@ -236,8 +236,9 @@ def split_in_parts(
 ) -> list[list[Message]]:
     """Cut a long prompt into prefixes that each add at most ``part_tokens`` new tokens.
 
-    The last message is cut at a line end. The caller sends each prefix with a cap of one
-    output token, so that the server caches it, and then sends the whole prompt.
+    Every message can be cut, at a line end when there is one. A prefix holds the messages
+    before the cut and the cut message up to it. The caller sends each prefix with a cap of
+    one output token, so that the server caches it, and then sends the whole prompt.
 
     Args:
         messages: The whole prompt.
@@ -245,27 +246,22 @@ def split_in_parts(
 
     Returns:
         The prefixes, shortest first. The list is empty when one request is enough.
-
-    Raises:
-        ValueError: The messages before the last one already pass the limit.
     """
-    total = sum(est_tokens(m.content) for m in messages)
-    if total <= part_tokens:
+    if sum(est_tokens(m.content) for m in messages) <= part_tokens:
         return []
-    *head, last = messages
-    base = sum(est_tokens(m.content) for m in head)
-    if base >= part_tokens:
-        raise ValueError("the messages before the last one are above the limit of one part")
     prefixes: list[list[Message]] = []
-    cut = 0
-    budget = part_tokens - base
-    # The final request adds the text after the last cut, and the head when no prefix came first.
-    while (0 if prefixes else base) + est_tokens(last.content[cut:]) > part_tokens:
-        reach = cut + budget * 3
-        newline = last.content.rfind("\n", cut + 1, reach)
-        cut = newline + 1 if newline > cut else reach
-        prefixes.append([*head, Message(role=last.role, content=last.content[:cut])])
-        budget = part_tokens
+    added = 0  # the tokens that the next request adds, counted from the last prefix
+    for at, message in enumerate(messages):
+        cut = 0
+        while added + est_tokens(message.content[cut:]) > part_tokens:
+            room = (part_tokens - added) * 3  # characters that still fit
+            if room > 0:
+                newline = message.content.rfind("\n", cut + 1, cut + room)
+                cut = newline + 1 if newline > cut else cut + room
+            cut_message = [Message(role=message.role, content=message.content[:cut])] if cut else []
+            prefixes.append([*messages[:at], *cut_message])
+            added = 0
+        added += est_tokens(message.content[cut:])
     return prefixes
 
 

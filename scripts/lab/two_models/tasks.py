@@ -13,6 +13,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from scripts.lab.core.score import Pattern
+from scripts.lab.two_models import texts
 
 TaskSet = Literal["practice", "check", "exam_a", "exam_b"]
 MAX_ENTRY_CHARS = 2000
@@ -64,8 +65,16 @@ class Task(BaseModel):
         return self
 
     def entries_text(self, entries: tuple[Entry, ...] | None = None) -> str:
-        """Render entries as ``[n] text`` lines."""
-        return "\n".join(f"[{e.n}] {e.text}" for e in (entries or self.entries))
+        """Render entries as ``[n] text`` lines.
+
+        Args:
+            entries: The entries to show. ``None`` means all entries of the task. An empty
+                tuple means none, and it never falls back to all.
+        """
+        chosen = self.entries if entries is None else entries
+        if not chosen:
+            return texts.NO_ENTRIES
+        return "\n".join(f"[{e.n}] {e.text}" for e in chosen)
 
     def pages_text(self) -> str:
         """Return every text of the task that a quote or a value may come from."""

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
+from pathlib import Path
 from statistics import mean
 
 from scripts.lab.core.events import sha256_text
@@ -151,10 +152,23 @@ async def _exam_b(driver: Driver, plans: dict[str, Plan], like: Plan | None) -> 
                 label = sha256_text(f"{driver.run.events.run_id}/{name}/{task_id}/{rep}")[:10]
                 packet[label] = {"task": task_id, "answer": answer}
                 key[label] = {"arm": name, "rep": str(rep)}
-    folder = driver.run.dir / "exam_b"
+    write_blind_packet(driver.run.dir, packet, key)
+
+
+def write_blind_packet(
+    run_dir: Path, packet: dict[str, dict[str, str]], key: dict[str, dict[str, str]]
+) -> None:
+    """Write the blind packet and its key, both in the order of the labels.
+
+    The labels are hashes. Their order does not follow the order of the arms, so the packet
+    does not show which answers came from the same arm.
+    """
+    folder = run_dir / "exam_b"
     folder.mkdir(exist_ok=True)
-    (folder / "blind.json").write_text(json.dumps(packet, ensure_ascii=False, indent=1))
-    (folder / "key.json").write_text(json.dumps(key, ensure_ascii=False, indent=1))
+    blind = dict(sorted(packet.items()))
+    (folder / "blind.json").write_text(json.dumps(blind, ensure_ascii=False, indent=1))
+    keyed = {label: key[label] for label in blind}
+    (folder / "key.json").write_text(json.dumps(keyed, ensure_ascii=False, indent=1))
 
 
 async def _proposals(driver: Driver, verdict: ExamVerdict | None) -> None:

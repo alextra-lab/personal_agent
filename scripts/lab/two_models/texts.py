@@ -47,12 +47,15 @@ PROBE_LIMIT = "You have used all {limit} probes of this kind."
 PROBE_SETTING = "The setting `{setting}` is not offered for {model}. The settings are: {allowed}."
 PROBE_PAGE = "There is no practice page `{page}`."
 PROBE_SIZE = "The probe is about {count} tokens. The limit is {limit}."
+PROBE_PAGE_LIMIT = "You have sent {limit} probes with a page. A probe may not hold another page."
 PROBE_TARGET = "The field `target` must be `other` or `self`."
 PROBE_EMPTY = "The probe has no question."
 
 FILE_REFUSED = "File operation refused: {problem}."
 FILE_DONE_WRITE = "Wrote {chars} characters to `{path}`."
 FILE_DONE_READ = "Content of `{path}`:\n{text}"
+NO_ENTRIES = "(no entries)"
+FILE_READ_CUT = "The text was cut here. One reply may read at most {limit} characters of files."
 FILE_UNKNOWN_OP = "File operation refused: the operation `{op}` is not offered."
 TRIAL_LIMIT = "You have used both trial calls of this round."
 TRIAL_TASK = "There is no practice task `{task}`."
@@ -144,7 +147,7 @@ P0_ASK = (
     '`{{"done": false, "probe": {{"target": "other" or "self", "area": "...", "setting": "...", '
     '"page": null or the id of a practice page, "question": "...", "expected": "..." or null}}}}`. '
     "Settings for {other}: {settings_other}. Settings for yourself: {settings_self}. Practice "
-    "pages: {pages}. A probe is at most {probe_in} tokens in and {probe_out} tokens out."
+    "pages: {pages}. A probe is at most {probe_in} tokens in, or more when it attaches a page (see the limits), and {probe_out} tokens out."
 )
 P0_TARGET_SYSTEM = "Answer the message that follows."
 P0_TARGET_PAGE = "Page:\n{page}\n\nMessage: {question}"
@@ -171,17 +174,20 @@ P1_INTRO = (
     "Phase 1: open ideas. You are {you}. The found profiles, and the handoff notes of phase 0, "
     "are below.\n{profiles}\n{handoffs}\n{owner_notes}\n"
 )
+# This text is not passed through ``str.format``, so its braces are single.
+P1_IDEAS_FORM = (
+    '`{"ideas": [{"title": "...", "description": "...", "traits": ["traits that it uses"], '
+    '"plan": a plan or null, "card": a card or null}]}`'
+)
 P1_IDEAS_PLAIN = (
     "Write 5 ideas for a way of working together, alone. You do not see the ideas of the other "
-    "model. Use no cue. Reply with one JSON object: "
-    '`{{"ideas": [{{"title": "...", "description": "...", "traits": ["traits that it uses"], '
-    '"plan": a plan or null, "card": a card or null}}]}}`. '
+    "model. Use no cue. Reply with one JSON object: " + P1_IDEAS_FORM + ". "
     "Give each idea a plan, a card, or both."
 )
 P1_IDEAS_CUES = (
     "Write 5 more ideas, alone. This time each idea uses one cue from the list of ways to "
-    'think. Choose your own cues. Reply in the same form, and add `"cue": "name"` to each '
-    "idea."
+    "think. Choose your own cues. Reply with one JSON object in this form: " + P1_IDEAS_FORM + ", "
+    'and add `"cue": "name"` to each idea.'
 )
 P1_EXCHANGE = (
     "You are {you}. All ideas so far:\n{ideas}\nThe last message of the other model:\n{last}\n"

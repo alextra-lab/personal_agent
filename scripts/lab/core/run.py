@@ -12,11 +12,30 @@ from pydantic import BaseModel
 
 from scripts.lab.core.caller import Caller
 from scripts.lab.core.control import Control
-from scripts.lab.core.events import EventLog, ItemDone, read_blob, read_events
+from scripts.lab.core.events import (
+    Event,
+    EventLog,
+    ItemDone,
+    RunStarted,
+    Waited,
+    read_blob,
+    read_events,
+)
 from scripts.lab.core.files import FileBox
 from scripts.lab.core.wire import MODEL_NAMES, ModelName
 
 P = TypeVar("P", bound=BaseModel)
+
+
+def _prior_active_s(events: list[Event]) -> float:
+    """Sum the active seconds of every start except the last one (the one that is running)."""
+    starts = [i for i, e in enumerate(events) if isinstance(e, RunStarted)]
+    total = 0.0
+    for at, begin in enumerate(starts[:-1]):
+        session = events[begin : starts[at + 1]]
+        waited = sum(e.seconds for e in session if isinstance(e, Waited))
+        total += max(0.0, (session[-1].ts - session[0].ts).total_seconds() - waited)
+    return total
 
 
 @dataclass
@@ -29,7 +48,9 @@ class Run:
         control: The control files.
         caller: The model caller.
         clock: Returns the current UTC time.
-        started_at: The time of the first start of this run.
+        started_at: The time when this process took the run over.
+        prior_active_s: The active seconds of the earlier starts. A pause, a hold, a wait for the
+            owner and the gap between two starts do not count.
     """
 
     dir: Path
@@ -39,6 +60,7 @@ class Run:
     clock: Callable[[], datetime]
     started_at: datetime
     done: dict[str, str]
+    prior_active_s: float = 0.0
 
     @classmethod
     def assemble(
@@ -52,8 +74,16 @@ class Run:
         """Read the done set and the first start time from the log."""
         existing = read_events(run_dir)
         done = {e.item_id: e.payload_hash for e in existing if isinstance(e, ItemDone)}
-        started = existing[0].ts if existing else clock()
-        return cls(run_dir, events, control, caller, clock, started, done)
+        return cls(
+            run_dir,
+            events,
+            control,
+            caller,
+            clock,
+            clock(),
+            done,
+            prior_active_s=_prior_active_s(existing),
+        )
 
     def box(self, model: ModelName) -> FileBox:
         """Return the file folder of a model, beside the run files and never inside them."""
@@ -64,8 +94,12 @@ class Run:
         return {name: self.box(name) for name in MODEL_NAMES}
 
     def elapsed_s(self) -> float:
-        """Return the seconds since the first start of the run."""
-        return (self.clock() - self.started_at).total_seconds()
+        """Return the active seconds of the run, over all its starts.
+
+        A pause, a hold, a wait at a phase end and the gap between two starts do not count.
+        """
+        here = (self.clock() - self.started_at).total_seconds() - self.control.waited_s
+        return self.prior_active_s + max(0.0, here)
 
     async def item(self, item_id: str, cls_: type[P], make: Callable[[], Awaitable[P]]) -> P:
         """Run an item once. A second start returns the stored payload and skips the work.

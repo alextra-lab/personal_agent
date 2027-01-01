@@ -323,6 +323,7 @@ class FakeCalls:
             tokens_out=est_tokens(text),
             seconds=round(seconds, 3),
             ttfb=round(prompt_tokens / 2000, 3),
+            ttft=round(prompt_tokens / 2000, 3),
         )
         action = self.actions.get((name, self.totals[name]))
         if action:

@@ -112,7 +112,15 @@ async def execute(
             for e in read_events(run_dir)
             if isinstance(e, ModelCallDone) and not e.purpose.startswith(TEST_PURPOSE)
         )
-        caller = Caller(events, control, catalog, call_fn, sleep, cooler=cooler)
+        caller = Caller(
+            events,
+            control,
+            catalog,
+            call_fn,
+            sleep,
+            part_tokens=loaded.scenario.part_tokens,
+            cooler=cooler,
+        )
         run = Run.assemble(run_dir, events, control, caller, clock)
         return await _drive(run, loaded, catalog, search_fn)
     finally:

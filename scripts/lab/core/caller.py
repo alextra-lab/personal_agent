@@ -1,8 +1,9 @@
 """The model caller of the lab: one gate, one record, reads in parts (FRE-2040).
 
 Every request to a model goes through :meth:`Caller.call`, so no path skips the control files.
-The caller reads a long prompt in parts of at most 40,000 new tokens, gates EACH request, and
-writes one ``model_call`` event with the hashes of the prompt and the answer.
+The caller reads a long prompt in parts of at most ``part_tokens`` new tokens (40,000 by
+default), gates EACH request, and writes one ``model_call`` event with the hashes of the prompt
+and the answer.
 """
 
 from __future__ import annotations

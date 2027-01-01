@@ -133,7 +133,7 @@ def test_parse_stream_reads_text_usage_and_speed() -> None:
         '"prompt_tokens_details": {"cached_tokens": 5}}}',
         "data: [DONE]",
     ]
-    result = parse_stream(lines, seconds=2.0, ttfb=1.0)
+    result = parse_stream(lines, seconds=2.0, ttfb=0.5, stamps=[1.0, 1.2, 1.4, 1.5])
     assert result.text == "Hi there" and result.reasoning_chars == 3
     assert (result.tokens_in, result.tokens_out, result.cached) == (50, 20, 5)
     assert result.tok_per_s == 20.0

@@ -64,8 +64,10 @@ class Fn:
             result = CallResult(text="ready", tokens_in=20, tokens_out=2, seconds=seconds)
         else:
             speed = self.speeds.pop(0) if self.speeds else 100.0
-            seconds = 100 / speed  # 100 tokens out, no wait for the first token
-            result = CallResult(text="ok", tokens_in=1000, tokens_out=100, seconds=seconds)
+            seconds = 1 + 100 / speed  # the first token at 1 s, then 100 tokens
+            result = CallResult(
+                text="ok", tokens_in=1000, tokens_out=100, seconds=seconds, ttft=1.0
+            )
         self.clock.now += timedelta(seconds=seconds)
         return result
 
@@ -103,11 +105,11 @@ def _events(tmp_path: Path, log: EventLog, kind: type) -> list:  # type: ignore[
 @pytest.mark.asyncio
 async def test_a_regular_rest_follows_the_work_time(tmp_path: Path) -> None:
     config = CoolingConfig(cool_work_min=1, cool_rest_min=0.5)
-    caller, _cooler, fn, clock, log, _ = _setup(tmp_path, config, [2.5] * 3)  # 40 s a call
+    caller, _cooler, fn, clock, log, _ = _setup(tmp_path, config, [2.5] * 3)  # 41 s a call
     await _call(caller)
-    assert clock.slept == 0  # 40 s of work, below the 60 s of the config
+    assert clock.slept == 0  # 41 s of work, below the 60 s of the config
     await _call(caller)
-    assert clock.slept == 30  # 80 s of work: rest 30 s
+    assert clock.slept == 30  # 82 s of work: rest 30 s
     await _call(caller)
     assert clock.slept == 30  # the work counter started again
     rests = _events(tmp_path, log, Rested)
@@ -177,12 +179,12 @@ async def test_three_extra_rests_in_a_row_tell_the_owner_and_double_the_next_res
 @pytest.mark.asyncio
 async def test_rest_time_does_not_count_against_the_time_limit(tmp_path: Path) -> None:
     config = CoolingConfig(cool_work_min=1, cool_rest_min=5)
-    caller, _cooler, _fn, clock, log, control = _setup(tmp_path, config, [2.5] * 2)  # 40 s a call
+    caller, _cooler, _fn, clock, log, control = _setup(tmp_path, config, [2.5] * 2)  # 41 s a call
     run = Run.assemble(tmp_path, log, control, caller, clock)
     await _call(caller)
-    await _call(caller)  # 80 s of work, then a rest of 300 s
+    await _call(caller)  # 82 s of work, then a rest of 300 s
     assert clock.slept == 300
-    assert run.elapsed_s() == pytest.approx(80.0)
+    assert run.elapsed_s() == pytest.approx(82.0)
     waited = [e for e in read_events(tmp_path) if isinstance(e, Waited)]
     assert [(w.why, w.seconds) for w in waited] == [("cooling", 300.0)]
     log.close()

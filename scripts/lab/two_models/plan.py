@@ -333,6 +333,9 @@ class PageTerms:
         tasks: The practice tasks.
         allowed_text: Texts of the script. Their words are never refused.
         max_doc_freq: A word is rare when it stands in at most this many tasks.
+        terms: A curated list of terms. When it is given, the check uses only this list: a term
+            is refused as a whole word, with any case, and no other number or word is
+            refused. ``None`` keeps the check of the pages (names, numbers, rare words).
     """
 
     _WORD = re.compile(r"[A-Za-zÀ-ÿ][A-Za-zÀ-ÿ'-]{4,}")
@@ -340,9 +343,29 @@ class PageTerms:
     _NAME = re.compile(r"(?<=[a-zà-ÿ,;] )([A-ZÀ-Þ][a-zà-ÿ]{3,})\b")
 
     def __init__(
-        self, tasks: Sequence[Task], allowed_text: str = "", max_doc_freq: int = 2
+        self,
+        tasks: Sequence[Task],
+        allowed_text: str = "",
+        max_doc_freq: int = 2,
+        terms: Sequence[str] | None = None,
     ) -> None:
-        """Index the terms of the tasks."""
+        """Index the terms of the tasks, or compile the curated list."""
+        self._use_list = terms is not None
+        self._listed: re.Pattern[str] | None = None
+        if terms is not None:
+            # Whole words: a term does not stand inside a longer word or number, so the term
+            # `0` is not found in `0.5` or in `10`. Longer terms come first.
+            parts = sorted({t.strip() for t in terms if t.strip()}, key=len, reverse=True)
+            self._listed = (
+                re.compile(
+                    r"(?<!\w)(?<!\w[.,:/-])(?:"
+                    + "|".join(re.escape(t) for t in parts)
+                    + r")(?!\w)(?![.,:/-]\w)",
+                    re.IGNORECASE,
+                )
+                if parts
+                else None
+            )
         allowed = {w.casefold() for w in self._WORD.findall(allowed_text)}
         frequency: dict[str, int] = {}
         self.numbers: set[str] = set()
@@ -359,6 +382,13 @@ class PageTerms:
     def terms_in(self, role: str) -> list[str]:
         """Return the terms of a role text that the pages own, in order of first use."""
         found: list[str] = []
+        if self._use_list:
+            matches = self._listed.finditer(role) if self._listed else ()
+            for match in matches:
+                folded = match.group().casefold()
+                if folded not in found:
+                    found.append(folded)
+            return found
         for number in self._NUMBER.findall(role):
             if number in self.numbers and number not in found:
                 found.append(number)

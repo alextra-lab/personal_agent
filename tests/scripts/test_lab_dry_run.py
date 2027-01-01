@@ -407,3 +407,26 @@ async def test_no_search_starts_inside_a_cooling_rest(tmp_path: Path) -> None:
             resting = False
         elif isinstance(event, SearchIntent | SearchRefused):
             assert not resting, event.seq
+
+
+@pytest.mark.asyncio
+async def test_the_driver_checks_role_texts_with_the_list_of_the_scenario(tmp_path: Path) -> None:
+    fake, clock = script(tmp_path)
+    folder = tmp_path / "scenario"
+    data = json.loads((folder / "scenario.json").read_text())
+    data["plan_terms_file"] = "terms.txt"
+    (folder / "scenario.json").write_text(json.dumps(data))
+
+    async def start(name: str) -> str:
+        return await execute(
+            tmp_path / name, folder, fake, sleep=clock.sleep, clock=clock, dry=True,
+            phase_wait_s=PHASE_WAIT_S, poll_s=POLL_S,
+        )  # fmt: skip
+
+    (folder / "terms.txt").write_text("nothing-of-the-pages\n")  # the bad role holds no listed term
+    with pytest.raises(ScenarioError, match="bad role accepted"):
+        await start("first")
+    (folder / "terms.txt").write_text("Quindle\n41\n")  # the bad role holds two
+    fake.actions.clear()
+    clock.on_sleep.clear()
+    assert await start("second") == "final_proposal"

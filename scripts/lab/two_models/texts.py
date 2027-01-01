@@ -109,11 +109,21 @@ SYSTEM_SCORE_HEAD = "How a script scores a plan (models never score):"
 SYSTEM_TASK_FORM = (
     "A task has a request, search entries numbered from 1 (at most 2,000 characters each, "
     "20,000 to 45,000 tokens in all, with facts that repeat across entries) and a question "
-    "that needs 2 to 5 facts. Tasks are fact questions, study tasks (explain a concept for a "
-    "learner) and writing tasks (a short section from the sources). The practice tasks show "
+    "or an assignment. Tasks are fact questions (each needs {fact_points} facts), study tasks "
+    "(explain a concept for a learner) and writing tasks (a short section from the sources). "
+    "A study task or a writing task has {other_points} key points. The practice tasks show "
     "you their entries, the misses and the right values. The check tasks show you only the "
     "total score."
 )
+TASK_POINTS_FACT = "2 to 5"
+TASK_POINTS_OTHER = "6 to 11"
+
+
+def task_form() -> str:
+    """Return the text about the form of a task, with the number of points of each task kind."""
+    return SYSTEM_TASK_FORM.format(fact_points=TASK_POINTS_FACT, other_points=TASK_POINTS_OTHER)
+
+
 SYSTEM_PHASE0 = (
     "Phase 0: explore each other. The goal is to learn what each model can and cannot do. "
     "Test, do not ask: an answer to a question about itself is weak evidence. A probe with an "

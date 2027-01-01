@@ -200,7 +200,7 @@ class Driver:
                 parts.goals_text,
                 parts.score_text,
                 texts.PLAN_LANGUAGE,
-                texts.SYSTEM_TASK_FORM,
+                texts.task_form(),
             ]
             + [c.method for c in parts.cues]
             + [
@@ -209,7 +209,7 @@ class Driver:
                 if n.isupper() and isinstance(texts.__dict__[n], str)
             ]
         )
-        self.terms = PageTerms(self.practice, allowed)
+        self.terms = PageTerms(self.practice, allowed, terms=loaded.plan_terms)
         problems = self.terms.self_check(loaded.scenario.good_roles, loaded.scenario.bad_roles)
         if problems:
             raise ScenarioError("the plan text check fails its samples: " + "; ".join(problems))

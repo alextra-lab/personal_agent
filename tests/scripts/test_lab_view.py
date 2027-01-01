@@ -152,3 +152,41 @@ def test_the_file_tool_text_has_no_doubled_braces(scenario_dir: Path, catalog: C
     parts = view_parts(load_scenario(scenario_dir), catalog)
     system = PromptBook(parts).p0_ask("glimmer", 0, 0, "", "", []).system
     assert "{{" not in system and "}}" not in system
+
+
+def test_the_task_text_gives_the_number_of_points_for_each_task_kind(
+    scenario_dir: Path, catalog: Catalog
+) -> None:
+    parts = view_parts(load_scenario(scenario_dir), catalog)
+    system = PromptBook(parts).p1_exchange("glimmer", "x", "y", "z").system
+    assert "fact questions (each needs 2 to 5 facts)" in system
+    assert "A study task or a writing task has 6 to 11 key points." in system
+    assert "a question that needs 2 to 5 facts" not in system
+    assert "{" not in texts.task_form()
+    for word in BIASED_WORDS:
+        assert word not in texts.task_form().lower()
+
+
+def test_a_scenario_can_name_a_term_list(scenario_dir: Path) -> None:
+    (scenario_dir / "terms.txt").write_text("Quindle\n\n 1903 \nR/9\n")
+    path = scenario_dir / "scenario.json"
+    data = json.loads(path.read_text())
+    before = load_scenario(scenario_dir)
+    assert before.plan_terms is None
+    data["plan_terms_file"] = "terms.txt"  # relative to the scenario folder
+    path.write_text(json.dumps(data))
+    loaded = load_scenario(scenario_dir)
+    assert loaded.plan_terms == ("Quindle", "1903", "R/9")
+    assert loaded.digest != before.digest
+    (scenario_dir / "terms.txt").write_text("Quindle\n")
+    assert load_scenario(scenario_dir).digest != loaded.digest  # a new list is a new scenario
+    data["plan_terms_file"] = str((scenario_dir / "terms.txt").resolve())  # absolute
+    path.write_text(json.dumps(data))
+    assert load_scenario(scenario_dir).plan_terms == ("Quindle",)
+    (scenario_dir / "terms.txt").write_text("\n \n")
+    with pytest.raises(ScenarioError, match="empty"):
+        load_scenario(scenario_dir)
+    data["plan_terms_file"] = "missing.txt"
+    path.write_text(json.dumps(data))
+    with pytest.raises(ScenarioError, match="cannot be read"):
+        load_scenario(scenario_dir)

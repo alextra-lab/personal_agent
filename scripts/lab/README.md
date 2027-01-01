@@ -93,7 +93,11 @@ A model writes its plan as JSON: at most 8 steps, at most 12 model calls for one
 at most 120,000 tokens read for one task, `repeat` at most 3 times, exactly one `answer` step.
 The script checks the limits twice: when it accepts the plan (worst case), and during the run
 (a plan that passes a limit is stopped mid-task and scored on what it gave). The text of a
-plan is also checked against the practice pages: no number, name or rare word of a page.
+plan is also checked against the practice pages: no number, name or rare word of a page. A scenario
+may name a curated list instead (`plan_terms_file` in `scenario.json`, one term on each line, a
+path relative to the scenario folder or absolute). Then the check refuses only the terms of the
+list, as whole words and with any case. It refuses no other number or word. The file is part of
+the scenario hash.
 
 ## Wire forms
 

@@ -209,7 +209,7 @@ class PromptBook:
                     example=texts.PLAN_EXAMPLE,
                 ),
                 texts.IDEA_CARD_FORM,
-                texts.SYSTEM_TASK_FORM,
+                texts.task_form(),
                 texts.SYSTEM_SCORE_HEAD + "\n" + self._p.score_text,
                 texts.SYSTEM_GOALS_HEAD + "\n" + self._p.goals_text,
             ]

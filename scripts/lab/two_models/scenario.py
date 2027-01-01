@@ -123,6 +123,7 @@ class Scenario(BaseModel):
     stale_rounds: int = Field(default=6, ge=1)
     darwin_every: int = Field(default=4, ge=1)
     cooling: CoolingConfig = Field(default_factory=CoolingConfig)
+    plan_terms_file: Path | None = None  # terms that a role text must not hold; else the pages
     search: SearchConfig | None = None
     good_roles: tuple[str, ...] = ()
     bad_roles: tuple[str, ...] = ()
@@ -140,6 +141,7 @@ class LoadedScenario(BaseModel):
     scenario: Scenario
     tasks: dict[TaskSet, tuple[Task, ...]]
     digest: str
+    plan_terms: tuple[str, ...] | None = None
 
     def of(self, task_set: TaskSet) -> tuple[Task, ...]:
         """Return the tasks of a set."""
@@ -156,7 +158,7 @@ def load_scenario(folder: Path) -> LoadedScenario:
         folder: The scenario folder.
 
     Returns:
-        The scenario, its tasks and the hash of all files.
+        The scenario, its tasks, its term list (when it names one) and the hash of all files.
 
     Raises:
         ScenarioError: A check failed.
@@ -178,10 +180,22 @@ def load_scenario(folder: Path) -> LoadedScenario:
         hasher.update(data)
         task = Task.model_validate(json.loads(data))
         tasks.setdefault(task.set, []).append(task)
+    plan_terms: tuple[str, ...] | None = None
+    if scenario.plan_terms_file is not None:
+        listed = folder / scenario.plan_terms_file  # an absolute path stays as it is
+        try:
+            data = listed.read_bytes()
+        except OSError as exc:
+            raise ScenarioError(f"the term list {listed.name} cannot be read") from exc
+        hasher.update(data)
+        plan_terms = tuple(t.strip() for t in data.decode("utf-8").splitlines() if t.strip())
+        if not plan_terms:
+            raise ScenarioError(f"the term list {listed.name} is empty")
     loaded = LoadedScenario(
         scenario=scenario,
         tasks={k: tuple(v) for k, v in tasks.items()},
         digest=hasher.hexdigest(),
+        plan_terms=plan_terms,
     )
     problems = [
         p

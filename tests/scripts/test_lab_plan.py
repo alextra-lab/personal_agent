@@ -203,6 +203,30 @@ def test_role_text_must_not_hold_names_numbers_or_rare_words_of_the_pages() -> N
     assert "bad role accepted" in " ".join(terms.self_check((), good))
 
 
+def test_a_curated_list_replaces_the_check_of_the_pages() -> None:
+    listed = PageTerms(PRACTICE, " ".join(_GOOD_ROLES), terms=["Quindle", "1903", "R/9", "0"])
+    # the pages own 41 and 1913, and the list does not: no refusal. The page check would refuse
+    assert _terms().terms_in("Pick up to 41 entries.") == ["41"]
+    assert listed.terms_in("Pick up to 41 entries. Pick 10 of them, or 0.5 of the year 1913.") == []
+    assert listed.terms_in("Look for the QUINDLE relay, the year 1903. Then R/9, and 0.") == [
+        "quindle",
+        "1903",
+        "r/9",
+        "0",
+    ]
+    assert listed.terms_in("The quindles of 19030 and 1903x and a 0.5 share.") == []  # whole words
+    assert listed.terms_in("Marvex is a name that the pages own, and the list does not.") == []
+
+
+def test_a_list_keeps_the_self_check_and_the_plan_check() -> None:
+    listed = PageTerms(PRACTICE, terms=["quindle"])
+    assert listed.self_check(_GOOD_ROLES, ("Look for the Quindle relay.",)) == []
+    assert "bad role accepted" in " ".join(listed.self_check((), ("Find the year 1903.",)))
+    plan = _plan(_step("a", role="Read the Quindle entries.", answer=True))
+    assert len(listed.check(plan)) == 1
+    assert PageTerms(PRACTICE, terms=[]).terms_in("Quindle 1903") == []  # an empty list: no term
+
+
 def test_plan_text_check_refuses_a_plan_with_a_page_term() -> None:
     plan = _plan(_step("a", role="Read the Quindle entries.", answer=True))
     reasons = _terms().check(plan)

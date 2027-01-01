@@ -7,7 +7,6 @@ tag of each request, and it acts on the control files at scripted points.
 from __future__ import annotations
 
 import json
-import shutil
 from pathlib import Path
 
 import pytest
@@ -224,4 +223,3 @@ async def test_the_run_ends_at_the_time_limit_and_the_scenario_cannot_change_on_
             clock=clock,
             dry=True,
         )
-    shutil.rmtree(tmp_path / "blobs")

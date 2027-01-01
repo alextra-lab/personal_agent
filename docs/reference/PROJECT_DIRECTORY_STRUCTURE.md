@@ -38,7 +38,7 @@ personal_agent/
 ├── governance/                # README only (enforced policies live in config/governance/)
 ├── infrastructure/            # VPS scripts/ (deploy, hardening) and systemd/ unit files
 ├── models/                    # MODEL_STRATEGY.md
-├── scripts/                   # Operational scripts: eval/, study/, audit/, monitors/, check_*.py guards, migrate_*.py
+├── scripts/                   # Operational scripts: eval/, study/, audit/, monitors/, lab/ (model lab, FRE-2040), check_*.py guards, migrate_*.py
 ├── seshat-pwa/                # The PWA web client (Next.js)
 ├── skills/                    # Agent skills: skills/<name>/SKILL.md (ADR-0156) and SKILL_TEMPLATE.md
 ├── src/personal_agent/        # Application package (orchestrator, request_gateway, memory, llm_client, tools, …)

@@ -22,6 +22,7 @@ from scripts.lab.core.events import (
     Probe,
     ReportWritten,
     Rested,
+    RoundScored,
     RunEnded,
     RunStarted,
     SearchIntent,
@@ -430,3 +431,41 @@ async def test_the_driver_checks_role_texts_with_the_list_of_the_scenario(tmp_pa
     fake.actions.clear()
     clock.on_sleep.clear()
     assert await start("second") == "final_proposal"
+
+
+@pytest.mark.asyncio
+async def test_a_seed_plan_equal_to_the_baseline_is_not_run_twice(tmp_path: Path) -> None:
+    from scripts.lab.core.events import TaskRunDone
+    from scripts.lab.two_models.plan import baseline_plan
+
+    fake, clock = script(tmp_path)
+    fake.actions.clear()
+    clock.on_sleep.clear()
+    scenario = tmp_path / "scenario" / "scenario.json"
+    data = json.loads(scenario.read_text())
+    full = baseline_plan("full", answer_tokens=2000)
+    data["baseline_answer_tokens"] = 2000
+    data["seed_plans"]["reference"] = json.loads(
+        full.model_dump_json()
+    )  # the same plan as the lab's
+    scenario.write_text(json.dumps(data))
+    reason = await execute(
+        tmp_path,
+        tmp_path / "scenario",
+        fake,
+        sleep=clock.sleep,
+        clock=clock,
+        dry=True,
+        phase_wait_s=PHASE_WAIT_S,
+        poll_s=POLL_S,
+    )
+    assert reason == "final_proposal"
+    runs = [e for e in read_events(tmp_path) if isinstance(e, TaskRunDone)]
+    full_runs = [e for e in runs if e.plan_hash == full.digest and e.task_set == "practice"]
+    assert len(full_runs) == 3  # the three practice tasks, once
+    seeds = [e.item_id for e in read_events(tmp_path) if isinstance(e, ItemDone)]
+    scored = [e for e in read_events(tmp_path) if isinstance(e, RoundScored)]
+    assert len([e for e in scored if e.plan_hash == full.digest and e.task_set == "practice"]) == 1
+    named = [s for s in seeds if s.startswith("phase2/seed/")]
+    assert named[:2] == ["phase2/seed/full", "phase2/seed/reader"]  # no seed "reference"
+    assert len(named) == len(set(named))

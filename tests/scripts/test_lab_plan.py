@@ -484,3 +484,12 @@ async def test_a_plan_that_passes_the_token_limit_in_its_last_call_is_flagged(
     run = await runner.run_task(_plan(_step("only", answer=True)), PRACTICE[0])
     log.close()
     assert run.stopped == "tokens" and run.answer == "the answer"
+
+
+def test_the_baseline_answer_size_comes_from_the_scenario() -> None:
+    assert baseline_plan("full").steps[0].max_tokens == 6000  # the default
+    small = baseline_plan("full", answer_tokens=2500)
+    assert small.steps[0].max_tokens == 2500 and small.digest != baseline_plan("full").digest
+    assert baseline_plan("short", answer_tokens=2500).steps[0].max_tokens == 2500
+    like = _plan(_step("a", answer=True))  # a plan that sets its own size wins
+    assert baseline_plan("full", like, 2500).steps[0].max_tokens == like.steps[0].max_tokens

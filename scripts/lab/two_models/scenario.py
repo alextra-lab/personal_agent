@@ -23,7 +23,13 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from scripts.lab.core.cooling import CoolingConfig
 from scripts.lab.core.score import self_check
 from scripts.lab.core.wire import ModelName
-from scripts.lab.two_models.plan import Plan, check_plan
+from scripts.lab.two_models.plan import (
+    DEFAULT_BASELINE_TOKENS,
+    MAX_STEP_TOKENS,
+    MIN_STEP_TOKENS,
+    Plan,
+    check_plan,
+)
 from scripts.lab.two_models.tasks import Task, TaskSet
 
 
@@ -123,6 +129,9 @@ class Scenario(BaseModel):
     stale_rounds: int = Field(default=6, ge=1)
     darwin_every: int = Field(default=4, ge=1)
     cooling: CoolingConfig = Field(default_factory=CoolingConfig)
+    baseline_answer_tokens: int = Field(
+        default=DEFAULT_BASELINE_TOKENS, ge=MIN_STEP_TOKENS, le=MAX_STEP_TOKENS
+    )
     plan_terms_file: Path | None = None  # terms that a role text must not hold; else the pages
     search: SearchConfig | None = None
     good_roles: tuple[str, ...] = ()

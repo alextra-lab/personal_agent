@@ -99,6 +99,12 @@ path relative to the scenario folder or absolute). Then the check refuses only t
 list, as whole words and with any case. It refuses no other number or word. The file is part of
 the scenario hash.
 
+**Baselines.** `baseline_plan("full")` is one Glimmer step that sees the request and the full
+results. Its answer size is the scenario field `baseline_answer_tokens` (default 6000, inside the
+plan limits), so that the seed FULL of the scenario and the lab's `full` can be one plan with one
+digest. A seed plan with the digest of the baseline is not run again. The exam takes the answer
+settings of the winner when the winner's answer step is Glimmer's, else this size.
+
 ## Wire forms
 
 One request body per model, built from the model catalog fields (`config/models.yaml`) and the

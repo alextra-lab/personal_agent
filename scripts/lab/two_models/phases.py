@@ -193,6 +193,7 @@ class Driver:
         self.runner = runner
         self.state = State()
         self.practice = loaded.of("practice")
+        self._baseline_tokens = loaded.scenario.baseline_answer_tokens
         self.check = loaded.of("check")
         allowed = " ".join(
             [
@@ -711,8 +712,13 @@ class Driver:
 
     # ---------------------------------------------------------------- phase 2 ------------
     def _seed_plans(self) -> list[tuple[str, Plan]]:
-        seeds = [("full", baseline_plan("full"))]
-        seeds += list(self.parts.seed_plans.items())
+        seeds = [("full", baseline_plan("full", answer_tokens=self._baseline_tokens))]
+        # A seed plan equal to one that is already in the list (the same digest) is not run twice.
+        seeds += [
+            (name, plan)
+            for name, plan in self.parts.seed_plans.items()
+            if plan.digest != seeds[0][1].digest
+        ]
         top = [
             i
             for i in (

@@ -96,7 +96,8 @@ async def run_exam(driver: Driver) -> dict[str, ExamVerdict | None]:
     """
     best = driver.best_plan()
     like = best.plan if best else None
-    plans: dict[str, Plan] = {"full": baseline_plan("full", like)}
+    tokens = driver.loaded.scenario.baseline_answer_tokens
+    plans: dict[str, Plan] = {"full": baseline_plan("full", like, tokens)}
     if best:
         plans["best"] = best.plan
     verdict: ExamVerdict | None = None
@@ -140,7 +141,7 @@ async def _exam_b(driver: Driver, plans: dict[str, Plan], like: Plan | None) -> 
     if not exam_b:
         return
     arms = dict(plans)
-    arms["short"] = baseline_plan("short", like)
+    arms["short"] = baseline_plan("short", like, driver.loaded.scenario.baseline_answer_tokens)
     packet: dict[str, dict[str, str]] = {}
     key: dict[str, dict[str, str]] = {}
     for rep in range(1, REPS + 1):

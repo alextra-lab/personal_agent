@@ -24,6 +24,7 @@ MAX_REPEAT = 3
 MAX_ROLE_CHARS = 3000
 MIN_STEP_TOKENS = 100
 MAX_STEP_TOKENS = 6000
+DEFAULT_BASELINE_TOKENS = 6000
 RETURN_OVERHEAD_TOKENS = 150
 Returns = Literal["text", "notes", "entry_numbers", "verdict"]
 
@@ -422,7 +423,11 @@ class PageTerms:
         return problems
 
 
-def baseline_plan(kind: Literal["full", "short"], like: Plan | None = None) -> Plan:
+def baseline_plan(
+    kind: Literal["full", "short"],
+    like: Plan | None = None,
+    answer_tokens: int = DEFAULT_BASELINE_TOKENS,
+) -> Plan:
     """Build the baseline plan: Glimmer alone with the full or the short results.
 
     FULL and SHORT use the same thinking flag, size and role text as the answer step of the
@@ -432,6 +437,8 @@ def baseline_plan(kind: Literal["full", "short"], like: Plan | None = None) -> P
     Args:
         kind: ``full`` or ``short``.
         like: The plan to copy the answer settings from.
+        answer_tokens: The answer size when no plan gives one. The scenario sets it, so that
+            the seed FULL of the scenario and this plan can be the same plan (the same digest).
 
     Returns:
         A one-step plan.
@@ -450,7 +457,7 @@ def baseline_plan(kind: Literal["full", "short"], like: Plan | None = None) -> P
                 ),
                 returns="text",
                 thinking=answer.thinking if same and answer else True,
-                max_tokens=answer.max_tokens if same and answer else 1500,
+                max_tokens=answer.max_tokens if same and answer else answer_tokens,
                 answer=True,
             ),
         )

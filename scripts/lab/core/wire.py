@@ -147,8 +147,13 @@ class CallResult(BaseModel):
 
     @property
     def tok_per_s(self) -> float:
-        """Output tokens for each second after the first token."""
-        span = self.seconds - self.ttfb
+        """Output tokens for each second of the last request, after its first token.
+
+        The reads of the parts do not count. With no first-token time, the speed is 0, and the
+        cooling rests ignore it.
+        """
+        seconds = self.parts[-1].seconds if self.parts else self.seconds
+        span = seconds - self.ttft if self.ttft > 0 else 0.0
         return round(self.tokens_out / span, 2) if span > 0 and self.tokens_out else 0.0
 
     @property

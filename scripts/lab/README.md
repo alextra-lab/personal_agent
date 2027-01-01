@@ -79,6 +79,10 @@ shows it), and the rests are doubled until a call runs at its usual speed again.
 stops for heat. Each rest is a `rested` event. It does not count against the time limit, and
 `STOP` ends it. The numbers are the `cooling` object of `scenario.json`.
 
+The speed of a call (`tok_per_s`) is its output tokens over the time of its LAST request after
+the first token. The time that the parts read the prompt does not count. A call with no
+first-token time has the speed 0, and the rests ignore it.
+
 ## Options of one call
 
 `Caller.call` takes `marker` (`"new"` is the default and puts a random first line in the system
@@ -129,8 +133,9 @@ settings of the winner when the winner's answer step is Glimmer's, else this siz
 One request body per model, built from the model catalog fields (`config/models.yaml`) and the
 public `declared_chat_template_kwargs`. Qwen4 gets the full `chat_template_kwargs` on every
 request. Glimmer gets a top-level `reasoning_effort` and no penalty. Every body has a unit test
-(`test_lab_wire.py`). A prompt longer than 40,000 new tokens is read in parts: prefix requests
-with `max_tokens=1`, each one gated by the control files.
+(`test_lab_wire.py`). A prompt longer than the part size (`part_tokens`, 40,000 new tokens
+by default) is read in parts: prefix requests with `max_tokens=1`, each one gated by the control
+files. The parts do not change the messages of the last request.
 
 ## Token counter, hold point, compaction events (stage 4a)
 
@@ -164,7 +169,9 @@ limit is the size of the page plus 8,000 tokens, and a model may send at most 5 
 `scenario.json` and `tasks/*.json`, outside the repository. `scenario.json` has fields that
 reach a model prompt (`server_note`, `present_jobs`, `owner_rule`, `cues`, `goals_text`,
 `score_text`, `seed_plans`) and run parameters that no model sees (speeds, limits, noise, exam
-rule). The sheet of the configuration lists catalog fields only (id, quantization, window, output cap,
+rule, `part_tokens`). `part_tokens` is the most new tokens of one request of a read in parts
+(default 40,000, at least 2,000). It is part of the scenario hash when the file names it.
+The sheet of the configuration lists catalog fields only (id, quantization, window, output cap,
 concurrency, function calling, vision, and the values of each setting). Unknown fields are an error, so a private section cannot reach a prompt by accident.
 Every prompt is built from this allow-list by `two_models/view.py`, and the neutral script
 texts are all in `two_models/texts.py`. Tests use invented tasks only.

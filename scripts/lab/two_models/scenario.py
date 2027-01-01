@@ -22,7 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from scripts.lab.core.cooling import CoolingConfig
 from scripts.lab.core.score import self_check
-from scripts.lab.core.wire import ModelName
+from scripts.lab.core.wire import PART_TOKENS, ModelName
 from scripts.lab.two_models.plan import (
     DEFAULT_BASELINE_TOKENS,
     MAX_STEP_TOKENS,
@@ -133,6 +133,7 @@ class Scenario(BaseModel):
     stale_rounds: int = Field(default=6, ge=1)
     darwin_every: int = Field(default=4, ge=1)
     cooling: CoolingConfig = Field(default_factory=CoolingConfig)
+    part_tokens: int = Field(default=PART_TOKENS, ge=2_000)  # new tokens of one request
     baseline_answer_tokens: int = Field(
         default=DEFAULT_BASELINE_TOKENS, ge=MIN_STEP_TOKENS, le=MAX_STEP_TOKENS
     )

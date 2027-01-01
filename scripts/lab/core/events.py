@@ -91,6 +91,64 @@ class CoolingNotice(_Event):
     model: str
 
 
+class SearchIntent(_Event):
+    """A paid search is about to start. The spend file holds its reservation (written first)."""
+
+    kind: Literal["search_intent"] = "search_intent"
+    call_id: str
+    model: str
+    phase: str
+    providers: tuple[str, ...]
+    query: str
+    reserved_usd: float
+    total_usd: float
+    hard_limit_usd: float
+
+
+class SearchPaid(_Event):
+    """One provider billed one call of a search. The watch page shows each of these at once."""
+
+    kind: Literal["search_paid"] = "search_paid"
+    call_id: str
+    model: str
+    phase: str
+    provider: str
+    query: str
+    cost_usd: float
+    total_usd: float
+    hits: int
+
+
+class SearchRefused(_Event):
+    """A search was not run and nothing was paid. ``query`` is empty when the query was refused."""
+
+    kind: Literal["search_refused"] = "search_refused"
+    model: str
+    phase: str
+    reason: Literal[
+        "not_offered",
+        "empty",
+        "too_long",
+        "too_many",
+        "query",
+        "stale_copy",
+        "cap",
+        "budget",
+        "ledger",
+    ]
+    query: str
+    query_hash: str
+
+
+class SpendNotice(_Event):
+    """The spend passed the notice level. The watch page shows it. The run goes on."""
+
+    kind: Literal["spend_notice"] = "spend_notice"
+    total_usd: float
+    notice_usd: float
+    hard_limit_usd: float
+
+
 class PhaseStarted(_Event):
     """A phase began."""
 
@@ -292,6 +350,10 @@ Event = Annotated[
     | Waited
     | Rested
     | CoolingNotice
+    | SearchIntent
+    | SearchPaid
+    | SearchRefused
+    | SpendNotice
     | PhaseStarted
     | PhaseEnded
     | RoundStarted

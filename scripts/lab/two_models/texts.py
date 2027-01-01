@@ -57,6 +57,21 @@ FILE_DONE_READ = "Content of `{path}`:\n{text}"
 NO_ENTRIES = "(no entries)"
 FILE_READ_CUT = "The text was cut here. One reply may read at most {limit} characters of files."
 FILE_UNKNOWN_OP = "File operation refused: the operation `{op}` is not offered."
+SEARCH_NOT_OFFERED = "Search is not offered in this request."
+SEARCH_EMPTY = "The search has no query."
+SEARCH_TOO_LONG = "The query is longer than {limit} characters."
+SEARCH_TOO_MANY = "One reply may hold at most {limit} searches. This one was not run."
+SEARCH_QUERY = (
+    "The query is refused. It holds text that the script keeps private. Write the query in "
+    "other words."
+)
+SEARCH_UNAVAILABLE = "Search is not available now. Go on without it."
+SEARCH_CAP = "You have used all {limit} searches of this phase."
+SEARCH_BUDGET = "The search budget is reached. Go on without searches."
+SEARCH_RESULT_HEAD = "Results of the search `{query}`:"
+SEARCH_HIT = "- {title} ({url})\n  {content}"
+SEARCH_NO_RESULTS = "The search found no results."
+SEARCH_RESULTS_HEAD = "Results of your searches:"
 TRIAL_LIMIT = "You have used both trial calls of this round."
 TRIAL_TASK = "There is no practice task `{task}`."
 
@@ -79,6 +94,14 @@ SYSTEM_FILES = (
     '`{"op": "write_file", "path": "notes.txt", "text": "..."}` or '
     '`{"op": "read_file", "path": "notes.txt"}`. Paths are relative to your folder. You can '
     "read no other place. The results come back in your next request."
+)
+SYSTEM_SEARCH = (
+    "In this request you may search the web. Put the queries in the field `searches` of your "
+    'reply, as a list of `{{"query": "..."}}`. One reply may hold at most {per_reply} queries. '
+    "You may run at most {limit} searches in this phase. A query goes to outside services, so "
+    "write it in your own words and put no text of a task in it. Each result has a title, a "
+    "web address and an excerpt. You cannot open a page. The results come back in your next "
+    "request."
 )
 SYSTEM_LIMITS_HEAD = "Limits of the run:"
 SYSTEM_GOALS_HEAD = "Goals:"

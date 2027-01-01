@@ -65,6 +65,7 @@ from scripts.lab.two_models.records import (
 from scripts.lab.two_models.runner import PlanRunner, run_on_tasks
 from scripts.lab.two_models.scenario import LoadedScenario, ScenarioError
 from scripts.lab.two_models.scoring import Aggregate, aggregate, judge, order_key
+from scripts.lab.two_models.search import QueryCheck, SearchFn, SearchTool, list_price_usd
 from scripts.lab.two_models.view import (
     PROBE_LIMIT_OTHER,
     PROBE_LIMIT_SELF,
@@ -128,6 +129,7 @@ class State:
     finals: dict[str, str] = field(default_factory=dict)
     last_message: dict[str, str] = field(default_factory=dict)
     pending_files: dict[str, list[str]] = field(default_factory=dict)
+    pending_search: dict[str, list[str]] = field(default_factory=dict)
     end_reason: str | None = None
     stale_noticed: int = 0
 
@@ -169,6 +171,8 @@ class Driver:
         catalog: The catalog.
         parts: The allow-listed view parts.
         runner: The plan runner.
+        search_fn: Runs one paid search. It is needed when the scenario has a ``search``
+            section. Only this driver holds it: the plan runner and the exam runner do not.
     """
 
     def __init__(
@@ -178,8 +182,9 @@ class Driver:
         catalog: Catalog,
         parts: ViewParts,
         runner: PlanRunner,
+        search_fn: SearchFn | None = None,
     ) -> None:
-        """Build the prompt book and the plan text check."""
+        """Build the prompt book, the plan text check and the search tool."""
         self.run = run
         self.loaded = loaded
         self.catalog = catalog
@@ -208,6 +213,18 @@ class Driver:
         problems = self.terms.self_check(loaded.scenario.good_roles, loaded.scenario.bad_roles)
         if problems:
             raise ScenarioError("the plan text check fails its samples: " + "; ".join(problems))
+        self.search: SearchTool | None = None
+        config = loaded.scenario.search
+        if config is not None:
+            if search_fn is None:
+                raise ScenarioError("the scenario has a search section and no search function")
+            self.search = SearchTool(
+                run,
+                config,
+                search_fn,
+                QueryCheck([*loaded.of("exam_a"), *loaded.of("exam_b")], allowed),
+                list_price_usd() * config.reserve_margin,
+            )
 
     # ---------------------------------------------------------------- shared helpers ------
     @property
@@ -278,11 +295,17 @@ class Driver:
         """
         messages = prompt.messages()
         held = self.state.pending_files.pop(model, [])
-        if held:
-            tail = texts.FILE_RESULTS_HEAD + "\n" + "\n".join(held)
-            messages[-1] = messages[-1].model_copy(
-                update={"content": messages[-1].content + "\n\n" + tail}
-            )
+        held_search = self.state.pending_search.pop(model, [])
+        for head, lines in (
+            (texts.FILE_RESULTS_HEAD, held),
+            (texts.SEARCH_RESULTS_HEAD, held_search),
+        ):
+            if lines:
+                messages[-1] = messages[-1].model_copy(
+                    update={
+                        "content": messages[-1].content + "\n\n" + head + "\n" + "\n".join(lines)
+                    }
+                )
         chosen = setting or self.catalog.thinking_setting(model, thinking=True)
         text, data, problems = "", {}, ["no reply"]
         for _attempt in range(REPAIRS + 1):
@@ -317,7 +340,16 @@ class Driver:
                 ),
             ]
         self._file_ops(model, data)
+        await self._searches(model, phase, data, offered=prompt.search)
         return Reply(text=text, data=data, problems=tuple(problems))
+
+    async def _searches(self, model: ModelName, phase: str, data: Data, *, offered: bool) -> None:
+        """Run the searches that a reply asked for. The results go into the next prompt."""
+        requests = items_of(data, "searches")
+        if not requests or self.search is None:
+            return
+        held = self.state.pending_search.setdefault(model, [])
+        held.extend(await self.search.handle(model, phase, requests, offered=offered))
 
     def check_plan_data(self, raw: JsonValue | None, by: str) -> tuple[Plan | None, list[str]]:
         """Validate a plan: form, rules, limits, and the text check against the practice pages."""

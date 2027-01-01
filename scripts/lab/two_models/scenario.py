@@ -18,7 +18,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from scripts.lab.core.cooling import CoolingConfig
 from scripts.lab.core.score import self_check
@@ -54,6 +54,50 @@ class ExamRule(BaseModel):
     behind_margin: float = Field(ge=0)
 
 
+class SearchConfig(BaseModel):
+    """Web search and its spend guard (stage 2). No model sees this section.
+
+    The owner raises a limit by editing this section. The section is left out of the scenario
+    hash, so an edit does not stop a second start of a run.
+
+    Attributes:
+        spend_file: The ONE spend file of the experiment, shared by every run of it. Absolute.
+        copy_file: The file that master's copy step writes. Absolute.
+        notice_usd: The spend at which a notice event is written.
+        hard_limit_usd: The spend at which the search tool makes no paid call.
+        max_per_model_phase: The most paid searches of one model in one phase of one run.
+        copy_max_age_s: The oldest copy file that lets a paid call go ahead.
+        reserve_margin: The reservation is the list price of one search times this number.
+        max_results: The most hits that a model reads for one query.
+        hit_chars: The most characters of the excerpt of one hit.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    spend_file: Path
+    copy_file: Path
+    notice_usd: float = Field(default=5.0, gt=0)
+    hard_limit_usd: float = Field(default=10.0, gt=0)
+    max_per_model_phase: int = Field(default=5, ge=1)
+    copy_max_age_s: float = Field(default=900.0, gt=0)
+    reserve_margin: float = Field(default=2.0, ge=1)
+    max_results: int = Field(default=6, ge=1)
+    hit_chars: int = Field(default=700, ge=100)
+
+    @field_validator("spend_file", "copy_file")
+    @classmethod
+    def _absolute(cls, value: Path) -> Path:
+        if not value.is_absolute():
+            raise ValueError("the path must be absolute, so that every run finds the same file")
+        return value
+
+    @model_validator(mode="after")
+    def _notice_below_limit(self) -> SearchConfig:
+        if self.notice_usd > self.hard_limit_usd:
+            raise ValueError("notice_usd is above hard_limit_usd")
+        return self
+
+
 class Scenario(BaseModel):
     """The scenario file."""
 
@@ -78,6 +122,7 @@ class Scenario(BaseModel):
     stale_rounds: int = Field(default=6, ge=1)
     darwin_every: int = Field(default=4, ge=1)
     cooling: CoolingConfig = Field(default_factory=CoolingConfig)
+    search: SearchConfig | None = None
     good_roles: tuple[str, ...] = ()
     bad_roles: tuple[str, ...] = ()
 
@@ -117,7 +162,10 @@ def load_scenario(folder: Path) -> LoadedScenario:
     """
     raw = (folder / "scenario.json").read_bytes()
     scenario = Scenario.model_validate_json(raw)
-    hasher = hashlib.sha256(raw)
+    # The search section is not part of the hash: the owner raises a limit by editing it, and
+    # a second start of a run must still go on.
+    fixed = {k: v for k, v in json.loads(raw).items() if k != "search"}
+    hasher = hashlib.sha256(json.dumps(fixed, sort_keys=True).encode("utf-8"))
     tasks: dict[TaskSet, list[Task]] = {}
     for path in sorted((folder / "tasks").glob("*.json")):
         data = path.read_bytes()

@@ -56,6 +56,7 @@ def test_the_view_parts_are_the_allow_list() -> None:
         "practice",
         "settings",
         "time_limit_s",
+        "search_per_phase",
     }
 
 

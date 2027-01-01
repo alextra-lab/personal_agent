@@ -27,6 +27,7 @@ from scripts.lab.two_models.phases import Driver
 from scripts.lab.two_models.report import write_report
 from scripts.lab.two_models.runner import PlanRunner
 from scripts.lab.two_models.scenario import LoadedScenario, load_scenario
+from scripts.lab.two_models.search import SearchFn
 from scripts.lab.two_models.view import PromptBook, view_parts
 
 log = structlog.get_logger(__name__)
@@ -60,6 +61,7 @@ async def execute(
     dry: bool,
     phase_wait_s: float = 600.0,
     poll_s: float = 5.0,
+    search_fn: SearchFn | None = None,
 ) -> str:
     """Run driver 1 from phase 0 to the report, or go on from where an earlier start stopped.
 
@@ -72,6 +74,8 @@ async def execute(
         dry: Whether the call function is a fake.
         phase_wait_s: How long a phase end waits for the owner.
         poll_s: Seconds between two reads of a control file.
+        search_fn: Runs one paid search. The dry run passes a fake. A scenario with a
+            ``search`` section needs one.
 
     Returns:
         ``stop`` when the owner's ``STOP`` file ended this start, else the reason that
@@ -110,15 +114,17 @@ async def execute(
         )
         caller = Caller(events, control, catalog, call_fn, sleep, cooler=cooler)
         run = Run.assemble(run_dir, events, control, caller, clock)
-        return await _drive(run, loaded, catalog)
+        return await _drive(run, loaded, catalog, search_fn)
     finally:
         events.close()
 
 
-async def _drive(run: Run, loaded: LoadedScenario, catalog: Catalog) -> str:
+async def _drive(
+    run: Run, loaded: LoadedScenario, catalog: Catalog, search_fn: SearchFn | None
+) -> str:
     parts = view_parts(loaded, catalog)
     runner = PlanRunner(run.caller, catalog, PromptBook(parts), run.events, loaded.scenario.speeds)
-    driver = Driver(run, loaded, catalog, parts, runner)
+    driver = Driver(run, loaded, catalog, parts, runner, search_fn)
     try:
         reason = await driver.phases()
         verdicts = await run_exam(driver)

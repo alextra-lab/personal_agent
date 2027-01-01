@@ -42,6 +42,13 @@ PROBE_TOKENS_IN = 8_000
 PROBE_TOKENS_OUT = 2_000
 PROBE_PAGE_LIMIT = 5
 TRIAL_LIMIT = 2
+#: The requests in which a model may search: the discussions of phases 1 and 2. Never phase 0,
+#: never a step of a plan, never the exam (spec section 10).
+SEARCH_PROMPTS = frozenset(
+    {"p1_ideas_plain", "p1_ideas_cues", "p1_exchange", "p2_propose", "p2_critic", "p2_darwin"}
+)
+SEARCH_PHASES = frozenset({"phase1", "phase2"})
+MAX_SEARCHES_PER_REPLY = 2
 
 
 @dataclass(frozen=True)
@@ -51,6 +58,7 @@ class Prompt:
     name: str
     system: str
     user: str
+    search: bool = False
 
     def messages(self) -> list[Message]:
         """Return the chat messages."""
@@ -78,6 +86,7 @@ class ViewParts:
     practice: tuple[Task, ...]
     settings: Mapping[ModelName, tuple[str, ...]]
     time_limit_s: int
+    search_per_phase: int | None = None
 
 
 def _yes_no(flag: bool) -> str:
@@ -126,6 +135,7 @@ def view_parts(loaded: LoadedScenario, catalog: Catalog) -> ViewParts:
         practice=loaded.of("practice"),
         settings={n: catalog.settings(n) for n in MODEL_NAMES},
         time_limit_s=scenario.time_limit_s,
+        search_per_phase=scenario.search.max_per_model_phase if scenario.search else None,
     )
 
 
@@ -207,7 +217,13 @@ class PromptBook:
         return "\n\n".join(p for p in parts if p)
 
     def _prompt(self, name: str, you: ModelName, phase: int, user: str) -> Prompt:
-        return Prompt(name, self._system(you, phase=phase), user)
+        system = self._system(you, phase=phase)
+        search = name in SEARCH_PROMPTS and self._p.search_per_phase is not None
+        if search:
+            system += "\n\n" + texts.SYSTEM_SEARCH.format(
+                per_reply=MAX_SEARCHES_PER_REPLY, limit=self._p.search_per_phase
+            )
+        return Prompt(name, system, user, search=search)
 
     # --- phase 0 ----------------------------------------------------------------------------
     def p0_ask(

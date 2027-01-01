@@ -6,9 +6,10 @@ Run with ``uv run python -m scripts.lab.two_models <command>``.
 * ``check``: load a scenario and run the self-checks of its keys.
 * ``dry-run``: go from phase 0 to the report with a fake call function, and write the events
   that show PAUSE, STOP, HOLD, a note with its author, a refused plan, a refused file path
-  and a second start. It reaches no model server.
-* ``run``: a real run on the model server that ``--server`` names. Stage 1 has no spend and
-  no web search, but a real run still needs the owner's go.
+  and a second start. It reaches no model server and no search provider.
+* ``run``: a real run on the model server that ``--server`` names. A scenario with a
+  ``search`` section makes PAID searches (Exa and Brave) under the spend guard. A real run
+  needs the owner's go.
 """
 
 from __future__ import annotations
@@ -80,6 +81,7 @@ def _real_run(args: argparse.Namespace) -> int:
     from scripts.lab.core.wire import HttpCallFn  # noqa: PLC0415
     from scripts.lab.two_models.app import execute  # noqa: PLC0415
     from scripts.lab.two_models.scenario import load_scenario  # noqa: PLC0415
+    from scripts.lab.two_models.search import provider_search  # noqa: PLC0415
 
     name = load_scenario(args.scenario).scenario.name
     run_dir = args.run_dir or _default_run_dir(name)
@@ -93,6 +95,7 @@ def _real_run(args: argparse.Namespace) -> int:
                 clock=lambda: datetime.now(UTC),
                 dry=False,
                 phase_wait_s=args.phase_wait,
+                search_fn=provider_search,
             )
         )
     print(f"run ended: {reason}. Run folder: {run_dir}")

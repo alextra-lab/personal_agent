@@ -24,6 +24,10 @@ from scripts.lab.core.events import (
     Rested,
     RunEnded,
     RunStarted,
+    SearchIntent,
+    SearchPaid,
+    SearchRefused,
+    SpendNotice,
     Waited,
     read_blob,
     read_events,
@@ -31,7 +35,8 @@ from scripts.lab.core.events import (
 from scripts.lab.two_models.app import ScenarioChanged, execute
 from scripts.lab.two_models.dry import PHASE_WAIT_S, POLL_S, run_scripted_dry, script
 from scripts.lab.two_models.fake import dry_tasks
-from scripts.lab.two_models.view import PROMPT_NAMES
+from scripts.lab.two_models.scenario import ScenarioError, load_scenario
+from scripts.lab.two_models.view import PROMPT_NAMES, SEARCH_PROMPTS
 
 
 @pytest.fixture(scope="module")
@@ -252,3 +257,109 @@ async def test_the_driver_rests_by_the_numbers_of_its_scenario(tmp_path: Path) -
     assert rests and all(r.why == "regular" and r.seconds == 60.0 for r in rests)
     waited = [e for e in events if isinstance(e, Waited) and e.why == "cooling"]
     assert len(waited) == len(rests)
+
+
+# --------------------------------------------------------------------------- stage 2: search
+def test_the_dry_run_searches_with_a_fake_search_and_only_in_phase_1_and_2(
+    dry: tuple[Path, dict[str, object]],
+) -> None:
+    run_dir, summary = dry
+    events = read_events(run_dir)
+    intents = [e for e in events if isinstance(e, SearchIntent)]
+    assert {e.phase for e in intents} == {"phase1", "phase2"}
+    refused = [(e.phase, e.reason) for e in events if isinstance(e, SearchRefused)]
+    assert ("phase0", "not_offered") in refused and ("exam", "not_offered") in refused
+    assert {"cap", "query", "too_many"} <= {reason for _, reason in refused}
+    assert not any(e.phase in ("phase0", "exam") for e in intents)
+    assert summary["first_start"] == "stop" and summary["second_start"] == "final_proposal"
+
+
+def test_each_paid_call_is_an_event_and_the_spend_file_holds_the_same_total(
+    dry: tuple[Path, dict[str, object]],
+) -> None:
+    run_dir, _ = dry
+    events = read_events(run_dir)
+    paid = [e for e in events if isinstance(e, SearchPaid)]
+    assert paid and {e.provider for e in paid} == {"exa", "brave"}
+    assert all(e.model in ("glimmer", "qwen4") and e.query and e.cost_usd > 0 for e in paid)
+    ledger = [
+        json.loads(x) for x in (run_dir / "lab-spend" / "spend.jsonl").read_text().splitlines()
+    ]
+    settled = sum(x["cost_usd"] for x in ledger if x["t"] == "settled")
+    assert settled == pytest.approx(sum(e.cost_usd for e in paid))
+    assert paid[-1].total_usd == pytest.approx(settled)  # nothing open: every intent settled
+    assert [x["t"] for x in ledger].count("intent") == len(
+        [e for e in events if isinstance(e, SearchIntent)]
+    )
+    assert any(isinstance(e, SpendNotice) for e in events)
+
+
+def test_only_the_discussion_prompts_offer_search(dry: tuple[Path, dict[str, object]]) -> None:
+    run_dir, _ = dry
+    calls = [e for e in read_events(run_dir) if isinstance(e, ModelCallDone)]
+    offering = {
+        c.prompt_name
+        for c in calls
+        if "`searches`" in json.loads(read_blob(run_dir, c.prompt_hash))[0]["content"]
+    }
+    assert offering and offering <= SEARCH_PROMPTS
+    assert {"p0_ask", "p0_profile", "p0_handoff", "p1_rank", "p2_final", "p2_stale"}.isdisjoint(
+        offering
+    )
+    for call in calls:
+        if call.prompt_name in ("plan_step", "exam_proposal", "probe_target", "p2_trial_target"):
+            assert call.prompt_name not in offering
+
+
+def test_the_scenario_file_is_not_changed_and_the_hash_ignores_the_search_section(
+    tmp_path: Path,
+) -> None:
+    from scripts.lab.two_models.fake import write_dry_scenario
+
+    folder = tmp_path / "scenario"
+    write_dry_scenario(folder, tmp_path / "spend")
+    before = load_scenario(folder).digest
+    data = json.loads((folder / "scenario.json").read_text())
+    data["search"]["hard_limit_usd"] = 20.0  # the owner raises the limit
+    (folder / "scenario.json").write_text(json.dumps(data))
+    assert load_scenario(folder).digest == before
+    assert load_scenario(folder).scenario.search.hard_limit_usd == 20.0  # type: ignore[union-attr]
+    data["time_limit_s"] += 1
+    (folder / "scenario.json").write_text(json.dumps(data))
+    assert load_scenario(folder).digest != before
+
+
+def test_a_search_section_needs_absolute_paths_and_a_notice_below_the_limit(
+    tmp_path: Path,
+) -> None:
+    from pydantic import ValidationError
+    from scripts.lab.two_models.scenario import SearchConfig
+
+    with pytest.raises(ValidationError):
+        SearchConfig(spend_file=Path("spend.jsonl"), copy_file=tmp_path / "copy")
+    with pytest.raises(ValidationError):
+        SearchConfig(spend_file=tmp_path / "s", copy_file=tmp_path / "c", notice_usd=11.0)
+    config = SearchConfig(spend_file=tmp_path / "s", copy_file=tmp_path / "c")
+    assert (config.notice_usd, config.hard_limit_usd, config.copy_max_age_s) == (5.0, 10.0, 900.0)
+
+
+@pytest.mark.asyncio
+async def test_a_scenario_with_search_and_no_search_function_is_refused(tmp_path: Path) -> None:
+    fake, clock = script(tmp_path, search=True)
+    with pytest.raises(ScenarioError):
+        await execute(
+            tmp_path, tmp_path / "scenario", fake, sleep=clock.sleep, clock=clock, dry=True
+        )
+
+
+def test_the_rendered_prompts_show_search_only_in_the_discussion_prompts(tmp_path: Path) -> None:
+    from scripts.lab.core.wire import Catalog
+    from scripts.lab.two_models.fake import write_dry_scenario
+    from scripts.lab.two_models.view import render_all, view_parts
+
+    write_dry_scenario(tmp_path / "scenario", tmp_path / "spend")
+    parts = view_parts(load_scenario(tmp_path / "scenario"), Catalog())
+    written = render_all(parts, tmp_path / "out")
+    with_search = {p.stem for p in written if "`searches`" in p.read_text()}
+    assert with_search == SEARCH_PROMPTS
+    assert not any("searches" in p.read_text() for p in written if p.stem.startswith("plan_step"))

@@ -7471,6 +7471,11 @@ async def step_init(
                     expansion_result.synthesis_directives,
                 )
                 ctx.synthesis_appended = True  # ADR-0154 D6 (FRE-1512)
+                # FRE-1997 (repair): the helpers are back and their reports are in the request, so
+                # the first call of the main model is a safe point too. Every early exit above (a
+                # Stop, a pause, a composed reply) returned before this line, and a fan-out that
+                # appended no reports (a planner that declined or failed) never reaches it.
+                ctx.midturn_safe_point = True
 
             log.info(
                 "expansion_controller_complete",
@@ -8979,7 +8984,12 @@ async def step_llm_call(
         # FRE-1997 (stage 2): the safe point. The tool results of the last round are in, the notes
         # are delivered, and the request is not built yet. A forced answer and a cite-only retry
         # take nothing.
-        if _safe_point and not (is_synthesizing or cite_only_retry):
+        _may_take = _safe_point and not (is_synthesizing or cite_only_retry)
+        # FRE-1997 (repair): on the first call after the helpers, the block of the turn is not inlined
+        # yet. The inline step targets the newest user message, so a message taken now would become
+        # its target. That call takes after the inline step, below. Every other call is unchanged.
+        _take_after_inline = _may_take and not ctx.turn_context_inlined
+        if _may_take and not _take_after_inline:
             await _take_midturn_messages(ctx, llm_client)
 
         if not is_synthesizing and tool_strategy != ToolCallingStrategy.DISABLED:
@@ -9257,6 +9267,17 @@ async def step_llm_call(
                             content=user_corrections_result(_corrections),
                         ),
                     ]
+
+        if _take_after_inline:
+            # FRE-1997 (repair): the block is in the instruction message now, and the memory,
+            # earlier-result and correction exchanges follow it. The message goes last, as the
+            # newest user message, after a tool result.
+            if _inline_outcome is InlineOutcome.INLINED:
+                await _take_midturn_messages(ctx, llm_client)
+            else:
+                log.info(
+                    "midturn_take_skipped", trace_id=ctx.trace_id, reason="context_not_inlined"
+                )
 
         # Call the unified client's respond()
         # Pass previous_response_id for stateful /v1/responses API

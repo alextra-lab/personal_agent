@@ -8,8 +8,8 @@ the network of the source that you want to test (README, "Hindsight memory trial
 by the source address, and the squid log then shows the same lines with that address.
 
   hindsight  expects 200 for its two vendor hosts, 403 for everything else (the Hermes hosts included)
-  hermes     expects 200 for the seven Hermes hosts (three tool hosts, four model vendors), 403 for the rest
-             (api.voyageai.com included; the OVH host is a Hermes host since FRE-1845)
+  hermes     expects 200 for the six Hermes hosts (three tool hosts, three model vendors), 403 for the rest
+             (api.voyageai.com and, since FRE-2049, the OVH host included)
 """
 
 # print() is used on purpose: this script runs once, in a throwaway container with no structlog, and its printed
@@ -21,15 +21,14 @@ import socket
 import sys
 
 VENDOR = ("oai.endpoints.kepler.ai.cloud.ovh.net", "api.voyageai.com")
-# The three tool hosts, then the four model vendors (FRE-1845). The OVH host is also in VENDOR: Hindsight uses it
-# for the embedder, Hermes for its own provider.
+# The three tool hosts, then the three model vendors (FRE-1845, FRE-2049). The OVH host is in VENDOR only: Hindsight
+# uses it for the embedder, and Hermes has no OVH provider since FRE-2049.
 HERMES = (
     "api.exa.ai",
     "api.search.brave.com",
     "mcp.context7.com",
     "api.anthropic.com",
     "api.openai.com",
-    "oai.endpoints.kepler.ai.cloud.ovh.net",
     "api.scaleway.ai",
 )
 REFUSED = (

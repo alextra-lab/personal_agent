@@ -355,9 +355,9 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.proxy
-    # New tag (FRE-1845): squid.conf is baked in, so a rollback by tag restores the old proxy (0.2: without the four
-    # model vendors; 0.1: without Hindsight too).
-    image: seshat-hermes-proxy:0.3
+    # New tag (FRE-2049): squid.conf is baked in, so a rollback by tag restores the old proxy (0.3: with the OVH
+    # host for Hermes; 0.2: without the four model vendors; 0.1: without Hindsight too).
+    image: seshat-hermes-proxy:0.4
     read_only: true
     tmpfs:
       - /tmp:rw,size=16m

@@ -15,7 +15,7 @@ Command (from `docker/hermes`, README "Compaction window"):
 
     docker run --rm --network none --tmpfs /h:rw,mode=755 -v "$PWD/config.yaml:/seed/config.yaml:ro" \
       -v "$PWD/threshold-probe.py:/threshold-probe.py:ro" -e HERMES_HOME=/h \
-      -e HERMES_ANTHROPIC_KEY=fake -e HERMES_OPENAI_KEY=fake -e HERMES_OVH_KEY=fake -e HERMES_SCALEWAY_KEY=fake \
+      -e HERMES_ANTHROPIC_KEY=fake -e HERMES_OPENAI_KEY=fake -e HERMES_SCALEWAY_KEY=fake \
       --entrypoint /bin/sh <image> \
       -c 'cp /seed/config.yaml /h/config.yaml && cd /opt/hermes && /opt/hermes/.venv/bin/python /threshold-probe.py'
 """

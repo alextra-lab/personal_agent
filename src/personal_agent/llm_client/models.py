@@ -297,9 +297,12 @@ DIALECT_VALUE_DOMAINS: dict[Dialect, dict[str, frozenset[str]]] = {
         "reasoning_effort": frozenset({"none", "low", "medium", "high", "xhigh"})
     },
     # FRE-1680: no off value, because the probe found no off switch. Only `low` is
-    # measured (it cut GLM's reasoning from 26 to 6 tokens). `medium` and `high` are
-    # the OpenAI-standard values and are checked on the deployed path (AC-3).
-    Dialect.SCALEWAY: {"reasoning_effort": frozenset({"low", "medium", "high"})},
+    # measured (it cut GLM's reasoning from 26 to 6 tokens).
+    # FRE-2044 (owner, 2027-01-02): `medium` leaves and `max` enters. Scaleway turns `medium` into `max`
+    # for glm-5.3, and it answers HTTP 400 for `medium` on deepseek-v4.1-flash ("must be low, high,
+    # xhigh, max, or an integer within [1, 100]"). So `medium` is never what it says. `xhigh` is in
+    # that message but no Seshat probe used it, so it is not declarable. A model narrows this domain.
+    Dialect.SCALEWAY: {"reasoning_effort": frozenset({"low", "high", "max"})},
     # FRE-2047: the values of the three Nextbit models, measured on 2027-01-02 (the notes on the
     # ticket). Glimmer and Qwen4 accept any string, even a made-up one. Flash answers HTTP 400 for
     # a made-up value. `max` is not declarable: it gave the same output as `xhigh` on Qwen4. Each

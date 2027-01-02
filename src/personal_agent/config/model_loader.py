@@ -684,16 +684,15 @@ def fallback_is_active() -> bool:
     (the first minutes after a start), an expired ``up`` and a ``degraded`` verdict all read as
     "not down".
     """
-    from personal_agent.config.selection import get_turn_fallback  # noqa: PLC0415
+    from personal_agent.config.selection import (  # noqa: PLC0415
+        get_turn_fallback,
+        local_server_is_down,
+    )
 
     pinned = get_turn_fallback()
     if pinned is not None:
         return pinned
-    from personal_agent.observability.slm_health.cache import (  # noqa: PLC0415
-        verdict_is_confirmed_down,
-    )
-
-    return verdict_is_confirmed_down()
+    return local_server_is_down()
 
 
 def active_fallback_target(role: str, key: str, config: ModelConfig) -> str | None:
@@ -712,9 +711,9 @@ def active_fallback_target(role: str, key: str, config: ModelConfig) -> str | No
     provider = config.providers.get(config.models[target].provider or "")
     if provider is None:
         return None
-    from personal_agent.config import settings  # noqa: PLC0415
+    from personal_agent.config.settings import get_settings  # noqa: PLC0415
 
-    if not provider.has_credential(settings):
+    if not provider.has_credential(get_settings()):
         return None
     return target if fallback_is_active() else None
 

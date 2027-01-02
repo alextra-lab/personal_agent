@@ -17,7 +17,7 @@ through to its existing resolution otherwise.
 from __future__ import annotations
 
 import contextvars
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from types import MappingProxyType
 
 #: Async-safe map of role → selected deployment key for the current turn. Empty
@@ -79,6 +79,33 @@ _turn_fallback: contextvars.ContextVar[bool | None] = contextvars.ContextVar(
 )
 
 
+def _no_verdict() -> bool:
+    """Answer for a process in which the health module is not loaded: no verdict, so not down."""
+    return False
+
+
+#: Reads the confirmed health verdict. ``observability/slm_health/cache.py`` sets it when it is
+#: imported. That module holds the verdict, so before its import no verdict can exist. The
+#: direction matters: an import of it from ``config`` closes an import cycle, and mypy then reads
+#: ``config.settings`` as the module.
+_down_reader: Callable[[], bool] = _no_verdict
+
+
+def set_down_reader(reader: Callable[[], bool]) -> None:
+    """Set the function that tells whether the local model server is confirmed down (FRE-2048).
+
+    Args:
+        reader: The reader of the health verdict.
+    """
+    global _down_reader
+    _down_reader = reader
+
+
+def local_server_is_down() -> bool:
+    """Return whether the local model server is confirmed down, by the live health verdict."""
+    return _down_reader()
+
+
 def pin_turn_fallback(*, down: bool | None = None) -> contextvars.Token[bool | None]:
     """Fix the fallback state for the current async context (FRE-2048).
 
@@ -93,11 +120,7 @@ def pin_turn_fallback(*, down: bool | None = None) -> contextvars.Token[bool | N
         A token for :func:`reset_turn_fallback`.
     """
     if down is None:
-        from personal_agent.observability.slm_health.cache import (  # noqa: PLC0415
-            verdict_is_confirmed_down,
-        )
-
-        down = verdict_is_confirmed_down()
+        down = local_server_is_down()
     return _turn_fallback.set(down)
 
 

@@ -33,6 +33,7 @@ import time
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Literal
 
+from personal_agent.config.selection import set_down_reader
 from personal_agent.observability.slm_health.snapshot import SlmHealthSnapshot
 from personal_agent.telemetry import get_logger
 
@@ -197,6 +198,10 @@ def verdict_is_confirmed_down() -> bool:
         ``True`` only when a ``down`` is stored and the count has reached two.
     """
     return verdict_is_down() and _down_streak >= _CONFIRMING_OBSERVATIONS
+
+
+# The hosted fallback in ``config`` reads the verdict through this (FRE-2048).
+set_down_reader(verdict_is_confirmed_down)
 
 
 def inflight_verdict(

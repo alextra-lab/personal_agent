@@ -263,27 +263,14 @@ class TestAC4RealCatalogEntriesAreBehaviourPreserving:
     ADR-0145 D1 (FRE-1445) deleted the two `-instruct` entries, and FRE-1970 deleted
     `qwen3.8-flash-next`, the entry that carried their presets. The two test methods
     that pinned those presets are gone with it; Qwen4's own modes are pinned in
-    `test_qwen4_thinking_controls.py`.
+    `test_qwen4_thinking_controls.py`. FRE-2049 deleted `qwen3.8-27b-ovh` and `claude_haiku`
+    with the same effect on their two methods.
     """
-
-    def test_qwen38_27b_ovh(self) -> None:
-        """FRE-1441 (ADR-0145 D3b): now declares `medium`, closing the gap the
-        reasoning guard left unwalked — the provider default (xhigh,
-        unrequestable per FRE-1430 F3) no longer applies by omission.
-        """
-        mode = load_model_config(_CATALOG).models["qwen3.8-27b-ovh"].resolve_mode()
-        assert mode.temperature == 1.0
-        assert mode.reasoning_effort == "medium"
 
     def test_claude_sonnet(self) -> None:
         """claude_sonnet's reasoning_effort: high becomes effort: high, same value."""
         mode = load_model_config(_CATALOG).models["claude_sonnet"].resolve_mode()
         assert mode.effort == "high"
-
-    def test_claude_haiku(self) -> None:
-        """No sampler/thinking value was declared before this migration either."""
-        mode = load_model_config(_CATALOG).models["claude_haiku"].resolve_mode()
-        assert mode.model_dump(exclude_none=True) == {}
 
     def test_gpt_5_4_mini(self) -> None:
         """gpt-5.4-mini's temperature and reasoning_effort: none carry over unchanged."""
@@ -405,9 +392,7 @@ class TestEverySelectablePrimaryDeclaresAWorkerMode:
     @pytest.mark.parametrize(
         ("key", "expected"),
         [
-            ("qwen3.8-27b-ovh", {"reasoning_effort": "none"}),
             ("claude_sonnet", {"effort": "low"}),
-            ("claude_haiku", {}),
             ("gpt-5.4-mini", {"reasoning_effort": "none"}),
         ],
     )

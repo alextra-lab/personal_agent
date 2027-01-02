@@ -135,3 +135,23 @@ async def test_existing_session_stale_stored_key_fails_closed_to_default() -> No
 
     assert key == _D  # guardrail fail-closed
     assert provenance == "stored"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored_key", ["qwen3.8-27b-ovh", "claude_sonnet_5_5", "claude_haiku"])
+async def test_existing_session_that_stored_a_model_removed_by_fre2049_runs_on_the_default(
+    stored_key: str,
+) -> None:
+    """FRE-2049 AC-2: the turn path answers the primary default for a removed stored key, no error."""
+    session = SimpleNamespace()
+    with (
+        patch(_SESSIONLOCAL, _sessionlocal_factory(object())),
+        patch(_SESSION_GET, new_callable=AsyncMock, return_value=session),
+        patch(_SELECTION_GET, new_callable=AsyncMock, return_value=stored_key),
+    ):
+        key, provenance = await _resolve_session_selection(
+            str(uuid4()), None, _USER_ID, trace_id="t"
+        )
+
+    assert key == _D
+    assert provenance == "stored"

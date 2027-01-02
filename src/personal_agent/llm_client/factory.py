@@ -275,7 +275,7 @@ def get_llm_client_for_key(model_key: str, *, budget_role: str, mode: str | None
     model key back to its budget lane (FRE-869).
 
     Args:
-        model_key: Key in ``models.yaml`` (e.g. ``"claude_haiku"``,
+        model_key: Key in ``models.yaml`` (e.g. ``"claude_haiku_5_5"``,
             ``"qwen3.5-35b-a3b"``).
         budget_role: Cost-gate budget lane for this client. **Required and
             keyword-only** — it used to default to ``"skill_routing"``, a lane

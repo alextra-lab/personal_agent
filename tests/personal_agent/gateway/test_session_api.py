@@ -573,6 +573,35 @@ def test_get_session_stored_flash_next_selection_opens_on_the_bound_primary() ->
     assert body["selection_provenance"] == "default"
 
 
+@pytest.mark.parametrize("stored_key", ["qwen3.8-27b-ovh", "claude_sonnet_5_5", "claude_haiku"])
+def test_get_session_stored_selection_of_a_model_removed_by_fre2049_opens_on_the_default(
+    stored_key: str,
+) -> None:
+    """FRE-2049 AC-2: a session that stored one of the three removed models still opens.
+
+    The keys are literals: the entries left the catalog, and old session rows still name them.
+    """
+    db_session = AsyncMock()
+    db_session.execute = AsyncMock(return_value=MagicMock(scalar=MagicMock(return_value=0.0)))
+    sid = str(uuid4())
+    session_model = _make_session_model(session_id=sid, execution_profile="cloud")
+
+    with ExitStack() as stack:
+        stack.enter_context(_patched_user_resolver())
+        stack.enter_context(patch(_SESSION_GET, new_callable=AsyncMock, return_value=session_model))
+        stack.enter_context(
+            patch(_SELECTION_GET, new_callable=AsyncMock, return_value=stored_key)
+        )
+        app = _build_app_with_db_factory(db_session)
+        with TestClient(app, raise_server_exceptions=True) as client:
+            resp = client.get(f"/api/v1/sessions/{sid}", headers=_AUTH_HEADERS)
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["primary_selection"] == resolve_role_model_key("primary")
+    assert body["selection_provenance"] == "default"
+
+
 def test_get_session_includes_primary_selection_hydration() -> None:
     """GET /sessions/{id} surfaces the resolved primary selection + provenance."""
     db_session = AsyncMock()

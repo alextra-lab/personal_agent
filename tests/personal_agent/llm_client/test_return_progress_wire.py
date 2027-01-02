@@ -33,6 +33,12 @@ from personal_agent.llm_client.models import (
     ToolCallingStrategy,
 )
 from personal_agent.llm_client.types import ModelRole
+from tests._helpers.dialect_fixtures import (
+    OVH_QWEN_KEY,
+    client_for,
+    ovh_qwen_definition,
+    catalog_with_fixture_entries,
+)
 from tests._helpers.litellm_capability import pinned_litellm_capabilities
 from tests._helpers.trace import make_test_ctx
 
@@ -145,7 +151,6 @@ class TestNoOtherDialectIsAffected:
         [
             ("gpt-5.4-mini", _OPENAI_REPLY),  # openai_gpt5, OpenAI SDK route
             ("claude_sonnet", _ANTHROPIC_REPLY),  # anthropic_adaptive, AsyncHTTPHandler route
-            ("qwen3.8-27b-ovh", _OPENAI_REPLY),  # ovh_qwen
         ],
     )
     async def test_the_cloud_body_has_no_return_progress(
@@ -155,6 +160,24 @@ class TestNoOtherDialectIsAffected:
         client = get_llm_client_for_key(model_key, budget_role="captains_log")
         with ExitStack() as stack:
             for p in [*_side_effect_patches(), *_transport_patches(seen, reply)]:
+                stack.enter_context(p)
+            await client.respond(
+                role=ModelRole.SESSION_SUMMARY,
+                messages=[{"role": "user", "content": "go"}],
+                trace_ctx=make_test_ctx("fre1488"),
+            )
+
+        assert seen, "no request reached the transport — the test proves nothing"
+        _assert_field_absent(seen[0])
+
+    @pytest.mark.asyncio
+    async def test_the_ovh_qwen_body_has_no_return_progress(self) -> None:
+        """The ``ovh_qwen`` route (FRE-2049: a fixture deployment; the catalog lost its entry)."""
+        seen: list[dict[str, Any]] = []
+        client = client_for(ovh_qwen_definition(), OVH_QWEN_KEY)
+        with ExitStack() as stack:
+            stack.enter_context(catalog_with_fixture_entries())
+            for p in [*_side_effect_patches(), *_transport_patches(seen, _OPENAI_REPLY)]:
                 stack.enter_context(p)
             await client.respond(
                 role=ModelRole.SESSION_SUMMARY,

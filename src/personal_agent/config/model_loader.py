@@ -1186,7 +1186,7 @@ def resolve_active_attribution(
 # deployed config file — so the startup guard checks these specific roles,
 # not merely "some model is vision-capable".
 #: Names expected to be vision-capable on the deployed config. A mix of ROLES
-#: (primary, sub_agent) and DEPLOYMENT keys (claude_sonnet, claude_haiku) —
+#: (primary, sub_agent) and DEPLOYMENT keys (claude_sonnet, claude_haiku_5_5) —
 #: resolve_role_target handles both, since a name with no binding falls back to
 #: a direct key lookup. A raw models[...] lookup would warn about the roles on
 #: every boot now that ADR-0121 keys the catalog by model.
@@ -1194,7 +1194,7 @@ _EXPECTED_VISION_ROLES: tuple[str, ...] = (
     "primary",
     "sub_agent",
     "claude_sonnet",
-    "claude_haiku",
+    "claude_haiku_5_5",
 )
 
 

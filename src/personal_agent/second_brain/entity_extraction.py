@@ -55,9 +55,11 @@ class ExtractionUnavailable(Exception):
 
 
 #: HTTP statuses of a tunnel or router with no origin behind it (bad gateway, service unavailable,
-#: gateway timeout, and the 52x family of the tunnel). A plain 500 is not among them: a request that
-#: crashes the server is a fault of the capture, and it must reach the counted fallback.
-_NO_ORIGIN_STATUSES = frozenset({502, 503, 504, *range(520, 530)})
+#: gateway timeout, the 520 to 529 family of the tunnel edge, and 530: the edge answers 530, with
+#: error 1033 in the body, when the tunnel has no connector, that is when the Mac is off; FRE-2041).
+#: A plain 500 is not among them: a request that crashes the server is a fault of the capture, and
+#: it must reach the counted fallback.
+_NO_ORIGIN_STATUSES = frozenset({502, 503, 504, *range(520, 531)})
 
 
 def _is_server_unavailable(exc: Exception) -> bool:

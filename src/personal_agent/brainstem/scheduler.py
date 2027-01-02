@@ -42,6 +42,13 @@ settings = get_settings()
 #: Short against the quiet time of one minute: the facts arrive at most this long after it.
 _LOCAL_JOB_TICK_SECONDS = 15.0
 
+#: How far back a consolidation pass reads captures (FRE-2041). A local model server that is off
+#: for days leaves the captures of those days open (no Turn); the pass must still reach the oldest
+#: one when the server is back. The window costs one file stat per capture and one Turn-id query
+#: per 500 captures (``SecondBrainConsolidator._unconsolidated_captures``); a file is parsed only
+#: when no Turn holds its id.
+_CONSOLIDATION_LOOKBACK_DAYS = 30
+
 
 def _parse_graph_timestamp(value: object) -> datetime | None:
     """Coerce a Neo4j-returned timestamp to an aware ``datetime``.
@@ -1312,9 +1319,10 @@ class BrainstemScheduler:
                     else (lambda: not self.chat_is_quiet())
                 )
 
-            # Consolidate recent captures (last 7 days, up to ``limit`` captures)
+            # Consolidate recent captures (up to ``limit``, from the last
+            # ``_CONSOLIDATION_LOOKBACK_DAYS`` days)
             result = await self.consolidator.consolidate_recent_captures(
-                days=7,
+                days=_CONSOLIDATION_LOOKBACK_DAYS,
                 limit=limit,
                 should_pause=should_pause,
                 should_stop=should_stop,

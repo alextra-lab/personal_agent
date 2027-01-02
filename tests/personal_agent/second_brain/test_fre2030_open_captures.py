@@ -191,3 +191,54 @@ class TestACaptureStaysOpenWhileTheServerIsDown:
 
         assert result["turns_created"] == 1
         assert record.await_args.kwargs["outcome"] == "extraction_capped"
+
+
+class TestAnHttp530FromTheTunnelLeavesTheCaptureOpen:
+    """FRE-2041: the whole path, from the HTTP answer to the scheduler wait.
+
+    The address of the model server answers 530 while the Mac is off. The test drives the real
+    client and the real error mapping, and stubs only the HTTP transport and the stores.
+    """
+
+    @pytest.mark.asyncio
+    async def test_a_530_is_no_attempt_no_stub_turn_and_a_wait_of_the_outage(self) -> None:
+        """No attempt row, no Turn, the pass ends, and the scheduler waits before the next call."""
+        import httpx
+        from tests.personal_agent.llm_client.wire_harness import wire_env
+
+        from personal_agent.brainstem.scheduler import BrainstemScheduler
+        from personal_agent.config import settings
+        from personal_agent.config.model_loader import load_model_config
+
+        async def answer_530(_self: Any, request: httpx.Request) -> httpx.Response:
+            return httpx.Response(530, text="error code: 1033", request=request)
+
+        catalog = load_model_config()
+        model_id = catalog.models[catalog.roles["entity_extraction"].deployment].id
+        memory_service = _memory_service()
+        consolidator = SecondBrainConsolidator(memory_service=memory_service)
+        captures = [_capture(1), _capture(2)]
+        record = AsyncMock()
+        with (
+            patch(f"{_CAPTURE_MODULE}.read_captures", return_value=captures),
+            patch(f"{_CAPTURE_MODULE}.previous_attempt_count", AsyncMock(return_value=4)),
+            patch(f"{_CAPTURE_MODULE}.record_consolidation_attempt", record),
+            patch.object(settings, "llm_max_retries", 0),
+            wire_env(catalog, [], model_id),
+            patch.object(httpx.AsyncHTTPTransport, "handle_async_request", answer_530),
+        ):
+            result = await consolidator.consolidate_recent_captures(days=30)
+
+        # Four earlier counted attempts: a counted 530 would have been the fifth and a stub Turn.
+        record.assert_not_awaited()
+        memory_service.create_conversation.assert_not_awaited()
+        assert result["turns_created"] == 0
+        assert result["server_unavailable"] is True
+        assert result["captures_left_open"] == 1  # the second capture got no call
+
+        scheduler = BrainstemScheduler()
+        scheduler._note_local_pass(result, limit=50, trace_id="t-fre2041")
+        assert scheduler._memory_retry_not_before is not None
+        wait = (scheduler._memory_retry_not_before - datetime.now(timezone.utc)).total_seconds()
+        assert wait == pytest.approx(settings.second_brain_local_retry_seconds, abs=5)
+        assert scheduler._memory_work_pending is True

@@ -945,6 +945,17 @@ class ModelDefinition(BaseModel):
             "USD cost per output token (ADR-0101 §8b / FRE-691). See input_cost_per_token."
         ),
     )
+    cached_input_cost_per_token: float | None = Field(
+        default=None,
+        ge=0.0,
+        description=(
+            "USD cost per input token that the vendor read from its prompt cache (FRE-2047). "
+            "Registered into litellm as cache_read_input_token_cost, so a response that reports "
+            "prompt_tokens_details.cached_tokens is priced at this rate for those tokens. None = "
+            "litellm prices cached tokens by its own map (and at the full input rate when the map "
+            "holds none). Needs input_cost_per_token and may not be above it."
+        ),
+    )
     input_cost_per_token_eur: float | None = Field(
         default=None,
         ge=0.0,
@@ -1019,6 +1030,27 @@ class ModelDefinition(BaseModel):
                     f"config/fx/eur_usd.yaml ({usd}); write the EUR price only"
                 )
             setattr(self, usd_field, usd)
+        return self
+
+    @model_validator(mode="after")
+    def _cached_price_is_not_above_the_input_price(self) -> "ModelDefinition":
+        """A cached input price needs the input price and may not be above it (FRE-2047).
+
+        Returns:
+            This definition, unchanged.
+
+        Raises:
+            ValueError: If the cached price is set without an input price, or is above it.
+        """
+        if self.cached_input_cost_per_token is None:
+            return self
+        if self.input_cost_per_token is None:
+            raise ValueError("cached_input_cost_per_token needs input_cost_per_token")
+        if self.cached_input_cost_per_token > self.input_cost_per_token:
+            raise ValueError(
+                f"cached_input_cost_per_token {self.cached_input_cost_per_token} is above "
+                f"input_cost_per_token {self.input_cost_per_token}"
+            )
         return self
 
     @model_validator(mode="after")

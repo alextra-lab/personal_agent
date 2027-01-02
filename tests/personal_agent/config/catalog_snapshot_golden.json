@@ -267,6 +267,7 @@
       "output_cost_per_token": 1e-05
     },
     "openai/deepseek:v4.1-flash": {
+      "cache_read_input_token_cost": 4e-09,
       "input_cost_per_token": 2.1e-07,
       "litellm_provider": "openai",
       "mode": "chat",
@@ -291,12 +292,14 @@
       "output_cost_per_token": 1e-05
     },
     "openai/muse:glimmer-1.5": {
+      "cache_read_input_token_cost": 3.6e-08,
       "input_cost_per_token": 2.7e-07,
       "litellm_provider": "openai",
       "mode": "chat",
       "output_cost_per_token": 1.08e-06
     },
     "openai/qwen:4-35b": {
+      "cache_read_input_token_cost": 3e-09,
       "input_cost_per_token": 6e-08,
       "litellm_provider": "openai",
       "mode": "chat",

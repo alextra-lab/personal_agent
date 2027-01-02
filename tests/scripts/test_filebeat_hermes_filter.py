@@ -120,6 +120,8 @@ SECRET_SEEDS: list[tuple[str, str, list[str]]] = [
 # and the guard must not drop it.
 KEPT_LINES: list[tuple[str, str]] = [
     ("trace id", f"done trace_id={UUID} in 5 ms"),
+    # FRE-2047: a column that is a primary key is not a `pk_` key (the tail is under 24 characters).
+    ("primary key column", "select pk_id, pk_users from accounts"),
     ("session id", "agent run session=20261214_100000_abcd1234 finished"),
     (
         "turn id",

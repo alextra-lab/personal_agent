@@ -639,8 +639,8 @@ models:
   #     beside `tools` gave text and no tool call (so the synthesis call keeps its tools).
   #   - The answer carries `usage.prompt_tokens_details.cached_tokens`. A repeat of a 5,000-token
   #     prompt read 91 to 98 percent of it from the cache.
-  #   - The cached input price (USD 0.036, 0.003 and 0.004 per 1M) is NOT modelled: the catalog
-  #     has no field for it, so a cached token bills here at the full input price.
+  #   - The cached input price (USD 0.036, 0.003 and 0.004 per 1M) is `cached_input_cost_per_token`.
+  #     litellm prices the cached tokens of a response at that rate (cache_read_input_token_cost).
   #   - A wrong key answers HTTP 401 (no `pk_` prefix) or 403 ("Invalid or inactive API key").
   #     The answer of an empty credit was not measured; the client maps 401, 402 and 403.
   #
@@ -661,7 +661,8 @@ models:
     max_concurrency: 10
     default_timeout: 180
     max_timeout: 180
-    input_cost_per_token: 0.00000027      # USD 0.27/MTok (cached input USD 0.036 is not modelled)
+    input_cost_per_token: 0.00000027      # USD 0.27/MTok
+    cached_input_cost_per_token: 0.000000036   # USD 0.036/MTok (the cache read, FRE-2047)
     output_cost_per_token: 0.00000108     # USD 1.08/MTok
     # `none` is not declarable: it does not switch the reasoning off on this model.
     reasoning_effort_domain: [low, medium, high]
@@ -699,7 +700,8 @@ models:
     max_concurrency: 10
     default_timeout: 180
     max_timeout: 180
-    input_cost_per_token: 0.00000006      # USD 0.06/MTok (cached input USD 0.003 is not modelled)
+    input_cost_per_token: 0.00000006      # USD 0.06/MTok
+    cached_input_cost_per_token: 0.000000003   # USD 0.003/MTok (the cache read, FRE-2047)
     output_cost_per_token: 0.00000035     # USD 0.35/MTok
     # The same four efforts as the Mac entry, with `none` for thinking off. `medium` is left out:
     # the Mac server answers HTTP 500 for it, and the two entries should take the same modes.
@@ -723,6 +725,14 @@ models:
         reasoning_effort: xhigh
         temperature: 1.0
         top_p: 0.95
+      # FRE-1928: the mode the artifact builder asks for, as on the Mac entry. In `default` (effort
+      # high) a page build spent its whole 16,384 tokens on reasoning and stopped with no </html>.
+      # Effort low keeps the reasoning short. The Mac entry adds `thinking_budget_tokens`; this
+      # dialect has no such lever (none was measured at Nextbit), so the effort is the only bound.
+      builder:
+        reasoning_effort: low
+        temperature: 1.0
+        top_p: 0.95
     supports_function_calling: true
     tool_calling_strategy: "native"
     supports_vision: false                # the model list says text in, text out
@@ -739,7 +749,8 @@ models:
     max_concurrency: 10
     default_timeout: 180
     max_timeout: 180
-    input_cost_per_token: 0.00000021      # USD 0.21/MTok (cached input USD 0.004 is not modelled)
+    input_cost_per_token: 0.00000021      # USD 0.21/MTok
+    cached_input_cost_per_token: 0.000000004   # USD 0.004/MTok (the cache read, FRE-2047)
     output_cost_per_token: 0.00000084     # USD 0.84/MTok
     # Unlike Scaleway, this address takes `medium`. `xhigh` and `max` were also accepted and are
     # left out: the modes do not use them. A made-up value answers HTTP 400 here.

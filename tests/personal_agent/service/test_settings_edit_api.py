@@ -49,6 +49,7 @@ from personal_agent.config.setting_overrides import (
 )
 from personal_agent.config.settings import AppConfig
 from personal_agent.cost_gate import BudgetConfig, BudgetConfigError, CapEntry, CostGate
+from personal_agent.llm_client.models import litellm_model_string
 from personal_agent.llm_client.pricing import register_model_pricing
 from personal_agent.orchestrator.executor import _resolve_max_iterations
 from personal_agent.service import owner_ntfy, settings_edit
@@ -735,7 +736,7 @@ def _priced_deployment() -> str:
 def _table_price(key: str) -> float:
     """Read the cost table with the lookup of ``estimate_reservation_for_call``."""
     model = file_model_config().models[key]
-    litellm_model = f"{model.provider}/{model.id}"
+    litellm_model = litellm_model_string(model.provider or "", model.id)
     entry = litellm.model_cost.get(litellm_model) or litellm.model_cost.get(model.id)
     assert entry is not None
     price: float = entry["input_cost_per_token"]
@@ -783,6 +784,76 @@ def test_fre1733_a_price_edit_reaches_the_cost_table_and_clear_restores(
     _client().delete(_URL, params={"parameter": f"deployment.{key}"})
 
     assert _table_price(key) == file_price
+
+
+_NEXTBIT_KEYS = ("muse-glimmer-1.5-nextbit", "qwen4-35b-nextbit", "deepseek-v4.1-flash-nextbit")
+
+
+def _table_entry(key: str) -> dict[str, float]:
+    model = file_model_config().models[key]
+    entry: dict[str, float] = litellm.model_cost[
+        litellm_model_string(model.provider or "", model.id)
+    ]
+    return entry
+
+
+@pytest.mark.parametrize("key", _NEXTBIT_KEYS)
+def test_fre2047_a_price_edit_of_a_nextbit_entry_reaches_the_cost_table_cached_price_included(
+    store: _Store, cost_table: None, key: str
+) -> None:
+    """Nextbit registers as `openai/<id>`; the input, output and cached prices all follow an edit."""
+    file_model = file_model_config().models[key]
+    assert file_model.input_cost_per_token and file_model.cached_input_cost_per_token
+    register_model_pricing(file_model_config())
+    assert _table_entry(key)["input_cost_per_token"] == file_model.input_cost_per_token
+    assert (
+        _table_entry(key)["cache_read_input_token_cost"] == file_model.cached_input_cost_per_token
+    )
+
+    new_input = file_model.input_cost_per_token * 3
+    new_cached = file_model.cached_input_cost_per_token * 3
+    resp = _client().put(
+        _URL,
+        json={
+            "parameter": f"deployment.{key}",
+            "value": {"input_cost_per_token": new_input, "cached_input_cost_per_token": new_cached},
+        },
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert _table_entry(key)["input_cost_per_token"] == new_input
+    assert _table_entry(key)["cache_read_input_token_cost"] == new_cached
+
+    _client().delete(_URL, params={"parameter": f"deployment.{key}"})
+
+    assert _table_entry(key)["input_cost_per_token"] == file_model.input_cost_per_token
+    assert (
+        _table_entry(key)["cache_read_input_token_cost"] == file_model.cached_input_cost_per_token
+    )
+
+
+def test_fre2047_the_menu_row_of_a_nextbit_entry_holds_the_cached_price(store: _Store) -> None:
+    key = _NEXTBIT_KEYS[0]
+    fields = file_deployment_fields(key)
+    assert isinstance(fields, dict)
+    assert fields["cached_input_cost_per_token"] == (
+        file_model_config().models[key].cached_input_cost_per_token
+    )
+
+
+def test_fre2047_an_input_price_below_the_cached_price_is_not_stored(store: _Store) -> None:
+    key = _NEXTBIT_KEYS[0]
+    cached = file_model_config().models[key].cached_input_cost_per_token
+    assert cached is not None
+
+    resp = _client().put(
+        _URL, json={"parameter": f"deployment.{key}", "value": {"input_cost_per_token": cached / 2}}
+    )
+
+    assert resp.status_code >= 400, resp.text
+    assert load_model_config().models[key].input_cost_per_token == (
+        file_model_config().models[key].input_cost_per_token
+    )
 
 
 def test_fre1927_an_eur_price_edit_reaches_the_cost_table_and_clear_restores(

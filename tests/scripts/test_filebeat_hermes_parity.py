@@ -75,6 +75,8 @@ SUFFIXED_SAMPLES: dict[str, str] = {
     "credential_assignment": "DB_PASSWORD_FOR_THE_REPLICA_OF_PROD=hunter2hunter2",
     "credential_pair": '{"api_key_for_prod": "Zq8rT5vX2mK9pL4wN7"}',
     "credential_pair (token)": '{"token_for_prod": "Zq8rT5vX2mK9pL4wN7"}',
+    # FRE-2047: a key with `pk_` and an underscore. Invented value, assembled here.
+    "api_key (pk_)": "client key " + _shaped("pk_", "0EXAMPLE0example0EXAMPLE0example0"),
 }
 
 

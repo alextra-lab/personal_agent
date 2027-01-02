@@ -72,12 +72,22 @@ _PROVIDER = {_GLIMMER: "nextbit", _QWEN: "nextbit", _FLASH: "nextbit_general"}
 _WIRE_ID = {_GLIMMER: "muse:glimmer-1.5", _QWEN: "qwen:4-35b", _FLASH: "deepseek:v4.1-flash"}
 
 #: USD per million tokens (input, cached input, output) that the public model list of each address
-#: reports (2027-01-02). The cached price is NOT modelled by the catalog.
+#: reports (2027-01-02).
 _LIST_PRICES: dict[str, tuple[Decimal, Decimal, Decimal]] = {
     _GLIMMER: (Decimal("0.27"), Decimal("0.036"), Decimal("1.08")),
     _QWEN: (Decimal("0.06"), Decimal("0.003"), Decimal("0.35")),
     _FLASH: (Decimal("0.21"), Decimal("0.004"), Decimal("0.84")),
 }
+
+
+def _expected_cost(input_price: Decimal, cached_price: Decimal, output_price: Decimal) -> Decimal:
+    """USD for the canned reply: uncached input, cached input and output, prices per 1M tokens."""
+    uncached = _PROMPT_TOKENS - _CACHED_TOKENS
+    total = (
+        uncached * input_price + _CACHED_TOKENS * cached_price + _COMPLETION_TOKENS * output_price
+    )
+    return total / Decimal(1_000_000)
+
 
 _PROMPT_TOKENS = 1_000
 _COMPLETION_TOKENS = 200
@@ -144,13 +154,14 @@ class TestCatalogEntries:
         assert "8-bit (fp8)" in summary
 
     @pytest.mark.parametrize("key", _NEW_KEYS)
-    def test_the_prices_are_the_ones_the_address_reports_and_the_cached_price_is_not_modelled(
+    def test_the_prices_are_the_ones_the_address_reports_cached_input_included(
         self, key: str
     ) -> None:
         definition = load_model_config().models[key]
-        in_price, _cached, out_price = _LIST_PRICES[key]
+        in_price, cached_price, out_price = _LIST_PRICES[key]
         assert Decimal(str(definition.input_cost_per_token)) * 1_000_000 == in_price
         assert Decimal(str(definition.output_cost_per_token)) * 1_000_000 == out_price
+        assert Decimal(str(definition.cached_input_cost_per_token)) * 1_000_000 == cached_price
 
     @pytest.mark.parametrize("key", _NEW_KEYS)
     def test_the_role_timeout_is_capped_like_the_other_cloud_picker_entries(self, key: str) -> None:
@@ -194,6 +205,19 @@ class TestModes:
         models = load_model_config().models
         assert models[_FLASH].resolve_mode(mode).reasoning_effort == effort
         assert models["deepseek-v4.1-flash-scaleway"].resolve_mode(mode).reasoning_effort == effort
+
+    def test_qwen_builds_a_page_at_effort_low_as_the_mac_entry_does(self) -> None:
+        """FRE-1928: a page build at effort high spends its tokens on reasoning and is cut off."""
+        from personal_agent.orchestrator.constraint_options import artifact_builder_mode
+
+        models = load_model_config().models
+        assert artifact_builder_mode(models[_QWEN]) == "builder"
+        assert models[_QWEN].resolve_mode("builder").reasoning_effort == "low"
+        assert models["qwen4-35b-a3b"].resolve_mode("builder").reasoning_effort == "low"
+        # The Mac Glimmer entry has no builder mode, so the Nextbit one has none either.
+        assert "builder" not in models["muse-glimmer-1.5"].modes
+        assert artifact_builder_mode(models[_GLIMMER]) is None
+        assert artifact_builder_mode(models[_FLASH]) is None
 
     def test_the_efforts_of_each_model_are_narrowed_to_what_was_measured(self) -> None:
         models = load_model_config().models
@@ -630,27 +654,30 @@ class TestDispatch:
 class TestCost:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("key", _NEW_KEYS)
-    async def test_the_ledger_and_the_event_name_nextbit_and_the_cost_follows_the_input_price(
+    async def test_the_ledger_and_the_event_name_nextbit_and_the_cost_prices_cached_input(
         self, key: str, _caught: list[_Sent]
     ) -> None:
-        """AC-2 and AC-3: the row and the event name the provider. The cost uses the listed prices.
+        """AC-2 and AC-3: the row and the event name the provider. Cached tokens cost the cache rate.
 
-        KNOWN GAP (reported on the ticket): the catalog has no cached-input price, so the cached
-        part of the prompt is billed at the full input price. The ledger therefore OVERCOUNTS by
-        ``cached * (input - cached_input)``, about 0.234 USD per million cached tokens on Glimmer.
-        The day the catalog models the cached price, change ``expected`` below to subtract that.
+        The reply reports 1,000 prompt tokens, 640 of them read from the cache. The expected cost
+        takes 360 tokens at the input price, 640 at the cached price and 200 at the output price.
         """
         _, tracker, completed = await _respond(key)
 
         tracker.record_api_call.assert_awaited_once()
         row = tracker.record_api_call.await_args.kwargs
-        in_price, _cached_price, out_price = _LIST_PRICES[key]
-        expected = (_PROMPT_TOKENS * in_price + _COMPLETION_TOKENS * out_price) / Decimal(1_000_000)
+        in_price, cached_price, out_price = _LIST_PRICES[key]
+        expected = _expected_cost(in_price, cached_price, out_price)
+        full_input = (_PROMPT_TOKENS * in_price + _COMPLETION_TOKENS * out_price) / Decimal(
+            1_000_000
+        )
+        assert expected < full_input  # the test can tell the two prices apart
         provider = _PROVIDER[key]
         assert row["provider"] == provider
         assert row["model"] == f"{provider}/{_WIRE_ID[key]}"
         assert row["cost_usd"] > 0
         assert Decimal(str(row["cost_usd"])) == pytest.approx(expected, abs=Decimal("0.000001"))
+        assert Decimal(str(row["cost_usd"])) != pytest.approx(full_input, abs=Decimal("0.000001"))
         assert row["input_tokens"] == _PROMPT_TOKENS
         assert row["output_tokens"] == _COMPLETION_TOKENS
         assert row["cache_read_input_tokens"] == _CACHED_TOKENS
@@ -660,6 +687,100 @@ class TestCost:
         assert event["model"] == f"{provider}/{_WIRE_ID[key]}"
         assert event["cache_read_tokens"] == _CACHED_TOKENS
         assert event["input_tokens"] == _PROMPT_TOKENS
+
+    @pytest.mark.parametrize("key", _NEW_KEYS)
+    def test_a_streamed_reply_is_priced_the_same_way(self, key: str) -> None:
+        """The SDK builds the response from SSE chunks; the cached tokens of the usage chunk count."""
+        import asyncio
+
+        from personal_agent.llm_client.cost_estimator import actual_cost_for_response
+
+        register_model_pricing(load_model_config())
+        wire_id = _WIRE_ID[key]
+        base = {"id": "c1", "object": "chat.completion.chunk", "created": 1, "model": wire_id}
+        chunks = [
+            {**base, "choices": [{"index": 0, "delta": {"role": "assistant", "content": "Lyon"}}]},
+            {
+                **base,
+                "choices": [
+                    {"index": 0, "delta": {"content": " is sunny."}, "finish_reason": "stop"}
+                ],
+            },
+            {
+                **base,
+                "choices": [],
+                "usage": {
+                    "prompt_tokens": _PROMPT_TOKENS,
+                    "completion_tokens": _COMPLETION_TOKENS,
+                    "total_tokens": _PROMPT_TOKENS + _COMPLETION_TOKENS,
+                    "prompt_tokens_details": {"cached_tokens": _CACHED_TOKENS},
+                },
+            },
+        ]
+        sse = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
+
+        async def _fake_send(
+            self: httpx.AsyncClient, request: httpx.Request, **kwargs: Any
+        ) -> httpx.Response:
+            headers = {"content-type": "text/event-stream"}
+            return httpx.Response(200, content=sse.encode(), headers=headers, request=request)
+
+        async def _stream() -> Any:
+            messages = [{"role": "user", "content": "hi"}]
+            stream = await litellm.acompletion(
+                model=litellm_model_string(_PROVIDER[key], wire_id),
+                api_base="https://nextbit.example.invalid/v1",
+                api_key=_SECRET,
+                messages=messages,
+                stream=True,
+                stream_options={"include_usage": True},
+            )
+            return litellm.stream_chunk_builder([c async for c in stream], messages=messages)
+
+        with patch.object(httpx.AsyncClient, "send", _fake_send):
+            response = asyncio.run(_stream())
+
+        in_price, cached_price, out_price = _LIST_PRICES[key]
+        cost = actual_cost_for_response(
+            response=response, model=litellm_model_string(_PROVIDER[key], wire_id)
+        )
+        assert cost == pytest.approx(
+            _expected_cost(in_price, cached_price, out_price), abs=Decimal("0.000001")
+        )
+
+    @pytest.mark.parametrize("key", _NEW_KEYS)
+    def test_the_registered_cached_price_is_the_catalog_price(self, key: str) -> None:
+        register_model_pricing(load_model_config())
+        record = litellm.model_cost[litellm_model_string(_PROVIDER[key], _WIRE_ID[key])]
+        _, cached_price, _ = _LIST_PRICES[key]
+        assert Decimal(str(record["cache_read_input_token_cost"])) * 1_000_000 == cached_price
+
+    def test_a_model_without_the_field_registers_no_cache_rate(self) -> None:
+        """Every other model stays as it was: no `cache_read_input_token_cost` key is added."""
+        config = load_model_config()
+        without = [
+            k
+            for k, m in config.models.items()
+            if m.input_cost_per_token is not None and m.cached_input_cost_per_token is None
+        ]
+        assert "deepseek-v4.1-flash-scaleway" in without
+        register_model_pricing(config)
+        record = litellm.model_cost["scaleway/deepseek-v4.1-flash-1214"]
+        assert record.get("cache_read_input_token_cost") in (None, 0, 0.0)
+
+    def test_a_cached_price_above_the_input_price_is_refused(self) -> None:
+        data = _config_dict()
+        data["models"][_GLIMMER]["cached_input_cost_per_token"] = (
+            data["models"][_GLIMMER]["input_cost_per_token"] * 2
+        )
+        with pytest.raises(ValidationError, match="is above input_cost_per_token"):
+            ModelConfig.model_validate(data)
+
+    def test_a_cached_price_without_an_input_price_is_refused(self) -> None:
+        data = _config_dict()
+        del data["models"][_GLIMMER]["input_cost_per_token"]
+        with pytest.raises(ValidationError, match="needs input_cost_per_token"):
+            ModelConfig.model_validate(data)
 
     @pytest.mark.parametrize("key", _NEW_KEYS)
     def test_the_registered_price_is_keyed_by_the_dispatch_string(self, key: str) -> None:
@@ -710,6 +831,33 @@ class TestRefusedKey:
         assert classified.actions == ("stop",)
         text = f"{classified.reason} {classified.next_step} {error}"
         assert _SECRET not in text and "nextbit256" not in text
+
+    @pytest.mark.parametrize("snapshot_status", ["down", "degraded"])
+    def test_the_reason_of_the_local_server_is_not_added_to_a_refused_key(
+        self, snapshot_status: str
+    ) -> None:
+        """With the Mac server down, a Nextbit refusal must not read "SLM unreachable"."""
+        import personal_agent.observability.slm_health.cache as cache_mod
+        from personal_agent.llm_client.types import LLMTimeout
+        from personal_agent.orchestrator.executor import _with_slm_health_hint
+
+        snap = MagicMock()
+        snap.status = snapshot_status
+        snap.degrade_reason.return_value = "SLM unreachable"
+        snap.observed_monotonic = __import__("time").monotonic()
+        ctx = MagicMock(trace_id="t-fre2047", session_id=_SESSION_ID)
+        cache_mod._cached_snapshot = snap
+        try:
+            refused = classify_error(LLMProviderAccountError("Nextbit", 403))
+            assert _with_slm_health_hint(LLMProviderAccountError("Nextbit", 403), refused, ctx) == (
+                refused
+            )
+            # The hint still works for a failure of the local server.
+            timeout = classify_error(LLMTimeout("timed out"))
+            hinted = _with_slm_health_hint(LLMTimeout("timed out"), timeout, ctx)
+            assert "[SLM unreachable]" in hinted.reason
+        finally:
+            cache_mod._cached_snapshot = None
 
     @pytest.mark.asyncio
     async def test_a_server_error_stays_a_generic_client_error(self, _refused: list[_Sent]) -> None:

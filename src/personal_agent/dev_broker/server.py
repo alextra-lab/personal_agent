@@ -35,7 +35,7 @@ from personal_agent.dev_broker.overrides import BROKER_OVERRIDES_VIEW, PriceOver
 from personal_agent.dev_broker.relay import build_control_app, resolve_ipv4
 from personal_agent.dev_broker.telemetry import BrokerEventFilter
 from personal_agent.exceptions import BrokerStartupError
-from personal_agent.llm_client.models import ModelConfig, Placement
+from personal_agent.llm_client.models import ModelConfig, Placement, litellm_model_string
 from personal_agent.llm_client.pricing import price_map_entry
 from personal_agent.security import DomainGuard, GuardMode
 
@@ -205,7 +205,7 @@ def check_price_map(config: BrokerConfig, model_config: ModelConfig) -> None:
         model = model_config.models.get(key)
         if model is None:
             raise BrokerStartupError(f"the broker's model {key!r} is not in the model catalog")
-        for map_key in (model.id, f"{model.provider}/{model.id}"):
+        for map_key in (model.id, litellm_model_string(model.provider or "", model.id)):
             entry = price_map_entry(map_key)
             if entry is not None and entry.get("tiered_pricing") and key not in tiered:
                 tiered.append(key)

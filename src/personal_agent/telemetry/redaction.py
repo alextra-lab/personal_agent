@@ -463,7 +463,9 @@ _DETECTORS: Final[Detectors] = (
     ),
     (
         "api_key",
-        re.compile(r"\b(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}\b"),
+        # `pk_` with an underscore is the form of a Nextbit key (FRE-2047). It needs a tail of 24
+        # or more characters, so `pk_id` and `pk_users` are not hit. The dash forms keep their 16.
+        re.compile(r"\b(?:(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}|pk_[A-Za-z0-9_-]{24,})\b"),
         _replace_all("api_key"),
     ),
     (

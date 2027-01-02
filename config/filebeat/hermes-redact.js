@@ -403,7 +403,9 @@ var DETECTORS = [
   ["jwt", null, null],
   ["github_pat", /\bgh[pousr]_[A-Za-z0-9]{20,}\b/g, replaceAll("github_pat")],
   ["slack_token", /\bxox[abposr]-[A-Za-z0-9-]{10,}\b/g, replaceAll("slack_token")],
-  ["api_key", /\b(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}\b/g, replaceAll("api_key")],
+  // `pk_` with an underscore is the form of a Nextbit key (FRE-2047); the 24-character tail keeps
+  // `pk_id` and `pk_users` out.
+  ["api_key", /\b(?:(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}|pk_[A-Za-z0-9_-]{24,})\b/g, replaceAll("api_key")],
   ["connection_string", /\b[a-zA-Z][a-zA-Z0-9+.-]{0,31}:\/\/[^\s:\/@]+:([^\s@\/]+)@/g,
     groupDetector("connection_string", 1)],
   ["credential_flag",

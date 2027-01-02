@@ -62,6 +62,12 @@ def register_model_pricing(config: ModelConfig) -> int:
             "litellm_provider": litellm_model.split("/", 1)[0],
             "mode": "chat",
         }
+        if definition.cached_input_cost_per_token is not None:
+            # FRE-2047: a cached-token rate below the input rate. Only a definition that sets it
+            # carries the key, so every other registration is byte-identical.
+            entries[litellm_model]["cache_read_input_token_cost"] = (
+                definition.cached_input_cost_per_token
+            )
 
     if entries:
         litellm.register_model(entries)

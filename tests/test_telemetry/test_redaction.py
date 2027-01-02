@@ -193,6 +193,29 @@ def test_positive_corpus_secret_is_removed(detector: str, raw: str, secret: str)
     assert "[REDACTED:" in result, f"{detector}: no marker emitted"
 
 
+# FRE-2047: a key with a `pk_` prefix and an underscore. The value is invented and assembled here.
+PK_UNDERSCORE_KEY = _shaped("pk_", "0EXAMPLE0example0EXAMPLE0example0")
+
+
+def test_a_pk_underscore_key_is_redacted() -> None:
+    raw = f"Authorization: Bearer {PK_UNDERSCORE_KEY} sent"
+    out = redact_text(raw)
+    assert PK_UNDERSCORE_KEY not in out
+    assert "[REDACTED:api_key]" in out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "select pk_id, pk_users from accounts",
+        "table pk_users_sessions",  # a name of 17 characters after `pk_`... under 24
+        "the pk_id column",
+    ],
+)
+def test_a_primary_key_name_is_not_a_pk_underscore_key(text: str) -> None:
+    assert redact_text(text) == text
+
+
 def test_private_key_body_is_redacted_not_just_the_header() -> None:
     """The PEM body must go, not merely the BEGIN line."""
     pem = (

@@ -8707,6 +8707,60 @@ async def _compact_within_turn_if_needed(ctx: "ExecutionContext") -> None:
     ctx.force_synthesis_from_context = True
 
 
+def _with_slm_health_hint(
+    exc: BaseException, classified: "ClassifiedError", ctx: ExecutionContext
+) -> "ClassifiedError":
+    """Add the last known local-server health reason to a transient local failure (FRE-399).
+
+    FRE-399 Layer 3: converts "an error occurred" into "GPU pinned (98%)" or "model not loaded"
+    when the cached SLM snapshot is degraded or down. Best-effort: any exception is swallowed.
+
+    The hint is for a failure of the local model server. A rate limit, a denied budget and a
+    refusal of a cloud key or credit (``provider_account``, FRE-2047) do not come from that
+    server, so the reason of the Mac server would mislead the owner.
+
+    Args:
+        exc: The exception that the call raised.
+        classified: The classified error.
+        ctx: The execution context, for the log identity.
+
+    Returns:
+        The classified error, with the health reason appended when it applies.
+    """
+    try:
+        from personal_agent.config import settings as _s
+        from personal_agent.llm_client.types import LLMClientError, LLMRateLimit
+        from personal_agent.observability.slm_health import get_cached_snapshot
+
+        if (
+            isinstance(exc, LLMClientError)
+            and not isinstance(exc, LLMRateLimit)
+            and classified.category not in ("budget_denied", "provider_account")
+        ):
+            _snap = get_cached_snapshot(ttl=_s.slm_health_cache_ttl_seconds)
+            if _snap is not None and _snap.status != "up":
+                _reason = _snap.degrade_reason()
+                if _reason:
+                    log.info(
+                        "slm_health_reason_injected",
+                        slm_status=_snap.status,
+                        degrade_reason=_reason,
+                        trace_id=ctx.trace_id,
+                        session_id=ctx.session_id,
+                        component="executor",
+                    )
+                    return classified.__class__(
+                        category=classified.category,
+                        reason=f"{classified.reason} [{_reason}]",
+                        next_step=classified.next_step,
+                        actions=classified.actions,
+                        partial=classified.partial,
+                    )
+    except Exception:  # noqa: BLE001
+        pass  # health hint is best-effort — never impair the error path
+    return classified
+
+
 async def step_llm_call(
     ctx: ExecutionContext, session_manager: SessionManager, trace_ctx: TraceContext
 ) -> TaskState:
@@ -9659,42 +9713,7 @@ async def step_llm_call(
 
         classified = classify_error(e)
 
-        # FRE-399 Layer 3: enrich the classified error reason with the last
-        # known SLM health state when the SLM is degraded or down — converts
-        # "an error occurred" into "GPU pinned (98%)" / "model not loaded" etc.
-        # Best-effort: any exception here is swallowed silently.
-        try:
-            from personal_agent.config import settings as _s
-            from personal_agent.llm_client.types import LLMClientError, LLMRateLimit
-            from personal_agent.observability.slm_health import get_cached_snapshot
-
-            # Only enrich for transient local failures (not rate-limit, not cloud).
-            if (
-                isinstance(e, LLMClientError)
-                and not isinstance(e, LLMRateLimit)
-                and classified.category not in ("budget_denied",)
-            ):
-                _snap = get_cached_snapshot(ttl=_s.slm_health_cache_ttl_seconds)
-                if _snap is not None and _snap.status != "up":
-                    _reason = _snap.degrade_reason()
-                    if _reason:
-                        classified = classified.__class__(
-                            category=classified.category,
-                            reason=f"{classified.reason} [{_reason}]",
-                            next_step=classified.next_step,
-                            actions=classified.actions,
-                            partial=classified.partial,
-                        )
-                        log.info(
-                            "slm_health_reason_injected",
-                            slm_status=_snap.status,
-                            degrade_reason=_reason,
-                            trace_id=ctx.trace_id,
-                            session_id=ctx.session_id,
-                            component="executor",
-                        )
-        except Exception:  # noqa: BLE001
-            pass  # health hint is best-effort — never impair the error path
+        classified = _with_slm_health_hint(e, classified, ctx)
 
         classified = _salvage_partial_reply(
             ctx,

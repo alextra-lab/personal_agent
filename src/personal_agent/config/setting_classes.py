@@ -440,6 +440,7 @@ READ_ONLY_SETTINGS: Mapping[str, str] = {
     "elasticsearch_url": _CREDENTIAL_TARGET,
     "neo4j_password": _SECRET,
     "neo4j_user": _SECRET,
+    "nextbit_api_key": _SECRET,
     "openai_api_key": _SECRET,
     "owner_ntfy_reply_url": _SECRET,
     "owner_ntfy_url": _SECRET,

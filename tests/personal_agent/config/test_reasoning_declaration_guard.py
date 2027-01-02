@@ -314,6 +314,8 @@ class TestOpenSelectionWalksEverySelectableEntry:
         FRE-1909 added the nemochonk study entry (bound to no role), raising it to thirteen.
         FRE-1970 removed qwen3.8-flash-next, lowering it to twelve.
         FRE-2020 added muse-glimmer-1.5 (selectable, bound to no role), raising it to thirteen.
+        FRE-2047 added the three Nextbit entries (selectable, bound to no role), raising it to
+        sixteen.
         """
         catalog = _load_yaml(_REPO_ROOT / "config" / "models.yaml")
         bindings = load_matrix(_REPO_ROOT).get("bindings")
@@ -333,6 +335,9 @@ class TestOpenSelectionWalksEverySelectableEntry:
             "claude_sonnet_5_5",
             "glm-5.3-scaleway",
             "deepseek-v4.1-flash-scaleway",
+            "muse-glimmer-1.5-nextbit",
+            "qwen4-35b-nextbit",
+            "deepseek-v4.1-flash-nextbit",
         }
 
     def test_an_open_selectable_unbound_model_is_walked_and_clean(self) -> None:

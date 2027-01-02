@@ -1,0 +1,42 @@
+{
+ "data": [
+  {
+   "id": "gemma4:31b",
+   "context_length": 262144,
+   "max_completion_tokens": 262144,
+   "pricing": {
+    "completion": "0.00000034",
+    "image": "0",
+    "input_cache_read": "0.000000075",
+    "prompt": "0.000000125",
+    "request": "0"
+   },
+   "quantization": "fp4"
+  },
+  {
+   "id": "muse:glimmer-1.5",
+   "context_length": 1048576,
+   "max_completion_tokens": 65536,
+   "pricing": {
+    "completion": "0.00000108",
+    "image": "0",
+    "input_cache_read": "0.000000036",
+    "prompt": "0.00000027",
+    "request": "0"
+   },
+   "quantization": "fp4"
+  },
+  {
+   "id": "qwen:4-35b",
+   "context_length": 1048576,
+   "pricing": {
+    "completion": "0.00000035",
+    "image": "0",
+    "input_cache_read": "0.000000003",
+    "prompt": "0.00000006",
+    "request": "0"
+   },
+   "quantization": "fp4"
+  }
+ ]
+}

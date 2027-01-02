@@ -71,6 +71,8 @@ class _Endpoint:
 #: that is absent here has no check: its entries stay offered.
 _CLOUD_ENDPOINTS: dict[str, _Endpoint] = {
     "scaleway": _Endpoint("bearer"),
+    "nextbit": _Endpoint("bearer"),
+    "nextbit_general": _Endpoint("bearer"),
     "ovhcloud": _Endpoint("bearer"),
     "openai": _Endpoint("bearer", "https://api.openai.com/v1"),
     "anthropic": _Endpoint("anthropic", "https://api.anthropic.com/v1"),

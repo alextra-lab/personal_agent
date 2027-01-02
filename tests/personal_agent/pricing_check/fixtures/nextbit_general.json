@@ -1,0 +1,55 @@
+{
+ "data": [
+  {
+   "id": "deepseek:v4.1-flash",
+   "context_length": 1048576,
+   "max_completion_tokens": 1048576,
+   "pricing": {
+    "completion": "0.00000084",
+    "image": "0",
+    "input_cache_read": "0.000000004",
+    "prompt": "0.00000021",
+    "request": "0"
+   },
+   "quantization": "fp8"
+  },
+  {
+   "id": "deepseek:v4-pro",
+   "context_length": 1048576,
+   "max_completion_tokens": 1048576,
+   "pricing": {
+    "completion": "0.00000348",
+    "image": "0",
+    "input_cache_read": "0.000000145",
+    "prompt": "0.00000174",
+    "request": "0"
+   },
+   "quantization": "fp8"
+  },
+  {
+   "id": "muse:glimmer-1.5",
+   "context_length": 1048576,
+   "max_completion_tokens": 65536,
+   "pricing": {
+    "completion": "0.00000108",
+    "image": "0",
+    "input_cache_read": "0.000000036",
+    "prompt": "0.00000027",
+    "request": "0"
+   },
+   "quantization": "fp4"
+  },
+  {
+   "id": "qwen:4-35b",
+   "context_length": 1048576,
+   "pricing": {
+    "completion": "0.00000035",
+    "image": "0",
+    "input_cache_read": "0.000000003",
+    "prompt": "0.00000006",
+    "request": "0"
+   },
+   "quantization": "fp4"
+  }
+ ]
+}

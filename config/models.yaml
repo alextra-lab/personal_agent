@@ -102,6 +102,31 @@ providers:
     max_concurrency: 50
     summary: "Scaleway Generative APIs — managed chat inference (picker-only)"
     dialect: scaleway  # reasoning_effort is the only thinking lever (master's probe, FRE-1680)
+  # FRE-2047: Nextbit (Spain), OpenAI-compatible. litellm does not know the provider, so dispatch
+  # is `openai/<id>` with this `base_url` (LiteLLMClient, models.OPENAI_COMPATIBLE_PROVIDERS), and
+  # the pricing registry keys on the same string. Auth is the API key, a Bearer token, in .env as
+  # AGENT_NEXTBIT_API_KEY (master writes it at deploy). TWO provider entries, ONE key, because the
+  # address decides where the text is processed, and a model cannot move from one address to the
+  # other by itself:
+  #   nextbit          EU address. Glimmer and Qwen4. Hosted in Spain; the model list names ES.
+  #   nextbit_general  general address. DeepSeek Flash only (the EU address refuses it: "not
+  #                    available in this region"). The contract lets Nextbit process text outside
+  #                    the EEA, so the menu text of that model says the text can leave the EU.
+  # No fallback from one to the other, and no role binds a model of either (owner, 2027-01-02).
+  nextbit:
+    base_url: "https://eu.api.nextbit256.com/v1"
+    auth_env: nextbit_api_key
+    placement: cloud
+    max_concurrency: 20
+    summary: "Nextbit, EU address (Spain) — managed chat inference (picker-only)"
+    dialect: nextbit  # reasoning_effort is the only thinking lever (measured 2027-01-02, FRE-2047)
+  nextbit_general:
+    base_url: "https://api.nextbit256.com/v1"
+    auth_env: nextbit_api_key
+    placement: cloud
+    max_concurrency: 20
+    summary: "Nextbit, general address — DeepSeek Flash only; text can leave the EU (picker-only)"
+    dialect: nextbit
   openai:
     auth_env: openai_api_key
     placement: cloud
@@ -589,6 +614,143 @@ models:
     # `reasoning_effort: low` call hung 120 s once in 12; the repeat answered in 0.3 s.
     # The probe's second call with a repeated prefix reported cached_tokens 0, so the
     # cached price was not observed.
+    supports_function_calling: true
+    tool_calling_strategy: "native"
+    supports_vision: false
+    supports_pdf_document: false
+
+  # ── Nextbit (FRE-2047): three picker-only models ────────────────────────────────────
+  # NO ROLE BINDS THEM, and nothing switches to them by itself (owner, 2027-01-02): the owner
+  # picks one. The contract of Nextbit does not allow some personal data (health, politics,
+  # religion) without a separate agreement, so the owner decides which conversations and roles
+  # may use them. Until then only probe turns use them.
+  #
+  # Measured on 2027-01-02 with direct calls (the notes on FRE-2047):
+  #   - `reasoning_effort` is a top-level field. Glimmer and Qwen4 accept ANY string (a made-up
+  #     one too), so acceptance proves nothing. Flash answers HTTP 400 for a made-up value.
+  #   - `none` switches the reasoning off on Qwen4 and Flash (0 reasoning tokens). On Glimmer it
+  #     does not: 2,241 and 2,939 reasoning tokens on a small word problem.
+  #   - The other values gave no order on a small word problem (two samples for each value:
+  #     Glimmer 1,348 to 3,997 (one call met the 4,000 cap), Qwen4 368 to 693, Flash 280 to 2,905). The
+  #     efforts below are therefore the Mac entries' choices, not a tuned ladder.
+  #   - Reasoning comes back as `message.reasoning` (Glimmer, Qwen4) or `reasoning_content`
+  #     (Flash); litellm reads both. The call with tools and `tool_choice` auto, required, a named
+  #     function and none, with and without streaming, worked on all three. `tool_choice: none`
+  #     beside `tools` gave text and no tool call (so the synthesis call keeps its tools).
+  #   - The answer carries `usage.prompt_tokens_details.cached_tokens`. A repeat of a 5,000-token
+  #     prompt read 91 to 98 percent of it from the cache.
+  #   - The cached input price (USD 0.036, 0.003 and 0.004 per 1M) is NOT modelled: the catalog
+  #     has no field for it, so a cached token bills here at the full input price.
+  #   - A wrong key answers HTTP 401 (no `pk_` prefix) or 403 ("Invalid or inactive API key").
+  #     The answer of an empty credit was not measured; the client maps 401, 402 and 403.
+  #
+  # Prices: USD per token from the public /v1/models of each address (the price check reads it).
+  # `max_tokens` 16384 is the cap of the Mac entries, for a like-for-like comparison; the provider
+  # allows 65,536 (Glimmer). `default_timeout` 180 and `max_timeout` 180 follow the Scaleway
+  # entries (FRE-1700): the sub_agent binding asks for 600 s, and a cloud call is over in seconds.
+  muse-glimmer-1.5-nextbit:
+    provider: nextbit
+    id: "muse:glimmer-1.5"
+    status: preview
+    summary: "Muse Glimmer 1.5 at Nextbit (Spain, EU address), 4-bit (fp4), picker-only"
+    context_length: 1048576
+    quantization: "fp4"
+    max_tokens: 16384
+    max_concurrency: 10
+    default_timeout: 180
+    max_timeout: 180
+    input_cost_per_token: 0.00000027      # USD 0.27/MTok (cached input USD 0.036 is not modelled)
+    output_cost_per_token: 0.00000108     # USD 1.08/MTok
+    # `none` is not declarable: it does not switch the reasoning off on this model.
+    reasoning_effort_domain: [low, medium, high]
+    default_mode: default
+    modes:
+      default:
+        reasoning_effort: medium
+        temperature: 1.0
+        top_p: 0.95
+      fast:
+        reasoning_effort: low
+        temperature: 1.0
+        top_p: 0.95
+      deep:
+        reasoning_effort: high
+        temperature: 1.0
+        top_p: 0.95
+      worker:
+        reasoning_effort: low
+        temperature: 1.0
+        top_p: 0.95
+    supports_function_calling: true
+    tool_calling_strategy: "native"
+    supports_vision: false                # the model list says text in, text out
+    supports_pdf_document: false
+
+  qwen4-35b-nextbit:
+    provider: nextbit
+    id: "qwen:4-35b"
+    status: preview
+    summary: "Qwen4 35B-A3B at Nextbit (Spain, EU address), 4-bit (fp4), picker-only"
+    context_length: 1048576
+    quantization: "fp4"
+    max_tokens: 16384
+    max_concurrency: 10
+    default_timeout: 180
+    max_timeout: 180
+    input_cost_per_token: 0.00000006      # USD 0.06/MTok (cached input USD 0.003 is not modelled)
+    output_cost_per_token: 0.00000035     # USD 0.35/MTok
+    # The same four efforts as the Mac entry, with `none` for thinking off. `medium` is left out:
+    # the Mac server answers HTTP 500 for it, and the two entries should take the same modes.
+    reasoning_effort_domain: [none, low, high, xhigh]
+    default_mode: default
+    modes:
+      # The samplers are the Mac entry's (the Qwen card): thinking 1.0 / 0.95, non-thinking 0.7 / 0.8.
+      default:
+        reasoning_effort: high
+        temperature: 1.0
+        top_p: 0.95
+      worker:
+        reasoning_effort: none
+        temperature: 0.7
+        top_p: 0.8
+      fast:
+        reasoning_effort: low
+        temperature: 1.0
+        top_p: 0.95
+      deep:
+        reasoning_effort: xhigh
+        temperature: 1.0
+        top_p: 0.95
+    supports_function_calling: true
+    tool_calling_strategy: "native"
+    supports_vision: false                # the model list says text in, text out
+    supports_pdf_document: false
+
+  deepseek-v4.1-flash-nextbit:
+    provider: nextbit_general
+    id: "deepseek:v4.1-flash"
+    status: preview
+    summary: "DeepSeek V4.1 Flash at Nextbit, 8-bit (fp8), general address: the text can leave the EU, picker-only"
+    context_length: 1048576
+    quantization: "fp8"
+    max_tokens: 32768                     # the cap of the Scaleway entry of the same model
+    max_concurrency: 10
+    default_timeout: 180
+    max_timeout: 180
+    input_cost_per_token: 0.00000021      # USD 0.21/MTok (cached input USD 0.004 is not modelled)
+    output_cost_per_token: 0.00000084     # USD 0.84/MTok
+    # Unlike Scaleway, this address takes `medium`. `xhigh` and `max` were also accepted and are
+    # left out: the modes do not use them. A made-up value answers HTTP 400 here.
+    reasoning_effort_domain: [none, low, medium, high]
+    default_mode: default
+    modes:
+      # As the Scaleway entry: default high, fast and worker low.
+      default:
+        reasoning_effort: high
+      worker:
+        reasoning_effort: low
+      fast:
+        reasoning_effort: low
     supports_function_calling: true
     tool_calling_strategy: "native"
     supports_vision: false

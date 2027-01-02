@@ -21,7 +21,7 @@ from collections.abc import Mapping
 
 import structlog
 
-from personal_agent.llm_client.models import ModelConfig, ModelKind
+from personal_agent.llm_client.models import ModelConfig, ModelKind, litellm_model_string
 
 log = structlog.get_logger(__name__)
 
@@ -55,11 +55,11 @@ def register_model_pricing(config: ModelConfig) -> int:
             continue
         # litellm dispatch key mirrors LiteLLMClient._litellm_model (provider/id).
         provider = definition.provider or "openai"
-        litellm_model = f"{provider}/{definition.id}"
+        litellm_model = litellm_model_string(provider, definition.id)
         entries[litellm_model] = {
             "input_cost_per_token": definition.input_cost_per_token,
             "output_cost_per_token": definition.output_cost_per_token or 0.0,
-            "litellm_provider": provider,
+            "litellm_provider": litellm_model.split("/", 1)[0],
             "mode": "chat",
         }
 

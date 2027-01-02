@@ -46,7 +46,7 @@ _CHILD = textwrap.dedent(
     from litellm.types.utils import PromptTokensDetailsWrapper, Usage
 
     from personal_agent.config import load_model_config
-    from personal_agent.llm_client.models import ModelKind
+    from personal_agent.llm_client.models import ModelKind, litellm_model_string
     from personal_agent.llm_client.pricing import register_model_pricing
 
     FACTOR = {factor}
@@ -78,7 +78,7 @@ _CHILD = textwrap.dedent(
     def snapshot() -> dict:
         rows = {{}}
         for key, m in priced.items():
-            name = m.provider + "/" + m.id
+            name = litellm_model_string(m.provider, m.id)  # FRE-2047: Nextbit dispatches as openai/
             row = litellm.model_cost.get(name) or litellm.model_cost.get(m.id) or {{}}
             cost = litellm.completion_cost(
                 completion_response=ModelResponse(model=m.id, usage=usage()), model=name

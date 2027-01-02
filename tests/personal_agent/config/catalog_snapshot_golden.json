@@ -136,6 +136,10 @@
           "active": 0,
           "limit": 1
         },
+        "deepseek-v4.1-flash-nextbit": {
+          "active": 0,
+          "limit": 10
+        },
         "deepseek-v4.1-flash-scaleway": {
           "active": 0,
           "limit": 10
@@ -164,6 +168,10 @@
           "active": 0,
           "limit": 3
         },
+        "muse-glimmer-1.5-nextbit": {
+          "active": 0,
+          "limit": 10
+        },
         "nemochonk": {
           "active": 0,
           "limit": 3
@@ -180,6 +188,10 @@
           "active": 0,
           "limit": 3
         },
+        "qwen4-35b-nextbit": {
+          "active": 0,
+          "limit": 10
+        },
         "reranker": {
           "active": 0,
           "limit": 5
@@ -193,6 +205,14 @@
         "anthropic": {
           "active": 0,
           "limit": 50
+        },
+        "nextbit": {
+          "active": 0,
+          "limit": 20
+        },
+        "nextbit_general": {
+          "active": 0,
+          "limit": 20
         },
         "openai": {
           "active": 0,
@@ -246,6 +266,12 @@
       "mode": "chat",
       "output_cost_per_token": 1e-05
     },
+    "openai/deepseek:v4.1-flash": {
+      "input_cost_per_token": 2.1e-07,
+      "litellm_provider": "openai",
+      "mode": "chat",
+      "output_cost_per_token": 8.4e-07
+    },
     "openai/gpt-5.4-mini": {
       "input_cost_per_token": 7.5e-07,
       "litellm_provider": "openai",
@@ -263,6 +289,18 @@
       "litellm_provider": "openai",
       "mode": "chat",
       "output_cost_per_token": 1e-05
+    },
+    "openai/muse:glimmer-1.5": {
+      "input_cost_per_token": 2.7e-07,
+      "litellm_provider": "openai",
+      "mode": "chat",
+      "output_cost_per_token": 1.08e-06
+    },
+    "openai/qwen:4-35b": {
+      "input_cost_per_token": 6e-08,
+      "litellm_provider": "openai",
+      "mode": "chat",
+      "output_cost_per_token": 3.5e-07
     },
     "ovhcloud/Qwen3.8-27B": {
       "input_cost_per_token": 4.4254e-07,

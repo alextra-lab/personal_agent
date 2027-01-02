@@ -381,6 +381,7 @@ _BY_GROUP: Mapping[str, tuple[str, ...]] = {
         "local_fallback_embedding_token",
         "managed_embedding_token",
         "neo4j_password",
+        "nextbit_api_key",
         "openai_api_key",
         "owner_ntfy_reply_url",
         "owner_ntfy_url",

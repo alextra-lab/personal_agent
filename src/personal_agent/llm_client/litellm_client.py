@@ -52,12 +52,14 @@ from personal_agent.llm_client.concurrency import (
 from personal_agent.llm_client.inflight import get_inflight_registry
 from personal_agent.llm_client.models import (
     NEMOCHONK_EFFORTS,
+    OPENAI_COMPATIBLE_PROVIDERS,
     QWEN4_TEMPLATE_EFFORTS,
     Dialect,
     ModelDefinition,
     ModeSpec,
     Placement,
     dialect_accepts,
+    litellm_model_string,
 )
 from personal_agent.llm_client.prefix_start_record import get_prefix_start_record
 from personal_agent.llm_client.prefix_warm_state import get_prefix_warm_state
@@ -119,7 +121,12 @@ litellm.suppress_debug_info = True
 # FRE-1680: `scaleway` joins this set. It is a JSON-declared openai_like provider
 # in litellm 1.106.0, and a passed-in AsyncHTTPHandler fails there with
 # "'AsyncHTTPHandler' object has no attribute 'api_key'" — it wants the SDK client.
-_OPENAI_SDK_ROUTE_PROVIDERS = frozenset({"openai", "slm_local", "scaleway"})
+#
+# FRE-2047: `nextbit` and `nextbit_general` join it. litellm does not know them, so they dispatch
+# as its OpenAI-compatible provider (`openai/<id>` with `api_base`), like `slm_local`.
+_OPENAI_SDK_ROUTE_PROVIDERS = frozenset(
+    {"openai", "slm_local", "scaleway", "nextbit", "nextbit_general"}
+)
 # ovhcloud's OVHCloudChatConfig rides litellm's generic base_llm_http_handler,
 # which is AsyncHTTPHandler-based like Anthropic's own dedicated handler — not
 # a third mechanism.
@@ -449,6 +456,13 @@ def _dialect_params(dialect: Dialect, mode: ModeSpec) -> dict[str, Any]:
             _set_if_declared(params, "presence_penalty", mode.presence_penalty)
             _set_if_declared(params, "seed", mode.seed)
             _set_if_declared(params, "reasoning_effort", mode.reasoning_effort)
+        case Dialect.NEXTBIT:
+            # FRE-2047: `reasoning_effort` is a top-level field. litellm does not know these
+            # models, so the caller attaches `allowed_openai_params` (see _forwards_effort_natively).
+            _set_if_declared(params, "temperature", mode.temperature)
+            _set_if_declared(params, "top_p", mode.top_p)
+            _set_if_declared(params, "seed", mode.seed)
+            _set_if_declared(params, "reasoning_effort", mode.reasoning_effort)
         case Dialect.ANTHROPIC_ADAPTIVE:
             # The lever is `effort` in the catalog and `reasoning_effort` on the
             # call, because litellm's transformation is the wire here: it maps
@@ -611,6 +625,38 @@ def _exception_chain(exc: BaseException, *, limit: int = 8) -> list[BaseExceptio
         chain.append(current)
         current = current.__cause__ or current.__context__
     return chain
+
+
+#: The provider's own name for the owner, in the message of a refused key or credit (FRE-2047).
+_PROVIDER_LABELS: dict[str, str] = {"nextbit": "Nextbit", "nextbit_general": "Nextbit"}
+
+#: The HTTP statuses that mean "this key or this account cannot be used" (FRE-2047).
+_ACCOUNT_REFUSAL_STATUSES = frozenset({401, 402, 403})
+
+
+def _provider_account_error(exc: Exception, provider: str) -> Exception | None:
+    """Return a key or credit refusal for a provider that reports one, else ``None``.
+
+    Only providers in :data:`_PROVIDER_LABELS` are mapped. Another provider's 403 can mean a
+    policy refusal, and this ticket measured only Nextbit's.
+
+    Args:
+        exc: The exception raised by ``litellm.acompletion``.
+        provider: The catalog provider key.
+
+    Returns:
+        A :class:`LLMProviderAccountError`, or ``None`` when the call failed for another reason.
+    """
+    from personal_agent.llm_client.types import LLMProviderAccountError
+
+    label = _PROVIDER_LABELS.get(provider)
+    if label is None:
+        return None
+    for link in _exception_chain(exc):
+        status = getattr(link, "status_code", None)
+        if isinstance(status, int) and status in _ACCOUNT_REFUSAL_STATUSES:
+            return LLMProviderAccountError(label, status)
+    return None
 
 
 def _map_local_dispatch_error(exc: Exception, model_id: str = "") -> Exception:
@@ -1297,14 +1343,26 @@ class LiteLLMClient:
         # any transport. The `openai/` prefix is routing only — it never
         # leaves this client, and it is stripped from the wire `model` field
         # by litellm itself.
-        self._litellm_model = f"openai/{model_id}" if self._is_local else f"{provider}/{model_id}"
+        #
+        # FRE-2047: a provider that litellm does not know but that speaks the OpenAI API
+        # (`nextbit`) dispatches the same way, and prices are keyed by that string. Its
+        # telemetry and ledger name stays `provider/model_id`, so a row reads `nextbit/...`.
+        self._litellm_model = (
+            f"openai/{model_id}" if self._is_local else litellm_model_string(provider, model_id)
+        )
         # What telemetry reports. Cloud keeps the canonical "provider/model_id"
         # string (ADR-0121 T4 / AC-8, matched by the cost row). Local keeps the
         # bare catalog id the pre-ADR-0141 local dispatch path always emitted,
         # so every existing dashboard filter over local traffic keeps matching
         # across the cutover; the catalog provider (`slm_local`) is reported
         # separately and is what attribution actually keys on.
-        self._telemetry_model = model_id if self._is_local else self._litellm_model
+        self._telemetry_model = (
+            model_id
+            if self._is_local
+            else f"{provider}/{model_id}"
+            if provider in OPENAI_COMPATIBLE_PROVIDERS
+            else self._litellm_model
+        )
 
     @property
     def default_timeout_seconds(self) -> float | None:
@@ -1928,14 +1986,14 @@ class LiteLLMClient:
                 trace_id=trace_id,
             ):
                 with model_call_span(
-                    role=role.value, model=self._litellm_model, provider=self.provider
+                    role=role.value, model=self._telemetry_model, provider=self.provider
                 ) as _model_span:
                     span_id = format(_model_span.get_span_context().span_id, "016x")
                     # ADR-0074 §I2: canonical model_call_started emission.
                     emit_model_call_started(
                         log=log,
                         role=role.value,
-                        model=self._litellm_model,
+                        model=self._telemetry_model,
                         endpoint=self.provider,
                         provider=self.provider,
                         trace_ctx=trace_ctx,
@@ -2017,6 +2075,9 @@ class LiteLLMClient:
                             error=str(e),
                             exc_info=True,
                         )
+                        account_error = _provider_account_error(e, self.provider)
+                        if account_error is not None:
+                            raise account_error from e
                         raise LLMClientError(f"LiteLLM call failed: {e}") from e
 
                     elapsed = time.monotonic() - start_time
@@ -2199,7 +2260,7 @@ class LiteLLMClient:
                         # (ADR-0121 T4 / AC-8) rather than the bare model id —
                         # a cost row and its telemetry counterpart must name
                         # the same model for the same call.
-                        model=self._litellm_model,
+                        model=self._telemetry_model,
                         input_tokens=usage.get("prompt_tokens", 0),
                         output_tokens=usage.get("completion_tokens", 0),
                         cost_usd=cost,
@@ -2268,7 +2329,7 @@ class LiteLLMClient:
         emit_model_call_completed(
             log=log,
             role=role.value,
-            model=self._litellm_model,
+            model=self._telemetry_model,
             endpoint=self.provider,
             provider=self.provider,
             trace_ctx=trace_ctx,
@@ -2290,7 +2351,7 @@ class LiteLLMClient:
             await prompt_debug.capture_model_call(
                 trace_ctx=trace_ctx,
                 role=role.value,
-                model=self._litellm_model,
+                model=self._telemetry_model,
                 provider=self.provider,
                 placement="cloud",
                 started_at=started_at,

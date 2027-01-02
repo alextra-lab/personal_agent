@@ -909,7 +909,8 @@ def test_get_session_config_basic_shape() -> None:
     # FRE-1680: `scaleway` is declared in the catalog but absent from the mocked availability
     # map, so it lists as unavailable. Adding it to _ALL_PROVIDERS_UP would change every
     # other test's expected candidate set.
-    assert provider_keys == set(_ALL_PROVIDERS_UP) | {"scaleway"}
+    # FRE-2047: the two `nextbit` providers are in the same case.
+    assert provider_keys == set(_ALL_PROVIDERS_UP) | {"scaleway", "nextbit", "nextbit_general"}
 
 
 def test_get_session_config_ac5_candidates_exclude_down_provider_both_directions() -> None:

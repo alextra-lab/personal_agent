@@ -354,7 +354,7 @@ async def test_artifact_builder_lane_isolated_from_main_inference(
         )
         total_weekly_before: Decimal | None = total_row["running_total"] if total_row else None
 
-    builder_key = "claude_haiku"
+    builder_key = "claude_haiku_5_5"
     model_def = load_model_config().models[builder_key]
     assert model_def.id  # sanity: a real model definition backs the artifact-builder lane
 

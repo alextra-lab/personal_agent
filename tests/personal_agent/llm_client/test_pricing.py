@@ -116,7 +116,7 @@ def test_dated_response_model_still_commits_nonzero() -> None:
 
 
 @pytest.mark.parametrize("config_path", [Path("config/models.yaml")])
-@pytest.mark.parametrize("claude_key", ["claude_sonnet", "claude_haiku"])
+@pytest.mark.parametrize("claude_key", ["claude_sonnet", "claude_haiku_5_5"])
 def test_claude_cloud_document_pricing_present(claude_key: str, config_path: Path) -> None:
     """ADR-0102 T2 / AC-10 (pricing-present half): cloud Claude carries per-token pricing.
 

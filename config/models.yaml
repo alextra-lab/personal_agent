@@ -536,8 +536,8 @@ models:
   # within [1, 100]"). Confirmed on version 1214, which replaced 1017 (FRE-1989; master, 2026-12-24):
   # low, high and xhigh answer 200, medium answers 400 with the same text. So the two models
   # differ: GLM `default` is `low` (FRE-1699, below), DeepSeek `default` is `high`, and DeepSeek's
-  # reasoning_effort_domain omits `medium`. xhigh is valid (measured on 1214) and max is named by
-  # the error text (unmeasured); both are outside the dialect domain.
+  # reasoning_effort_domain omits `medium`. xhigh is valid (measured on 1214) and is outside the dialect
+  # domain. `max` is in it since FRE-2044 (owner, 2027-01-02: Scaleway turns GLM's `medium` into `max`).
   #
   # Prices: the owner's console, read 2026-10-24, in EUR. The catalog converts them to USD at load
   # with the one rate of config/fx/eur_usd.yaml (FRE-1927; before, EUR x 1.18). The catalog has no
@@ -560,14 +560,17 @@ models:
     max_timeout: 180
     input_cost_per_token_eur: 0.0000018    # EUR 1.80/MTok
     output_cost_per_token_eur: 0.0000055   # EUR 5.50/MTok
-    # reasoning_effort_domain makes the runtime gate refuse a call-site `none` or `xhigh`
+    # reasoning_effort_domain makes the runtime gate refuse a call-site `none`, `medium` or `xhigh`
     # (the dialect domain checks catalog modes only).
-    reasoning_effort_domain: [low, medium, high]
+    # FRE-2044 (owner, 2027-01-02): the levels are low, high and max. Scaleway turns a request for
+    # `medium` into `max`, so `medium` named a level that nobody got. A stored edit of this entry
+    # with `medium` is not usable now: the catalog skips it, and the file values apply.
+    reasoning_effort_domain: [low, high, max]
     default_mode: default
     modes:
       # FRE-1699 (owner, 2026-10-25): low, not medium. At medium, one owner turn reached the
       # 16,384 cap twice: 14,062 reasoning tokens cut a tool call, then 16,384 reasoning tokens
-      # left no answer (trace bff76b1d). Rollback: set this back to medium.
+      # left no answer (trace bff76b1d). FRE-2044: `medium` is no longer a level, so the next level up is `high`.
       default:
         reasoning_effort: low
       # sub_agent inherits the selected primary (config/model_roles.yaml), so a `worker` mode is required.
@@ -1048,6 +1051,116 @@ models:
     # catalog has no field for (platform.claude.com/docs/en/about-claude/pricing, read 2026-10-20).
     input_cost_per_token: 0.000002    # $2/MTok
     output_cost_per_token: 0.00001    # $10/MTok
+
+  claude_sonnet_5_6:
+    # Anthropic Claude Sonnet 5.6 (FRE-2044, owner 2027-01-02: "So our model list needs updating."). The
+    # newest Sonnet on the Anthropic list, 2026-12-21. Pickable primary only; binds no role, and
+    # `claude_sonnet` (Sonnet 5) keeps every bound role (FRE-2000 measures a change of the roles).
+    # Same rules as Sonnet 5.5 (`claude_sonnet_5_5` above): the API returns 400 on a forced
+    # `tool_choice` (litellm 1.116.0 refuses it client-side, supports_forced_tool_use: false), so the
+    # producers that force a tool send `auto` on this entry (FRE-1647), and no role may bind it
+    # without the owner's decision. It also rejects temperature, top_p, top_k, `budget_tokens`, and
+    # thinking switched off in any form, so the dialect is adaptive and no mode may declare a sampler.
+    # The API returns 400 when the history before a returned thinking block changed. Seshat never
+    # sends a thinking block back (tests/personal_agent/llm_client/test_fre2044_claude_5_6_entries.py).
+    # The provider's effort when a request sets none is `medium` (Sonnet 5.5: `high`), so every mode
+    # declares its effort. No effort sweep exists for this entry: the levels copy `claude_sonnet_5_5`.
+    id: "claude-sonnet-5-6"
+    provider: "anthropic"
+    dialect: anthropic_adaptive
+    max_tokens: 128000        # provider ceiling; policy clamp is settings.artifact_draft_max_tokens
+    context_length: 1000000
+    min_concurrency: 1
+    max_concurrency: 10
+    default_timeout: 180
+    default_mode: default
+    modes:
+      default:
+        effort: medium        # the provider default, declared rather than inherited
+      # A pickable primary needs a `worker` mode: sub_agent inherits the primary and requests
+      # `worker`, and a missing one falls back to `default` at every HYBRID call (test_dialect_modes).
+      worker:
+        effort: low
+      # ADR-0157 D5: the Fast level's primary mode. anthropic_adaptive has no off value, so Fast
+      # still reasons, at the bottom of the range (`low`).
+      fast:
+        effort: low
+      # ADR-0157 D5: the Deep level's mode. `high` is the highest value that ModeSpec's `effort`
+      # accepts (`xhigh` and `max` need the literal widened, which is out of scope).
+      deep:
+        effort: high
+    supports_vision: true
+    supports_pdf_document: true
+    # $2 / $10 per MTok; cache reads $0.10 (0.05x base). The vendor's pricing page, read 2027-01-02
+    # (platform.claude.com/docs/en/about-claude/pricing). The cached price is explicit, so the ledger
+    # bills a cache read at it.
+    input_cost_per_token: 0.000002    # $2/MTok
+    cached_input_cost_per_token: 0.0000001   # $0.10/MTok
+    output_cost_per_token: 0.00001    # $10/MTok
+
+  claude_opus_5_6:
+    # Anthropic Claude Opus 5.6 (FRE-2044, owner 2027-01-02). The newest Opus on the Anthropic list,
+    # 2026-12-21. Pickable primary only; binds no role. It costs twice Sonnet (USD 4 / 20 per MTok).
+    # DATA RETENTION (FRE-2044): Anthropic keeps the data of Opus 5.6 requests for 30 days. Do not
+    # bind it to a role that sends data the owner does not accept to be kept for that time, without
+    # the owner's decision. The other rules are those of `claude_sonnet_5_6` above: no forced
+    # `tool_choice`, no sampler, no `budget_tokens`, no thinking switched off, a default effort of
+    # `medium` that each mode declares, and no thinking block sent back.
+    id: "claude-opus-5-6"
+    provider: "anthropic"
+    dialect: anthropic_adaptive
+    max_tokens: 128000        # provider ceiling; policy clamp is settings.artifact_draft_max_tokens
+    context_length: 1000000
+    min_concurrency: 1
+    max_concurrency: 10
+    default_timeout: 180
+    default_mode: default
+    modes:
+      default:
+        effort: medium        # the provider default, declared rather than inherited
+      worker:
+        effort: low
+      fast:
+        effort: low
+      deep:
+        effort: high
+    summary: "Anthropic keeps the data of every request for 30 days"
+    supports_vision: true
+    supports_pdf_document: true
+    # $4 / $20 per MTok; cache reads $0.20 (0.05x base), pricing page read 2027-01-02.
+    input_cost_per_token: 0.000004    # $4/MTok
+    cached_input_cost_per_token: 0.0000002   # $0.20/MTok
+    output_cost_per_token: 0.00002    # $20/MTok
+
+  gpt-6.2-sol:
+    # OpenAI GPT-6.2 Sol (FRE-2044, owner 2027-01-02). The newest Sol (2026-11-02), at the price of
+    # `gpt-6.1-sol`. Pickable primary only; binds no role, and `gpt-6.1-sol` keeps artifact_builder
+    # (FRE-2000 measures a change). Every rule of `gpt-6.1-sol` above holds: reasoning cannot be off,
+    # so no mode sets a temperature or top_p, and a call with tools goes over the guarded Responses
+    # route (litellm 1.116.0's map lists /v1/responses for it; test_fre2044_claude_5_6_entries.py
+    # checks that `routes_to_responses` says so). Window 1,050,000 is litellm's input 922,000 plus
+    # output 128,000, the same basis as `gpt-6.1-sol`.
+    id: "gpt-6.2-sol"
+    provider: "openai"
+    max_tokens: 128000        # provider ceiling; policy clamp is settings.artifact_draft_max_tokens
+    context_length: 1050000
+    min_concurrency: 1
+    max_concurrency: 10
+    default_timeout: 180
+    reasoning_effort_domain: [low, medium, high, xhigh]   # provider adds max; ModeSpec has no max yet
+    default_mode: default
+    modes:
+      default:
+        reasoning_effort: medium   # the provider default, declared rather than inherited
+      worker:
+        reasoning_effort: low
+      # ADR-0157 D5: the Fast level's primary mode. Sol's reasoning cannot be off, so the bottom of
+      # its domain is `low`, the same as `worker`.
+      fast:
+        reasoning_effort: low
+    input_cost_per_token: 0.000002     # $2/MTok up to 272K; $4 above (developers.openai.com/api/docs/pricing, 2027-01-02)
+    cached_input_cost_per_token: 0.0000001   # $0.10/MTok
+    output_cost_per_token: 0.00001     # $10/MTok up to 272K; $15 above
 
 
   # ── Further judges of the facts check (FRE-2011, FRE-2023, trial) ───────────

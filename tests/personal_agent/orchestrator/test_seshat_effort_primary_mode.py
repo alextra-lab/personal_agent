@@ -39,6 +39,10 @@ _FAST = {
     "claude_haiku_5_5",
     # FRE-1631: Sonnet 5.5 declares fast and deep (picker-only, bound to no role).
     "claude_sonnet_5_5",
+    # FRE-2044: the three picker-only entries declare fast (effort low); the two Claude ones also deep.
+    "claude_sonnet_5_6",
+    "claude_opus_5_6",
+    "gpt-6.2-sol",
     # FRE-1680: the two Scaleway entries declare a fast mode (ADR-0157 D5), no deep mode.
     "glm-5.3-scaleway",
     "deepseek-v4.1-flash-scaleway",
@@ -57,6 +61,8 @@ _FAST = {
 _DEEP = {
     "claude_haiku_5_5",
     "claude_sonnet_5_5",
+    "claude_sonnet_5_6",
+    "claude_opus_5_6",
     "qwen4-35b-a3b",
     "nemochonk",
     "muse-glimmer-1.5",
@@ -84,8 +90,8 @@ def _expected(level: str, key: str) -> str:
     return _declared_mode(level, key) or "default"
 
 
-def test_there_are_sixteen_pickable_deployments() -> None:
-    assert len(_PICKABLE) == 16
+def test_there_are_nineteen_pickable_deployments() -> None:
+    assert len(_PICKABLE) == 19
     assert _FAST <= set(_PICKABLE)
 
 

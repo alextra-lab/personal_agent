@@ -761,12 +761,19 @@ _VENDORS: dict[str, tuple[str, str, tuple[str, ...]]] = {
     "vendor-anthropic": (
         "HERMES_ANTHROPIC_KEY",
         "api.anthropic.com",
-        ("claude_sonnet", "claude_sonnet_5_5", "claude_haiku", "claude_haiku_5_5"),
+        (
+            "claude_sonnet",
+            "claude_sonnet_5_5",
+            "claude_sonnet_5_6",
+            "claude_opus_5_6",
+            "claude_haiku",
+            "claude_haiku_5_5",
+        ),
     ),
     "vendor-openai": (
         "HERMES_OPENAI_KEY",
         "api.openai.com",
-        ("gpt-6.1-sol", "gpt-6-luna", "gpt-5.4-mini"),
+        ("gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-luna", "gpt-5.4-mini"),
     ),
     "vendor-ovh": (
         "HERMES_OVH_KEY",
@@ -854,7 +861,7 @@ def test_the_output_caps_follow_the_catalog_where_hermes_can_carry_them(
 
     OVH has one model: its catalog cap. Scaleway has two caps (16384 and 32768) and takes the lower one, because the
     provider refuses more than 16384 for glm-5.3. Anthropic gets max_tokens from Hermes' own table
-    (agent/anthropic_adapter.py:126-144), which equals the catalog for the four models. OpenAI has three different caps
+    (agent/anthropic_adapter.py:126-144), which equals the catalog for the six models. OpenAI has different caps
     and no per-model place, so none is set (the project hard limit at the vendor bounds the cost).
     """
     providers = config["providers"]

@@ -138,11 +138,19 @@
           "active": 0,
           "limit": 20
         },
+        "claude_opus_5_6": {
+          "active": 0,
+          "limit": 10
+        },
         "claude_sonnet": {
           "active": 0,
           "limit": 10
         },
         "claude_sonnet_5_5": {
+          "active": 0,
+          "limit": 10
+        },
+        "claude_sonnet_5_6": {
           "active": 0,
           "limit": 10
         },
@@ -175,6 +183,10 @@
           "limit": 10
         },
         "gpt-6.1-sol": {
+          "active": 0,
+          "limit": 10
+        },
+        "gpt-6.2-sol": {
           "active": 0,
           "limit": 10
         },
@@ -268,6 +280,13 @@
       "mode": "chat",
       "output_cost_per_token": 5e-07
     },
+    "anthropic/claude-opus-5-6": {
+      "cache_read_input_token_cost": 2e-07,
+      "input_cost_per_token": 4e-06,
+      "litellm_provider": "anthropic",
+      "mode": "chat",
+      "output_cost_per_token": 2e-05
+    },
     "anthropic/claude-sonnet-5": {
       "input_cost_per_token": 2e-06,
       "litellm_provider": "anthropic",
@@ -275,6 +294,13 @@
       "output_cost_per_token": 1e-05
     },
     "anthropic/claude-sonnet-5-5": {
+      "input_cost_per_token": 2e-06,
+      "litellm_provider": "anthropic",
+      "mode": "chat",
+      "output_cost_per_token": 1e-05
+    },
+    "anthropic/claude-sonnet-5-6": {
+      "cache_read_input_token_cost": 1e-07,
       "input_cost_per_token": 2e-06,
       "litellm_provider": "anthropic",
       "mode": "chat",
@@ -300,6 +326,13 @@
       "output_cost_per_token": 5e-07
     },
     "openai/gpt-6.1-sol": {
+      "input_cost_per_token": 2e-06,
+      "litellm_provider": "openai",
+      "mode": "chat",
+      "output_cost_per_token": 1e-05
+    },
+    "openai/gpt-6.2-sol": {
+      "cache_read_input_token_cost": 1e-07,
       "input_cost_per_token": 2e-06,
       "litellm_provider": "openai",
       "mode": "chat",

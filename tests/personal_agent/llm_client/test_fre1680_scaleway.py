@@ -7,7 +7,9 @@ guarded client included) and assert the request it caught.
 The wire facts come from master's probe on the ticket (2026-10-24): one OpenAI-style
 dialect fits both models, ``reasoning_effort`` is the only thinking lever, and
 ``chat_template_kwargs`` and ``thinking`` have no effect. Only the value ``low`` was
-measured, so the AC-3 proof on the deployed path covers ``medium`` and ``high``.
+measured, so the AC-3 proof on the deployed path covers ``high``. FRE-2044: Scaleway turns a
+request for ``medium`` into ``max`` on glm-5.3 and refuses it on deepseek-v4.1-flash, so the
+levels are ``low``, ``high`` and ``max`` and ``medium`` is in no domain.
 """
 
 from __future__ import annotations
@@ -119,7 +121,31 @@ class TestDeepseekEffortDomain:
     def test_the_deepseek_domain_omits_medium_and_the_glm_domain_does_not(self) -> None:
         models = load_model_config().models
         assert models[_DEEPSEEK].reasoning_effort_domain == frozenset({"low", "high"})
-        assert models[_GLM].reasoning_effort_domain == frozenset({"low", "medium", "high"})
+        assert models[_GLM].reasoning_effort_domain == frozenset({"low", "high", "max"})
+
+    @pytest.mark.parametrize("mode_name", ["default", "worker", "fast", "planner"])
+    def test_a_glm_mode_at_medium_is_refused_at_catalog_load(self, mode_name: str) -> None:
+        """FRE-2044: the provider turns `medium` into `max`, so the catalog no longer takes it."""
+        data = _config_dict()
+        data["models"][_GLM]["modes"][mode_name] = {"reasoning_effort": "medium"}
+        with pytest.raises(ValidationError, match=_GLM):
+            ModelConfig.model_validate(data)
+
+    @pytest.mark.asyncio
+    async def test_a_call_site_medium_on_glm_is_refused_before_any_request(
+        self, _caught: list[_Sent]
+    ) -> None:
+        with pytest.raises(DialectParameterRejected, match="medium"):
+            await _respond(_GLM, reasoning_effort="medium")
+        assert _caught == []
+
+    def test_glm_max_is_a_declarable_level_and_deepseek_max_is_not(self) -> None:
+        data = _config_dict()
+        data["models"][_GLM]["modes"]["deep"] = {"reasoning_effort": "max"}
+        ModelConfig.model_validate(data)
+        data["models"][_DEEPSEEK]["modes"]["deep"] = {"reasoning_effort": "max"}
+        with pytest.raises(ValidationError, match=_DEEPSEEK):
+            ModelConfig.model_validate(data)
 
     @pytest.mark.parametrize("mode_name", ["default", "worker", "fast"])
     def test_a_deepseek_mode_at_medium_is_refused_at_catalog_load(self, mode_name: str) -> None:
@@ -147,14 +173,15 @@ class TestDialectVocabulary:
     def test_the_effort_domain_has_no_off_value(self) -> None:
         """The probe found no off switch, so ``none`` is not declarable."""
         domain = DIALECT_VALUE_DOMAINS[Dialect.SCALEWAY]["reasoning_effort"]
-        assert domain == frozenset({"low", "medium", "high"})
+        assert domain == frozenset({"low", "high", "max"})
 
     @pytest.mark.parametrize(
         "mode",
         [
-            {"reasoning_effort": "medium", "frequency_penalty": 0.5},
-            {"reasoning_effort": "medium", "enable_thinking": False},
-            {"reasoning_effort": "medium", "effort": "low"},
+            {"reasoning_effort": "low", "frequency_penalty": 0.5},
+            {"reasoning_effort": "low", "enable_thinking": False},
+            {"reasoning_effort": "low", "effort": "low"},
+            {"reasoning_effort": "medium"},
             {"reasoning_effort": "none"},
             {"reasoning_effort": "xhigh"},
         ],

@@ -270,15 +270,23 @@ providers:
     key_env: HERMES_ANTHROPIC_KEY
     transport: anthropic_messages
     default_model: claude-haiku-4-5-20251001
-    context_length: 200000           # the smallest window of the four models
+    context_length: 200000           # the smallest window of the six models
     discover_models: false
     # The output cap: Hermes sets max_tokens for the Messages API itself, from its own table
-    # (agent/anthropic_adapter.py:126-144). It gives 128,000 for claude-sonnet-5, claude-sonnet-5-5 and (default)
-    # claude-haiku-5-5, and 64,000 for claude-haiku-4-5: the values of the catalog.
+    # (agent/anthropic_adapter.py:126-144). It gives 128,000 for claude-sonnet-5, claude-sonnet-5-5,
+    # claude-sonnet-5-6 (match on `claude-sonnet-5`) and (default) claude-opus-5-6 and claude-haiku-5-5,
+    # and 64,000 for claude-haiku-4-5: the values of the catalog.
+    # FRE-2044: the two 5.6 models refuse thinking switched off. Hermes sends `thinking: disabled` for
+    # them when a person turns reasoning off (`/reasoning none`, `_accepts_thinking_disable`), and Anthropic
+    # answers 400. Leave reasoning on for these two models.
     models:
       claude-sonnet-5:
         context_length: 200000
       claude-sonnet-5-5:
+        context_length: 1000000
+      claude-sonnet-5-6:
+        context_length: 1000000
+      claude-opus-5-6:
         context_length: 1000000
       claude-haiku-4-5-20251001:
         context_length: 200000
@@ -291,11 +299,13 @@ providers:
     # No `transport`: Hermes takes the Responses API for this host by itself
     # (hermes_cli/runtime_provider.py `_detect_api_mode_for_url` :143-160, `is_official_openai_host`).
     default_model: gpt-5.4-mini
-    context_length: 128000           # the smallest window of the three models
+    context_length: 128000           # the smallest window of the four models
     discover_models: false
     # No output cap here. Hermes v1.0.3 reads a provider `extra_body`, not one per model, and the catalog caps differ
-    # (gpt-5.4-mini and gpt-6-luna 8,192, gpt-6.1-sol 128,000). The OpenAI project hard limit bounds the cost.
+    # (gpt-5.4-mini and gpt-6-luna 8,192, gpt-6.1-sol and gpt-6.2-sol 128,000). The OpenAI project hard limit bounds the cost.
     models:
+      gpt-6.2-sol:
+        context_length: 1050000
       gpt-6.1-sol:
         context_length: 1050000
       gpt-6-luna:
@@ -335,7 +345,8 @@ providers:
       glm-5.3:
         context_length: 262144
         # The catalog `reasoning_effort_domain`. The DEFAULT is `low` through `agent.reasoning_overrides` (the `agent:` block above).
-        reasoning_efforts: [low, medium, high]
+        # FRE-2044: no `medium`. Scaleway turns a request for `medium` into `max`, so the levels are low, high and max.
+        reasoning_efforts: [low, high, max]
       deepseek-v4.1-flash-1214:
         context_length: 262144
         # No `medium`: Scaleway answers 400 for it on this model (measured on 1214; config/models.yaml, FRE-1699, FRE-1989).

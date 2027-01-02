@@ -31,7 +31,7 @@ def test_the_local_qwen4_declares_the_builder_mode_at_low_effort() -> None:
     assert definition.modes["builder"].reasoning_effort == "low"
 
 
-@pytest.mark.parametrize("key", ["gpt-6.1-sol", "claude_sonnet_5_5", "claude_haiku_5_5"])
+@pytest.mark.parametrize("key", ["gpt-6.1-sol", "claude_sonnet_5_6", "claude_haiku_5_5"])
 def test_a_cloud_builder_asks_for_no_mode(key: str) -> None:
     """A cloud builder keeps the default mode that FRE-1691 measured."""
     assert co.artifact_builder_mode(load_model_config().models[key]) is None

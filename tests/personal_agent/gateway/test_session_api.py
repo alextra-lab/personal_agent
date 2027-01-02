@@ -862,18 +862,16 @@ def test_patch_selection_404_when_other_user_owns_it() -> None:
 # Every cloud-hosted primary candidate that stays selectable with slm_local down. FRE-1625
 # added gpt-6-luna, gpt-6.1-sol and claude_haiku_5_5 (pickable, bound to no role); FRE-1631
 # added claude_sonnet_5_5 the same way; FRE-2044 added claude_sonnet_5_6, claude_opus_5_6 and gpt-6.2-sol.
+# FRE-2049 removed claude_sonnet_5_5, claude_haiku and qwen3.8-27b-ovh.
 _CLOUD_PRIMARY_CANDIDATES = {
     "claude_sonnet",
-    "claude_sonnet_5_5",
     "claude_sonnet_5_6",
     "claude_opus_5_6",
     "gpt-6.2-sol",
-    "claude_haiku",
     "claude_haiku_5_5",
     "gpt-5.4-mini",
     "gpt-6-luna",
     "gpt-6.1-sol",
-    "qwen3.8-27b-ovh",
 }
 
 _CHECK_ALL_PROVIDERS = "personal_agent.llm_client.provider_health.check_all_providers"
@@ -886,7 +884,6 @@ _SELECTION_GET_ALL = (
 _ALL_PROVIDERS_UP = {
     "slm_local": True,
     "ovh": True,
-    "ovhcloud": True,
     "openai": True,
     "anthropic": True,
     "voyage": True,
@@ -964,9 +961,8 @@ def test_get_session_config_ac5_candidates_exclude_down_provider_both_directions
             resp = client.get(f"/api/v1/sessions/{sid}/config", headers=_AUTH_HEADERS)
 
     candidates = {c["key"] for c in resp.json()["roles"]["primary"]["candidates"]}
-    # qwen3.8-27b-ovh is the same Qwen the local seat serves, hosted by OVH — a
-    # cloud provider, so a down slm_local does not remove it. That is the point of
-    # the deployment: it stays selectable exactly when the local model cannot serve.
+    # Every cloud entry stays selectable when slm_local is down; that is the point of a hosted
+    # model. (FRE-2049 removed qwen3.8-27b-ovh, which the old comment named as the example.)
     assert candidates == _CLOUD_PRIMARY_CANDIDATES
     assert "qwen4-35b-a3b" not in candidates
     assert "embedding" not in candidates
@@ -1017,7 +1013,7 @@ def test_get_session_config_fre1415_single_model_host_hides_unloaded_local_deplo
     # FRE-1970 AC-1: the removed entry is never offered, whatever the host serves.
     assert "qwen3.8-flash-next" not in candidates
     # AC-3: cloud candidates are unaffected by the local served-id filter.
-    assert {"claude_sonnet", "claude_haiku", "gpt-5.4-mini"} <= candidates
+    assert {"claude_sonnet", "claude_haiku_5_5", "gpt-5.4-mini"} <= candidates
 
 
 def test_get_session_config_fre1816_unlisted_cloud_entry_is_not_a_candidate() -> None:
@@ -1053,7 +1049,7 @@ def test_get_session_config_fre1816_unlisted_cloud_entry_is_not_a_candidate() ->
     candidates = {c["key"] for c in resp.json()["roles"]["primary"]["candidates"]}
     assert "gpt-6.1-sol" in candidates
     assert not {"gpt-5.4-mini", "gpt-6-luna"} & candidates
-    assert {"claude_sonnet", "claude_haiku"} <= candidates
+    assert {"claude_sonnet", "claude_haiku_5_5"} <= candidates
 
 
 def test_get_session_config_fre1415_served_ids_probe_failure_excludes_all_local() -> None:
@@ -1143,7 +1139,7 @@ def test_get_session_config_ignores_a_stored_row_that_no_turn_reads() -> None:
     session_model = _make_session_model(session_id=sid, execution_profile="local")
     default = resolve_role_model_key("artifact_builder")
     # A stored key that is not the binding default, so that showing it would be visible.
-    stored = "claude_sonnet" if default != "claude_sonnet" else "claude_haiku"
+    stored = "claude_sonnet" if default != "claude_sonnet" else "claude_haiku_5_5"
 
     with ExitStack() as stack:
         stack.enter_context(_patched_user_resolver())

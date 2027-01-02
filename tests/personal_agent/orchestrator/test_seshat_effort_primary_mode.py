@@ -31,14 +31,11 @@ from tests.personal_agent.orchestrator.test_content_widening import (
 _CONFIG = load_model_config()
 _PICKABLE = sorted(k for k, m in _CONFIG.models.items() if m.kind is ModelKind.LLM)
 _FAST = {
-    "qwen3.8-27b-ovh",
     "claude_sonnet",
     # FRE-1625: the three entries it added declare a fast mode (ADR-0157 D5).
     "gpt-6-luna",
     "gpt-6.1-sol",
     "claude_haiku_5_5",
-    # FRE-1631: Sonnet 5.5 declares fast and deep (picker-only, bound to no role).
-    "claude_sonnet_5_5",
     # FRE-2044: the three picker-only entries declare fast (effort low); the two Claude ones also deep.
     "claude_sonnet_5_6",
     "claude_opus_5_6",
@@ -60,7 +57,6 @@ _FAST = {
 # FRE-1628: the first entry to declare a deep mode (ADR-0157 D5, effort high).
 _DEEP = {
     "claude_haiku_5_5",
-    "claude_sonnet_5_5",
     "claude_sonnet_5_6",
     "claude_opus_5_6",
     "qwen4-35b-a3b",
@@ -90,8 +86,9 @@ def _expected(level: str, key: str) -> str:
     return _declared_mode(level, key) or "default"
 
 
-def test_there_are_nineteen_pickable_deployments() -> None:
-    assert len(_PICKABLE) == 19
+def test_there_are_sixteen_pickable_deployments() -> None:
+    # FRE-2049 removed qwen3.8-27b-ovh, claude_sonnet_5_5 and claude_haiku: nineteen became sixteen.
+    assert len(_PICKABLE) == 16
     assert _FAST <= set(_PICKABLE)
 
 

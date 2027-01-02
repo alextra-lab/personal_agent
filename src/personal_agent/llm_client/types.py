@@ -251,6 +251,25 @@ class LLMModelNotServed(LLMServerError):
         self.model_id = model_id
 
 
+class LLMProviderAccountError(LLMClientError):
+    """Raised when a provider refuses the call for its key or its credit (FRE-2047).
+
+    HTTP 401, 402 and 403 all arrive here. The provider's answer does not say which of a wrong
+    key, an inactive key and an empty credit it means (measured for a wrong key only), so the
+    message names all of them. A retry of the same call cannot succeed.
+
+    Args:
+        provider_label: The provider's name for the owner, for example ``Nextbit``.
+        status: The HTTP status that the provider answered.
+    """
+
+    def __init__(self, provider_label: str, status: int) -> None:
+        """Name the provider and the status. The message holds no key and no account data."""
+        super().__init__(f"{provider_label} refused the request (HTTP {status})")
+        self.provider_label = provider_label
+        self.status = status
+
+
 class LLMInvalidResponse(LLMClientError):
     """Raised when LLM server returns invalid or unexpected response format."""
 

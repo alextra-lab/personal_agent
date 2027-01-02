@@ -46,7 +46,7 @@ _CHILD = textwrap.dedent(
     from litellm.types.utils import PromptTokensDetailsWrapper, Usage
 
     from personal_agent.config import load_model_config
-    from personal_agent.llm_client.models import ModelKind
+    from personal_agent.llm_client.models import ModelKind, litellm_model_string
     from personal_agent.llm_client.pricing import register_model_pricing
 
     FACTOR = {factor}
@@ -78,7 +78,7 @@ _CHILD = textwrap.dedent(
     def snapshot() -> dict:
         rows = {{}}
         for key, m in priced.items():
-            name = m.provider + "/" + m.id
+            name = litellm_model_string(m.provider, m.id)  # FRE-2047: Nextbit dispatches as openai/
             row = litellm.model_cost.get(name) or litellm.model_cost.get(m.id) or {{}}
             cost = litellm.completion_cost(
                 completion_response=ModelResponse(model=m.id, usage=usage()), model=name
@@ -90,6 +90,7 @@ _CHILD = textwrap.dedent(
                 "cache_write": bundled.get(m.id, {{}}).get("cache_creation_input_token_cost"),
                 "cost": cost,
                 "registered_input": m.input_cost_per_token,
+                "registered_cache_read": m.cached_input_cost_per_token,
                 "registered_output": m.output_cost_per_token,
             }}
         return rows
@@ -154,9 +155,11 @@ def _refresh_result() -> dict[str, Any]:
 
 
 def _expected_cost(row: dict[str, Any]) -> float:
-    """The cost by hand, from the registered input and output rates and the map's cache rates."""
+    """The cost by hand, from the registered rates, and the map's cache rates for the rest."""
     input_rate = row["registered_input"]
-    read_rate = row["cache_read"] if row["cache_read"] is not None else input_rate
+    # A cached price of the catalog comes first (FRE-2047), then the map's.
+    rates = (row["registered_cache_read"], row["cache_read"], input_rate)
+    read_rate = next(rate for rate in rates if rate is not None)
     write_rate = row["cache_write"] if row["cache_write"] is not None else input_rate
     uncached = 27691 - 13916 - 1921
     return float(

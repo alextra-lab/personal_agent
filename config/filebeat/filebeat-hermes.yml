@@ -254,7 +254,7 @@ processors:
           - regexp:
               message: '\bxox[abposr]-[A-Za-z0-9-]{10,}\b'
           - regexp:
-              message: '\b(sk|pk|rk)-[A-Za-z0-9_-]{16,}\b'
+              message: '\b((sk|pk|rk)-[A-Za-z0-9_-]{16,}|pk_[A-Za-z0-9_-]{24,})\b'
           - regexp:
               message: '\b[a-zA-Z][a-zA-Z0-9+.-]{0,31}://[^\s:/@]+:[^\s@/\[<$%{][^\s@/]*@'
           - regexp:

@@ -33,6 +33,7 @@ class ClassifiedError:
         "context_window",
         "output_cap",
         "broken_tool_call",
+        "provider_account",
         "generic",
     ]
     reason: str
@@ -67,6 +68,7 @@ def classify_error(error: Exception) -> ClassifiedError:
         LLMConnectionError,
         LLMModelNotServed,
         LLMOutputCapReached,
+        LLMProviderAccountError,
         LLMRateLimit,
         LLMServerError,
         LLMTimeout,
@@ -105,6 +107,22 @@ def classify_error(error: Exception) -> ClassifiedError:
             reason="The model wrote a broken tool call and gave no answer.",
             next_step="Retry, or ask a narrower question.",
             actions=retry_actions,
+        )
+
+    # FRE-2047: a wrong key, an inactive key or an empty credit. A retry cannot succeed, so the
+    # only action is to stop, and the next step names what the owner can do.
+    if isinstance(error, LLMProviderAccountError):
+        return ClassifiedError(
+            category="provider_account",
+            reason=(
+                f"{error.provider_label} refused the request (HTTP {error.status}): the API key "
+                "is wrong or inactive, or the credit of the account is used up."
+            ),
+            next_step=(
+                f"Check the key and the credit with {error.provider_label}, "
+                "or pick another model in the model picker."
+            ),
+            actions=("stop",),
         )
 
     # FRE-2020: before the generic server text. A retry of the same call cannot succeed while the

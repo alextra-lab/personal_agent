@@ -23,6 +23,13 @@ sources:
   voyage:
     url: https://docs.voyageai.com/docs/pricing.md
     max_bytes: 262144
+  # FRE-2047: the public model list of each Nextbit address. It needs no key.
+  nextbit:
+    url: https://eu.api.nextbit256.com/v1/models
+    max_bytes: 262144
+  nextbit_general:
+    url: https://api.nextbit256.com/v1/models
+    max_bytes: 262144
 
 models:
   claude_sonnet: {source: anthropic, name: "Claude Sonnet 5"}
@@ -34,6 +41,9 @@ models:
   gpt-6.1-sol: {source: openai}
   glm-5.3-scaleway: {source: scaleway}
   deepseek-v4.1-flash-scaleway: {source: scaleway}
+  muse-glimmer-1.5-nextbit: {source: nextbit}
+  qwen4-35b-nextbit: {source: nextbit}
+  deepseek-v4.1-flash-nextbit: {source: nextbit_general}
   qwen3.8-27b-ovh: {source: ovh}
   embedding: {source: ovh}
   reranker: {source: voyage}

@@ -78,6 +78,9 @@ class Dialect(str, Enum):
     whose only control is a top-level ``reasoning_effort`` (low, medium, high). It sends none of the
     llama.cpp keys (``cache_prompt``, ``return_progress``, ``chat_template_kwargs``, ``min_p`` and the
     penalties).
+    ``nextbit`` (FRE-2047) is a tenth: the vLLM servers of Nextbit behind one OpenAI-compatible
+    API, serving Muse Glimmer, Qwen4 and DeepSeek Flash. Its only thinking lever is a top-level
+    ``reasoning_effort``.
     """
 
     LLAMACPP_QWEN = "llamacpp_qwen"
@@ -89,6 +92,29 @@ class Dialect(str, Enum):
     ANTHROPIC_ADAPTIVE = "anthropic_adaptive"
     ANTHROPIC_BUDGET = "anthropic_budget"
     SCALEWAY = "scaleway"
+    NEXTBIT = "nextbit"
+
+
+#: Catalog providers that litellm does not know, and that speak the OpenAI chat API (FRE-2047).
+#: litellm 1.114.2 answers ``LLM Provider NOT provided`` for ``nextbit/<id>``, so these dispatch
+#: as its OpenAI-compatible provider (``openai/<id>`` with the provider's ``api_base``), the way
+#: a local deployment does. Name and price keys follow the dispatch string.
+OPENAI_COMPATIBLE_PROVIDERS: frozenset[str] = frozenset({"nextbit", "nextbit_general"})
+
+
+def litellm_model_string(provider: str, model_id: str) -> str:
+    """Return the model string that a cloud call hands to litellm, and that prices are keyed by.
+
+    Args:
+        provider: The catalog provider key.
+        model_id: The provider's own model id.
+
+    Returns:
+        ``openai/<id>`` for a provider in :data:`OPENAI_COMPATIBLE_PROVIDERS`, else
+        ``<provider>/<id>``.
+    """
+    prefix = "openai" if provider in OPENAI_COMPATIBLE_PROVIDERS else provider
+    return f"{prefix}/{model_id}"
 
 
 class ModeSpec(BaseModel):
@@ -243,6 +269,12 @@ DIALECT_FIELDS: dict[Dialect, frozenset[str]] = {
     Dialect.SCALEWAY: frozenset(
         {"reasoning_effort", "temperature", "top_p", "presence_penalty", "seed"}
     ),
+    # FRE-2047: the fields that the catalog modes use, and that Nextbit lists for all three
+    # models (`supported_sampling_parameters` of its /v1/models). The API does not refuse a field
+    # that it does not know (measured 2027-01-02: HTTP 200 for top_k, min_p and a made-up
+    # `repeat_penalty`), so a 200 proves nothing. A field is declarable only after a measured
+    # effect. Effort is the only one with one (see DIALECT_VALUE_DOMAINS).
+    Dialect.NEXTBIT: frozenset({"reasoning_effort", "temperature", "top_p", "seed"}),
 }
 
 #: Per-dialect value restrictions narrower than the field's own type (ADR-0145
@@ -268,6 +300,11 @@ DIALECT_VALUE_DOMAINS: dict[Dialect, dict[str, frozenset[str]]] = {
     # measured (it cut GLM's reasoning from 26 to 6 tokens). `medium` and `high` are
     # the OpenAI-standard values and are checked on the deployed path (AC-3).
     Dialect.SCALEWAY: {"reasoning_effort": frozenset({"low", "medium", "high"})},
+    # FRE-2047: the values of the three Nextbit models, measured on 2027-01-02 (the notes on the
+    # ticket). Glimmer and Qwen4 accept any string, even a made-up one. Flash answers HTTP 400 for
+    # a made-up value. `max` is not declarable: it gave the same output as `xhigh` on Qwen4. Each
+    # model narrows this domain with its own `reasoning_effort_domain`.
+    Dialect.NEXTBIT: {"reasoning_effort": frozenset({"none", "low", "medium", "high", "xhigh"})},
 }
 
 
@@ -324,6 +361,9 @@ SYNTHESIS_RETAINS_TOOLS: Mapping[Dialect, bool] = {
     Dialect.ANTHROPIC_ADAPTIVE: True,
     Dialect.ANTHROPIC_BUDGET: True,
     Dialect.SCALEWAY: False,
+    # FRE-2047: measured on all three Nextbit models, 2027-01-02. `tool_choice: "none"` beside a
+    # retained `tools` array gave a text answer and no tool call (finish_reason stop).
+    Dialect.NEXTBIT: True,
 }
 
 
@@ -388,6 +428,10 @@ LANDING_ACCEPTS_JSON_SCHEMA: Mapping[Dialect, bool] = {
     Dialect.ANTHROPIC_ADAPTIVE: False,
     Dialect.ANTHROPIC_BUDGET: False,
     Dialect.SCALEWAY: False,
+    # FRE-2047: a toy schema with `strict` beside `tools` and `tool_choice: "none"` returned valid
+    # JSON on all three models, but the worker report schema was not tried. The prose landing
+    # until it is.
+    Dialect.NEXTBIT: False,
 }
 
 
@@ -444,6 +488,7 @@ LANDING_SCHEMA_BREAKS_PREFIX_CACHE: Mapping[Dialect, bool] = {
     Dialect.ANTHROPIC_ADAPTIVE: False,
     Dialect.ANTHROPIC_BUDGET: False,
     Dialect.SCALEWAY: False,
+    Dialect.NEXTBIT: False,  # FRE-2047: the prose landing, so no schema is sent
 }
 
 
@@ -900,6 +945,17 @@ class ModelDefinition(BaseModel):
             "USD cost per output token (ADR-0101 §8b / FRE-691). See input_cost_per_token."
         ),
     )
+    cached_input_cost_per_token: float | None = Field(
+        default=None,
+        ge=0.0,
+        description=(
+            "USD cost per input token that the vendor read from its prompt cache (FRE-2047). "
+            "Registered into litellm as cache_read_input_token_cost, so a response that reports "
+            "prompt_tokens_details.cached_tokens is priced at this rate for those tokens. None = "
+            "litellm prices cached tokens by its own map (and at the full input rate when the map "
+            "holds none). Needs input_cost_per_token and may not be above it."
+        ),
+    )
     input_cost_per_token_eur: float | None = Field(
         default=None,
         ge=0.0,
@@ -974,6 +1030,27 @@ class ModelDefinition(BaseModel):
                     f"config/fx/eur_usd.yaml ({usd}); write the EUR price only"
                 )
             setattr(self, usd_field, usd)
+        return self
+
+    @model_validator(mode="after")
+    def _cached_price_is_not_above_the_input_price(self) -> "ModelDefinition":
+        """A cached input price needs the input price and may not be above it (FRE-2047).
+
+        Returns:
+            This definition, unchanged.
+
+        Raises:
+            ValueError: If the cached price is set without an input price, or is above it.
+        """
+        if self.cached_input_cost_per_token is None:
+            return self
+        if self.input_cost_per_token is None:
+            raise ValueError("cached_input_cost_per_token needs input_cost_per_token")
+        if self.cached_input_cost_per_token > self.input_cost_per_token:
+            raise ValueError(
+                f"cached_input_cost_per_token {self.cached_input_cost_per_token} is above "
+                f"input_cost_per_token {self.input_cost_per_token}"
+            )
         return self
 
     @model_validator(mode="after")

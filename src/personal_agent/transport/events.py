@@ -468,6 +468,7 @@ class ClassifiedErrorEvent:
         "context_window",
         "output_cap",
         "broken_tool_call",
+        "provider_account",
         "generic",
     ]
     reason: str

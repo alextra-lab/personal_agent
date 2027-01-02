@@ -378,12 +378,43 @@ def parse_ovh(body: bytes, wanted: Wanted = None) -> dict[str, Reading]:
     return table
 
 
+@_strict
+def parse_nextbit(body: bytes, wanted: Wanted = None) -> dict[str, Reading]:
+    """Parse the public model list of a Nextbit address (JSON, ``/v1/models``, no key needed).
+
+    ``pricing.prompt`` and ``pricing.completion`` are USD per token, as decimal text, so the
+    price per million tokens is that number times one million. The cached input price
+    (``input_cache_read``) is not read: the catalog does not model it (FRE-2047).
+    """
+    data = json.loads(body)
+    table: dict[str, Reading] = {}
+    seen = False
+    for model in data["data"]:
+        name = model["id"]
+        seen = True
+        if _skip(name, wanted):
+            continue
+        pricing = model["pricing"]
+        prompt = Decimal(pricing["prompt"])
+        completion = Decimal(pricing["completion"])
+        if name in table or prompt <= 0 or completion <= 0:
+            raise _bad(f"the price of {name!r} is repeated or not positive")
+        table[name] = Reading(prompt * _MILLION, completion * _MILLION, "USD")
+    if not seen:
+        raise _bad("no model in the list")
+    return table
+
+
 PARSERS: Mapping[str, Parser] = {
     "anthropic": parse_anthropic,
     "openai": parse_openai,
     "scaleway": parse_scaleway,
     "ovh": parse_ovh,
     "voyage": parse_voyage,
+    # FRE-2047: one list and one parser for each address. A model is checked against the address
+    # that it is called on.
+    "nextbit": parse_nextbit,
+    "nextbit_general": parse_nextbit,
 }
 
 

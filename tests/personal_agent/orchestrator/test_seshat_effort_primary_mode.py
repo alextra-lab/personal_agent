@@ -1,8 +1,8 @@
 """FRE-1622 (ADR-0157 D5): the answering model runs the level's mode, else ``default`` (AC-4).
 
 Both client paths: the session's primary through ``get_llm_client``, and the vision escalation
-through ``get_llm_client_for_key``. The thirteen pickable deployments (twelve, plus the Glimmer entry of FRE-2020)
-are every ``kind: llm`` entry of the shipped catalog (``is_selectable_binding`` for the open ``primary`` role).
+through ``get_llm_client_for_key``. The sixteen pickable deployments (twelve, plus the Glimmer entry of FRE-2020 and the three
+Nextbit entries of FRE-2047) are every ``kind: llm`` entry of the shipped catalog (``is_selectable_binding`` for the open ``primary`` role).
 """
 
 from __future__ import annotations
@@ -48,6 +48,10 @@ _FAST = {
     "nemochonk",
     # FRE-2020: Glimmer declares fast (effort low) and deep (effort high).
     "muse-glimmer-1.5",
+    # FRE-2047: the three Nextbit entries declare a fast mode (low effort).
+    "muse-glimmer-1.5-nextbit",
+    "qwen4-35b-nextbit",
+    "deepseek-v4.1-flash-nextbit",
 }
 # FRE-1628: the first entry to declare a deep mode (ADR-0157 D5, effort high).
 _DEEP = {
@@ -56,6 +60,9 @@ _DEEP = {
     "qwen4-35b-a3b",
     "nemochonk",
     "muse-glimmer-1.5",
+    # FRE-2047: Glimmer (effort high) and Qwen4 (effort xhigh) at Nextbit declare a deep mode.
+    "muse-glimmer-1.5-nextbit",
+    "qwen4-35b-nextbit",
 }
 _DECLARED = {"fast": _FAST, "deep": _DEEP}
 
@@ -77,8 +84,8 @@ def _expected(level: str, key: str) -> str:
     return _declared_mode(level, key) or "default"
 
 
-def test_there_are_thirteen_pickable_deployments() -> None:
-    assert len(_PICKABLE) == 13
+def test_there_are_sixteen_pickable_deployments() -> None:
+    assert len(_PICKABLE) == 16
     assert _FAST <= set(_PICKABLE)
 
 

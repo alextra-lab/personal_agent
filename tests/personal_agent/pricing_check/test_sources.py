@@ -18,6 +18,7 @@ from personal_agent.pricing_check.sources import (
     Reading,
     SourceError,
     parse_anthropic,
+    parse_nextbit,
     parse_openai,
     parse_ovh,
     parse_scaleway,
@@ -87,7 +88,25 @@ def test_a_fault_in_the_row_of_another_model_does_not_fail_the_source() -> None:
 
 
 def test_every_source_has_a_parser() -> None:
-    assert set(PARSERS) == {"anthropic", "openai", "scaleway", "ovh", "voyage"}
+    assert set(PARSERS) == {
+        "anthropic",
+        "openai",
+        "scaleway",
+        "ovh",
+        "voyage",
+        "nextbit",
+        "nextbit_general",
+    }
+
+
+def test_nextbit_reads_the_price_per_token_as_a_price_per_million() -> None:
+    """FRE-2047: the list gives USD per token as text. The fixture is the answer of 2027-01-02."""
+    table = parse_nextbit(_read("nextbit.json"))
+    assert _price(table, "muse:glimmer-1.5") == (Decimal("0.27"), Decimal("1.08"), "USD")
+    assert _price(table, "qwen:4-35b") == (Decimal("0.06"), Decimal("0.35"), "USD")
+    assert "deepseek:v4.1-flash" not in table  # the EU list does not hold Flash
+    general = parse_nextbit(_read("nextbit_general.json"))
+    assert _price(general, "deepseek:v4.1-flash") == (Decimal("0.21"), Decimal("0.84"), "USD")
 
 
 def _json(mutate: Callable[[dict[str, object]], None], name: str) -> bytes:
@@ -138,6 +157,16 @@ _NEGATIVES: list[tuple[str, Callable[[], object]]] = [
     (
         "scaleway currency changed",
         lambda: parse_scaleway(_read("scaleway.json").replace(b'"EUR"', b'"USD"')),
+    ),
+    ("nextbit not json", lambda: parse_nextbit(b"<html>")),
+    ("nextbit empty list", lambda: parse_nextbit(b'{"data": []}')),
+    (
+        "nextbit price field renamed",
+        lambda: parse_nextbit(_read("nextbit.json").replace(b'"prompt"', b'"input"')),
+    ),
+    (
+        "nextbit zero price",
+        lambda: parse_nextbit(_read("nextbit.json").replace(b'"0.00000027"', b'"0"')),
     ),
     ("ovh not json", lambda: parse_ovh(b"[]")),
     (

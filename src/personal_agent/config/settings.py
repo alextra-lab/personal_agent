@@ -2041,6 +2041,15 @@ class AppConfig(BaseSettings):
         ),
         json_schema_extra={"secret": True},
     )
+    nextbit_api_key: str | None = Field(
+        default=None,
+        description=(
+            "Nextbit API key, sent as a Bearer token to both Nextbit addresses (FRE-2047). "
+            "Unset by default: the nextbit models then do not list in the picker. "
+            "Env var: AGENT_NEXTBIT_API_KEY"
+        ),
+        json_schema_extra={"secret": True},
+    )
     dev_broker_control_secret: str | None = Field(
         default=None,
         description=(

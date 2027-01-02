@@ -407,6 +407,8 @@ What each compose file declares is `AGENT_DEPLOYMENT_PROFILE` (`local` | `cloud`
 | `anthropic` | (cloud) | Anthropic Claude models | `anthropic_api_key` |
 | `openai` | (cloud) | OpenAI models for extraction | `openai_api_key` |
 | `scaleway` | https://api.scaleway.ai/v1 | Scaleway Generative APIs — `glm-5.3-scaleway` and `deepseek-v4.1-flash-scaleway`, picker-only (FRE-1680) | `scaleway_secret_key` |
+| `nextbit` | https://eu.api.nextbit256.com/v1 | Nextbit, EU address (Spain) — `muse-glimmer-1.5-nextbit` and `qwen4-35b-nextbit`, picker-only (FRE-2047) | `nextbit_api_key` |
+| `nextbit_general` | https://api.nextbit256.com/v1 | Nextbit, general address — `deepseek-v4.1-flash-nextbit` only, picker-only; the text can leave the EU. One key serves both addresses (FRE-2047) | `nextbit_api_key` |
 
 ### Layer 2 — Live model assignments (embeddings and reranker)
 

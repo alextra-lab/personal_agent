@@ -34,7 +34,7 @@ import re
 from collections.abc import Mapping
 from decimal import Decimal
 
-from personal_agent.llm_client.models import ModelDefinition
+from personal_agent.llm_client.models import ModelDefinition, litellm_model_string
 from personal_agent.llm_client.pricing import price_map_entry
 
 #: The providers whose tier applies at N tokens and above, not only above N. It is litellm's
@@ -109,7 +109,7 @@ def worst_case_rates(model: ModelDefinition, prompt_bound: int) -> tuple[Decimal
     input_rates = [Decimal(str(model.input_cost_per_token or 0))]
     output_rates = [Decimal(str(model.output_cost_per_token or 0))]
     inclusive = tier_is_inclusive(model.provider)
-    for key in (model.id, f"{model.provider}/{model.id}"):
+    for key in (model.id, litellm_model_string(model.provider or "", model.id)):
         entry = price_map_entry(key)
         if entry is not None:
             inputs, outputs = _reachable_rates(entry, prompt_bound, inclusive=inclusive)

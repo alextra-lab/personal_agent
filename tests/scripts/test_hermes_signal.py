@@ -946,7 +946,8 @@ def test_fre2049_hermes_has_no_ovh_provider_no_ovh_key_and_no_ovh_host_of_its_ow
     hosts = [ln for ln in _squid() if ln.startswith("acl hermes_hosts ")]
     assert len(hosts) == 1 and "ovh.net" not in hosts[0]
     hindsight = [ln for ln in _squid() if ln.startswith("acl hindsight_hosts ")]
-    assert len(hindsight) == 1 and "oai.endpoints.kepler.ai.cloud.ovh.net" in hindsight[0]
+    assert len(hindsight) == 1
+    assert hindsight[0].split().count("oai.endpoints.kepler.ai.cloud.ovh.net") == 1
 
 
 def test_speech_to_text_is_off_and_cron_is_pinned_to_qwen4(config: dict[str, object]) -> None:

@@ -41,18 +41,15 @@ def _eur(model_id: str, i: str, o: str | None = None) -> InUse:
 
 _IN_USE: dict[str, InUse] = {
     "claude_sonnet": _usd("claude-sonnet-5", "2", "10"),
-    "claude_sonnet_5_5": _usd("claude-sonnet-5-5", "2", "10"),
     "claude_sonnet_5_6": _usd("claude-sonnet-5-6", "2", "10"),
     "claude_opus_5_6": _usd("claude-opus-5-6", "4", "20"),
     "claude_haiku_5_5": _usd("claude-haiku-5-5", "0.1", "0.5"),
-    "claude_haiku": _usd("claude-haiku-4-5", "1", "5"),
     "gpt-5.4-mini": _usd("gpt-5.4-mini", "0.75", "4.5"),
     "gpt-6-luna": _usd("gpt-6-luna", "0.1", "0.5"),
     "gpt-6.1-sol": _usd("gpt-6.1-sol", "2", "10"),
     "gpt-6.2-sol": _usd("gpt-6.2-sol", "2", "10"),
     "glm-5.3-scaleway": _eur("glm-5.3", "1.8", "5.5"),
     "deepseek-v4.1-flash-scaleway": _eur("deepseek-v4.1-flash-1017", "0.6", "1.8"),
-    "qwen3.8-27b-ovh": _eur("Qwen3.8-27B", "0.4", "2.7"),
     "embedding": _eur("Qwen3-Embedding-8B", "0.1"),
     "reranker": _usd("rerank-3", "0.05"),
 }
@@ -128,7 +125,7 @@ def test_a_source_that_fails_leaves_the_other_sources_alone() -> None:
 
 def test_a_changed_form_names_the_source() -> None:
     rows = _check(_served(anthropic=b"<html>moved</html>"))
-    assert {rows[k].status for k in ("claude_sonnet", "claude_haiku")} == {"form_changed"}
+    assert {rows[k].status for k in ("claude_sonnet", "claude_haiku_5_5")} == {"form_changed"}
     assert "changed its form" in rows["claude_sonnet"].detail
     assert rows["gpt-5.4-mini"].status == "same"
 
@@ -164,3 +161,11 @@ def test_the_catalog_prices_in_the_billing_currency() -> None:
 def test_a_source_url_is_https_with_no_credential(name: str) -> None:
     url = _PLAN.sources[name].url
     assert url.startswith("https://") and "@" not in url and "key" not in url.lower()
+
+
+def test_the_ovh_embedding_keeps_its_price_check() -> None:
+    """FRE-2049 AC-3: the chat entry left the `ovh` source, the embedding is still read from it."""
+    assert _PLAN.models["embedding"].source == "ovh"
+    row = _check(_served())["embedding"]
+    assert row.status == "same"
+    assert "qwen3.8-27b-ovh" not in _PLAN.models

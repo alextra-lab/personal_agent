@@ -39,7 +39,7 @@ _FILEBEAT = _ROOT / "config" / "filebeat" / "filebeat-hermes.yml"
 _HARNESS = _ROOT / "infrastructure" / "scripts" / "harness.sh"
 
 _TAG = "seshat-hermes:1.0.3-hs1"
-_PROXY_TAG = "seshat-hermes-proxy:0.3"
+_PROXY_TAG = "seshat-hermes-proxy:0.4"
 _CLOUD = _ROOT / "docker-compose.cloud.yml"
 _CADDYFILE = _ROOT / "config" / "cloud-sim" / "Caddyfile"
 _MODEL_SUBNET = "10.214.0.0/24"
@@ -344,14 +344,14 @@ def test_squid_gives_the_hindsight_subnet_two_hosts_and_denies_it_the_rest() -> 
 
 
 def test_hindsight_adds_no_host_to_the_hermes_list() -> None:
-    """FRE-1856 added none. FRE-1845 added the four model vendors, for Hermes only.
+    """FRE-1856 added none. FRE-1845 added the model vendors, for Hermes only (FRE-2049 took the OVH host out).
 
     The hosts of Hindsight stay in `hindsight_hosts`, and `deny hindsight_src` keeps the Hermes hosts from its subnet.
     """
     acl = [ln for ln in _squid() if ln.startswith("acl hermes_hosts ")]
     assert acl == [
         "acl hermes_hosts dstdomain -n api.exa.ai api.search.brave.com mcp.context7.com "
-        "api.anthropic.com api.openai.com oai.endpoints.kepler.ai.cloud.ovh.net api.scaleway.ai"
+        "api.anthropic.com api.openai.com api.scaleway.ai"
     ]
     assert f"acl hindsight_hosts dstdomain -n {_EMBED_HOST} {_RERANK_HOST}" in _squid()
 
@@ -976,6 +976,7 @@ def test_the_proxy_has_a_new_image_tag_so_that_a_rollback_by_tag_restores_the_ol
     readme = (_HERMES / "README.md").read_text(encoding="utf-8")
     assert (
         _PROXY_TAG in readme
+        and "seshat-hermes-proxy:0.3" in readme
         and "seshat-hermes-proxy:0.2" in readme
         and "seshat-hermes-proxy:0.1" in readme
     )

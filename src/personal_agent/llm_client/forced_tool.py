@@ -1,8 +1,8 @@
 """Whether a client's deployment can force a tool (FRE-1647).
 
 Three producers force their single tool so the model cannot answer in prose:
-``span_extraction``, ``entailment`` and ``session_summary``. ``claude-sonnet-5-5``
-returns 400 on a forced ``tool_choice``, and litellm 1.106.0 and 1.114.2 refuse it client-side
+``span_extraction``, ``entailment`` and ``session_summary``. ``claude-sonnet-5-6``
+returns 400 on a forced ``tool_choice``, and litellm refuses it client-side
 (``supports_forced_tool_use: false`` in its map). On such a deployment the producers
 send ``"auto"`` with the same single tool. Their prompts already say to answer only
 through the tool, and a reply with no tool call goes through each producer's existing

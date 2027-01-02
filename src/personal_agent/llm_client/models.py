@@ -66,8 +66,8 @@ class Dialect(str, Enum):
 
     Declared once on a :class:`ProviderDefinition` and overridable on a
     :class:`ModelDefinition` that disagrees with its provider — the Anthropic case,
-    where Sonnet 5 and Haiku 4.5 share a provider entry but speak different
-    dialects (FRE-1430 F6). Five dialects cover every declared chat model measured
+    where two models share a provider entry but speak different
+    dialects (FRE-1430 F6: Sonnet 5 and Haiku 4.5 did, before Haiku 4.5 left the catalog, FRE-2049). Five dialects cover every declared chat model measured
     by FRE-1430: no two of the five agree on what they accept. ``scaleway`` (FRE-1680)
     is a sixth, added for Scaleway Generative APIs. ``llamacpp_qwen4`` (FRE-1804) is a
     seventh: llama.cpp serving the Qwen4 chat template, which takes its effort inside

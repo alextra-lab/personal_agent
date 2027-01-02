@@ -416,7 +416,7 @@ class TestEachRouteSendsOnAGuardedClient:
 
     @pytest.mark.asyncio
     async def test_anthropic_route(self, _caught: list[_Sent]) -> None:
-        await _respond("claude_sonnet_5_5")
+        await _respond("claude_sonnet_5_6")
 
         assert [s.path for s in _caught] == ["/v1/messages"]
         assert _caught[0].guarded
@@ -477,7 +477,7 @@ def _vendor_host(provider: str) -> str:
 
 
 _ROUTES = [
-    pytest.param("claude_sonnet_5_5", "anthropic", None, "/messages", id="anthropic"),
+    pytest.param("claude_sonnet_5_6", "anthropic", None, "/messages", id="anthropic"),
     pytest.param("gpt-6-luna", "openai", [_TOOL], "/chat/completions", id="openai-chat"),
     pytest.param("glm-5.3-scaleway", "scaleway", [_TOOL], "/chat/completions", id="scaleway"),
     pytest.param("gpt-6.1-sol", "openai", [_TOOL], "/responses", id="responses"),
@@ -560,7 +560,7 @@ class TestTheAnthropicWireIsUnchanged:
     @pytest.mark.asyncio
     async def test_a_worker_call_with_tools_and_a_cached_tail(self, _caught: list[_Sent]) -> None:
         await _respond(
-            "claude_sonnet_5_5",
+            "claude_sonnet_5_6",
             mode="worker",
             tools=[_TOOL, {**_TOOL, "function": {**_TOOL["function"], "name": "read_file"}}],
             cache_tail=True,
@@ -618,9 +618,8 @@ class TestThinkingOffOnAnthropic:
     """FRE-1937: what ``disable_thinking`` and a call-site ``none`` send, per catalog model.
 
     Sonnet 5 (the dev broker's model) and Haiku 5.5 are unchanged from 1.106.0: ``disabled``.
-    Sonnet 5.5 changed. 1.106.0 omitted ``thinking`` for it; 1.114.2 sends ``between_tools``,
-    which does not switch thinking off. No catalog mode, role or broker route uses Sonnet 5.5
-    with either lever (it is a picker-only entry), so this records the change and nothing sends it.
+    Sonnet 5.5 changed (1.106.0 omitted ``thinking`` for it; 1.114.2 sent ``between_tools``, which
+    does not switch thinking off). FRE-2049 removed that entry from the catalog, with its two rows.
     """
 
     @pytest.mark.asyncio
@@ -630,8 +629,6 @@ class TestThinkingOffOnAnthropic:
             ("claude_sonnet", {"disable_thinking": True}, {"type": "disabled"}),
             ("claude_haiku_5_5", {"disable_thinking": True}, {"type": "disabled"}),
             ("claude_haiku_5_5", {"reasoning_effort": "none"}, {"type": "disabled"}),
-            ("claude_sonnet_5_5", {"disable_thinking": True}, {"type": "between_tools"}),
-            ("claude_sonnet_5_5", {"reasoning_effort": "none"}, {"type": "between_tools"}),
         ],
     )
     async def test_the_thinking_field_on_the_wire(

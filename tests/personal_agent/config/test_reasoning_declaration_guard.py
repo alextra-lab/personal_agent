@@ -299,7 +299,7 @@ class TestOpenSelectionWalksEverySelectableEntry:
     names — passed by never being asked.
     """
 
-    def test_the_real_repos_six_kind_llm_entries_are_all_reachable(self) -> None:
+    def test_the_real_repos_kind_llm_entries_are_all_reachable(self) -> None:
         """AC-1 — every entry the primary picker can offer is in the walked set.
 
         ADR-0145 D1 (FRE-1445) deleted the two local `-instruct` twins, dropping
@@ -316,7 +316,8 @@ class TestOpenSelectionWalksEverySelectableEntry:
         FRE-2020 added muse-glimmer-1.5 (selectable, bound to no role), raising it to thirteen.
         FRE-2047 added the three Nextbit entries (selectable, bound to no role), raising it to
         sixteen. FRE-2044 added claude_sonnet_5_6, claude_opus_5_6 and gpt-6.2-sol (selectable, bound to
-        no role), raising it to nineteen.
+        no role), raising it to nineteen. FRE-2049 removed qwen3.8-27b-ovh, claude_sonnet_5_5 and claude_haiku,
+        lowering it to sixteen.
         """
         catalog = _load_yaml(_REPO_ROOT / "config" / "models.yaml")
         bindings = load_matrix(_REPO_ROOT).get("bindings")
@@ -326,14 +327,11 @@ class TestOpenSelectionWalksEverySelectableEntry:
             "qwen4-35b-a3b",
             "nemochonk",
             "muse-glimmer-1.5",
-            "qwen3.8-27b-ovh",
             "claude_sonnet",
-            "claude_haiku",
             "gpt-5.4-mini",
             "gpt-6-luna",
             "gpt-6.1-sol",
             "claude_haiku_5_5",
-            "claude_sonnet_5_5",
             "glm-5.3-scaleway",
             "deepseek-v4.1-flash-scaleway",
             "muse-glimmer-1.5-nextbit",

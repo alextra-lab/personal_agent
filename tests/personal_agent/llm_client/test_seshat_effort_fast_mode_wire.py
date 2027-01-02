@@ -3,7 +3,8 @@
 * ``chat_template_kwargs`` with ``reasoning_effort: "low"`` on the ``llamacpp_qwen4`` entry
   (``qwen4-35b-a3b``). FRE-1818 and FRE-1970 removed the other local entries, so the plain
   ``llamacpp_qwen`` fast wire (thinking off) has no catalog model and no test here;
-* ``reasoning_effort: "none"`` on ``qwen3.8-27b-ovh``;
+* ``reasoning_effort: "none"`` on a fixture deployment of the ``ovh_qwen`` dialect (FRE-2049 removed
+  the catalog's only entry of it, ``qwen3.8-27b-ovh``; the dialect code stays);
 * ``effort: "low"`` on ``claude_sonnet`` (litellm's input name is ``reasoning_effort``, which it
   maps to Anthropic's adaptive ``effort``, as the ``worker`` mode test asserts).
 
@@ -27,6 +28,7 @@ from personal_agent.config.seshat_effort import (
 )
 from personal_agent.llm_client.models import ModelConfig
 from personal_agent.llm_client.types import ModelRole
+from tests._helpers.dialect_fixtures import OVH_QWEN_KEY, catalog_with_fixture_entries
 from tests._helpers.trace import make_test_ctx
 from tests.personal_agent.llm_client.test_worker_mode_dispatch_per_dialect import (
     _apply,
@@ -76,7 +78,8 @@ class TestTheFastModeReachesTheWire:
 
     @pytest.mark.asyncio
     async def test_ovh_qwen_sends_reasoning_effort_none(self) -> None:
-        captured, mode = await _dispatch_primary_as("qwen3.8-27b-ovh")
+        with catalog_with_fixture_entries():
+            captured, mode = await _dispatch_primary_as(OVH_QWEN_KEY)
         assert mode == "fast"
         assert captured["reasoning_effort"] == "none"
         # `default` declares temperature 1.0; `fast` declares none.
@@ -98,15 +101,16 @@ class TestTheCatalog:
         ("key", "fast"),
         [
             ("qwen4-35b-a3b", {"reasoning_effort": "medium"}),
-            ("qwen3.8-27b-ovh", {"effort": "low"}),
-            ("qwen3.8-27b-ovh", {"reasoning_effort": "high"}),
+            (OVH_QWEN_KEY, {"effort": "low"}),
+            (OVH_QWEN_KEY, {"reasoning_effort": "high"}),
             ("claude_sonnet", {"enable_thinking": False}),
         ],
     )
     def test_a_fast_mode_outside_its_dialect_is_refused(
         self, key: str, fast: dict[str, object]
     ) -> None:
-        raw = yaml.safe_load(CATALOG_PATH.read_text())
+        with catalog_with_fixture_entries() as path:
+            raw = yaml.safe_load(path.read_text())
         raw["models"][key]["modes"]["fast"] = fast
         with pytest.raises(ValueError, match="fast"):
             ModelConfig.model_validate(raw)

@@ -1717,7 +1717,7 @@ def _reachable_llm_deployment_keys(models: JSONDict, bindings: JSONDict) -> set[
     at least one role is ``open`` to ``kind: llm``,
     :func:`personal_agent.config.model_loader.role_candidates` offers that role
     every ``kind: llm`` catalog entry, not only the one its own binding names
-    (``qwen3.8-27b-ovh`` reaches a real turn exactly this way, and no binding
+    (``glm-5.3-scaleway`` reaches a real turn exactly this way, and no binding
     names it). Live-only conditions (provider health, served-id confirmation)
     are outside this check's remit; declaration correctness does not depend on
     reachability at read time.

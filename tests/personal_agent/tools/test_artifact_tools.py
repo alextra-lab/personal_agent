@@ -1913,7 +1913,7 @@ async def test_artifact_draft_no_decision_sizes_to_configured_default(
     """
     monkeypatch.setattr(artifact_tools.settings, "artifact_draft_max_tokens", 2048)
     _store, client = _install_draft_fakes(monkeypatch, completion_tokens=2048)
-    _install_builder_decision(resolution="timeout_default", action_id="claude_haiku")
+    _install_builder_decision(resolution="timeout_default", action_id="claude_haiku_5_5")
 
     await artifact_tools.artifact_draft_executor(
         slug="timeout-sizing", title="T", summary="S", plan="A plan.", ctx=_ctx()

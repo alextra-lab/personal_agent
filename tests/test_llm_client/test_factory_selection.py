@@ -34,7 +34,7 @@ def _reset_context() -> Iterator[None]:
 
 def _other_than(default_key: str) -> str:
     """A cloud chat deployment that is not ``default_key``, to inject as a selection."""
-    return "claude_sonnet" if default_key != "claude_sonnet" else "claude_haiku"
+    return "claude_sonnet" if default_key != "claude_sonnet" else "claude_haiku_5_5"
 
 
 class TestPrimarySelectionDispatch:

@@ -54,7 +54,7 @@ def resolve(role: str) -> str:
             ``config.roles`` rather than trusting :func:`resolve_role_target`
             alone — that resolver falls back to treating an unbound name as a
             literal deployment key, which would let a bare deployment key
-            (e.g. ``"claude_haiku"``) silently answer as though it were a role.
+            (e.g. ``"claude_haiku_5_5"``) silently answer as though it were a role.
     """
     config = load_model_config()
     if role not in config.roles:

@@ -1,10 +1,10 @@
 # Hermes Agent v1.0.3 configuration for the Seshat owner assistant (FRE-1839).
 #
 # This file holds no secret and no phone number. Secrets reach the container as environment
-# variables from /opt/seshat/.env.hermes (docker/hermes/write-env.sh, twelve variables): EXA_API_KEY,
+# variables from /opt/seshat/.env.hermes (docker/hermes/write-env.sh, eleven variables): EXA_API_KEY,
 # BRAVE_SEARCH_API_KEY, SIGNAL_ACCOUNT, SIGNAL_ALLOWED_USERS, the four Webapp values
-# (HERMES_WEBAPP_PUBLIC_URL, HERMES_DASHBOARD_BASIC_AUTH_USERNAME, _PASSWORD_HASH, _SECRET) and the four vendor
-# keys of the model providers below (HERMES_ANTHROPIC_KEY, HERMES_OPENAI_KEY, HERMES_OVH_KEY, HERMES_SCALEWAY_KEY).
+# (HERMES_WEBAPP_PUBLIC_URL, HERMES_DASHBOARD_BASIC_AUTH_USERNAME, _PASSWORD_HASH, _SECRET) and the three vendor
+# keys of the model providers below (HERMES_ANTHROPIC_KEY, HERMES_OPENAI_KEY, HERMES_SCALEWAY_KEY).
 # Only names that Hermes does not scan are used for the vendor keys (FRE-1845). The one-shot
 # `hermes-config` service copies this file into the Hermes data volume at every `up`, so this
 # file is the single source of truth. Edit it here, never in the volume.
@@ -57,18 +57,21 @@ agent:
   # this map before `agent.reasoning_effort`, for every surface (Signal, Webapp, cron, `/model`, fallback), and the key
   # is spelling-tolerant (`resolve_per_model_reasoning_effort` :1475). An unset effort means `medium` for a custom
   # provider (`default_reasoning_config`, plugins/model-providers/custom/__init__.py:51-58). On the two Scaleway models
-  # that is wrong, because the entry clamp of the chat transport (agent/transports/chat_completions.py:167) only maps a level
-  # onto the declared set, and the output cap of the provider is 16,384 tokens (`providers.vendor-scaleway`):
-  #   glm-5.3                   `medium` goes to the wire as `medium` (the declared set has it). FRE-1699 saw reasoning use
-  #                             the whole cap and return no answer, and the catalog default mode is `low` for that reason.
+  # that is a poor default, because the entry clamp of the chat transport (agent/transports/chat_completions.py:167) only maps
+  # a level onto the declared set, and the output cap of the provider is 16,384 tokens (`providers.vendor-scaleway`):
+  #   glm-5.3                   declares {low, high, max} since FRE-2044 (no `medium`: Scaleway turns it into `max`), so the
+  #                             clamp returns `low` for `medium`. Before FRE-2044 the set had `medium` and it went out as
+  #                             `medium`: FRE-1699 saw reasoning use the whole cap and return no answer, and the catalog
+  #                             default mode is `low` for that reason. The override keeps `low` explicit.
   #   deepseek-v4.1-flash-1214  `medium` is not in the declared set {low, high}; `clamp_effort` (agent/reasoning_effort.py
   #                             :171-201) returns the nearest WEAKER level, `low`. The catalog runs this model at `high` with a cap of 32,768; here the cap is
   #                             half of that, so `low` is the safer default.
-  # Measured in the image: route_effort(medium) gives medium for glm-5.3 and low for deepseek; with these two keys
+  # Measured in the image (FRE-2049): the clamp gives low for medium on both models; with these two keys
   # `resolve_reasoning_config` gives {enabled, effort: low} for both. `/reasoning` still raises it per session.
-  # The other models keep the provider default: Anthropic sends no effort for claude-haiku-4-5 at all
-  # (`_thinking_kwargs`, agent/anthropic_adapter.py:733-747: `_is_pre_thinking_haiku` returns {}, for an enabled and a
-  # disabled config alike; measured), and Qwen3.8-27B takes `medium`, which is its catalog default.
+  # The other models keep the provider default. For claude-haiku-5-5, the default Anthropic model (FRE-2049), an unset
+  # effort is the `medium` of a custom provider, and the Messages adapter sends adaptive thinking with
+  # `output_config.effort: medium` (`_thinking_kwargs`, agent/anthropic_adapter.py:733-753; measured in the image), which
+  # is its catalog default mode. It sends no temperature, top_p or top_k (`_forbids_sampling_params`).
   reasoning_overrides:
     glm-5.3: low
     deepseek-v4.1-flash-1214: low
@@ -243,7 +246,7 @@ providers:
       # holds a shared llama.cpp slot until the context is full.
       max_tokens: 16384
 
-  # Four vendor providers (FRE-1845): the models of Seshat's catalog (config/models.yaml), selectable in the Webapp
+  # Three vendor providers (FRE-1845, FRE-2049): the models of Seshat's catalog (config/models.yaml), selectable in the Webapp
   # picker and with /model. Qwen4 stays the main model; nothing below is a default for any call.
   #
   # Each one is a CUSTOM provider with its own `key_env` name. Hermes scans none of these names: the credential
@@ -262,34 +265,33 @@ providers:
   #             :2070) returns `models.<id>.context_length`, else the provider value, before any network step.
   # The keys, the base URLs and the model ids are not secrets. The values of `key_env` come from
   # /opt/seshat/.env.hermes. The vendor spending caps are the owner's, at the vendor (Anthropic workspace limit,
-  # OpenAI project hard limit, Scaleway key with `GenerativeApisModelAccess` only; OVH has no cap).
+  # OpenAI project hard limit, Scaleway key with `GenerativeApisModelAccess` only).
   # tests/scripts/test_hermes_signal.py pins ids, windows and key names against config/models.yaml.
   vendor-anthropic:
     name: Anthropic
     api: https://api.anthropic.com   # no /v1: the Messages client adds /v1/messages
     key_env: HERMES_ANTHROPIC_KEY
     transport: anthropic_messages
-    default_model: claude-haiku-4-5-20251001
-    context_length: 200000           # the smallest window of the six models
+    default_model: claude-haiku-5-5
+    context_length: 200000           # the smallest window of the four models
     discover_models: false
     # The output cap: Hermes sets max_tokens for the Messages API itself, from its own table
-    # (agent/anthropic_adapter.py:126-144). It gives 128,000 for claude-sonnet-5, claude-sonnet-5-5,
-    # claude-sonnet-5-6 (match on `claude-sonnet-5`) and (default) claude-opus-5-6 and claude-haiku-5-5,
-    # and 64,000 for claude-haiku-4-5: the values of the catalog.
+    # (agent/anthropic_adapter.py:126-144). It gives 128,000 for claude-sonnet-5, claude-sonnet-5-6 (match on
+    # `claude-sonnet-5`) and (default) claude-opus-5-6 and claude-haiku-5-5: the values of the catalog.
+    # claude-haiku-5-5 (FRE-2049) takes adaptive thinking with an effort, and a window of 1,000,000 tokens whose price
+    # rises above 100,000 input tokens. The compression ceiling (`auxiliary.compression.context_length`, 65,536) keeps the
+    # context of a session near 65,536 tokens. `/reasoning none` sends `thinking: disabled`. Haiku 5.5 accepts it at effort
+    # `high` or below (the FRE-1621 research note; not measured live). The two 5.6 models refuse it, below.
     # FRE-2044: the two 5.6 models refuse thinking switched off. Hermes sends `thinking: disabled` for
     # them when a person turns reasoning off (`/reasoning none`, `_accepts_thinking_disable`), and Anthropic
     # answers 400. Leave reasoning on for these two models.
     models:
       claude-sonnet-5:
         context_length: 200000
-      claude-sonnet-5-5:
-        context_length: 1000000
       claude-sonnet-5-6:
         context_length: 1000000
       claude-opus-5-6:
         context_length: 1000000
-      claude-haiku-4-5-20251001:
-        context_length: 200000
       claude-haiku-5-5:
         context_length: 1000000
   vendor-openai:
@@ -312,22 +314,6 @@ providers:
         context_length: 1050000
       gpt-5.4-mini:
         context_length: 128000
-  vendor-ovh:
-    name: OVH
-    api: https://oai.endpoints.kepler.ai.cloud.ovh.net/v1
-    key_env: HERMES_OVH_KEY
-    transport: chat_completions
-    default_model: Qwen3.8-27B
-    context_length: 262144
-    discover_models: false
-    # OVH has no spending cap (accepted, owner 2026-12-15). Output cap of the catalog entry qwen3.8-27b-ovh.
-    extra_body:
-      max_tokens: 32768
-    models:
-      Qwen3.8-27B:
-        context_length: 262144
-        # The catalog domain of this dialect (ovh_qwen) is none, low, medium. `none` is always allowed.
-        reasoning_efforts: [low, medium]
   vendor-scaleway:
     name: Scaleway
     api: https://api.scaleway.ai/v1
@@ -344,7 +330,8 @@ providers:
     models:
       glm-5.3:
         context_length: 262144
-        # The catalog `reasoning_effort_domain`. The DEFAULT is `low` through `agent.reasoning_overrides` (the `agent:` block above).
+        # The catalog `reasoning_effort_domain`. The DEFAULT is `low`: `agent.reasoning_overrides` (the `agent:` block above) says it,
+        # and since FRE-2044 Hermes' own clamp gives the same result for an unset `medium` (measured in v1.0.3, check-bump.py check 16).
         # FRE-2044: no `medium`. Scaleway turns a request for `medium` into `max`, so the levels are low, high and max.
         reasoning_efforts: [low, high, max]
       deepseek-v4.1-flash-1214:

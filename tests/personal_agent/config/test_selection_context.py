@@ -32,7 +32,7 @@ async def test_selection_is_isolated_per_task() -> None:
         else:
             await started.wait()
             # Change our own selection while the sibling is holding — must not leak.
-            set_current_selection({"primary": "claude_haiku"})
+            set_current_selection({"primary": "claude_haiku_5_5"})
         return get_current_selection("primary")
 
     held, other = await asyncio.gather(
@@ -43,7 +43,7 @@ async def test_selection_is_isolated_per_task() -> None:
     # The holding turn keeps the selection it launched with, unaffected by the
     # sibling reassigning its own context.
     assert held == "claude_sonnet"
-    assert other == "claude_haiku"
+    assert other == "claude_haiku_5_5"
 
 
 @pytest.mark.asyncio

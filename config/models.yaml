@@ -76,21 +76,6 @@ providers:
     placement: cloud
     max_concurrency: 50
     summary: "OVH AI Endpoints — managed embedding inference"
-  # Same vendor, same endpoint, same credential as `ovh` above — a SECOND entry
-  # rather than a rename, deliberately. The key doubles as litellm's dispatch
-  # prefix, and litellm's native provider is spelled `ovhcloud`; but `"ovh"` is
-  # also hard-coded as a cost-attribution label in memory/embeddings.py, so
-  # renaming the existing key would split OVH spend across two provider names in
-  # the ledger and would touch src/ (owner directive: route those through a build
-  # seat). Two entries keeps this config-only and keeps each call type's spend
-  # attributable. Consolidating them is in scope for the single-call-point study.
-  ovhcloud:
-    base_url: "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1"
-    auth_env: managed_embedding_token
-    placement: cloud
-    max_concurrency: 50
-    summary: "OVH AI Endpoints — managed chat inference (litellm-native provider)"
-    dialect: ovh_qwen  # ADR-0145 D3a; reasoning_effort domain {none,low,medium} only (FRE-1430 F3)
   # FRE-1680: Scaleway Generative APIs, OpenAI-compatible, hosted in Paris. litellm ships
   # a native `scaleway` provider with this base URL, so dispatch is `scaleway/<id>` and
   # the pricing registry keys on the same string. Auth is the IAM secret key as a Bearer
@@ -138,8 +123,8 @@ providers:
     placement: cloud
     max_concurrency: 50
     summary: "Anthropic — background reasoning and cloud-profile inference"
-    # No provider-level dialect: Sonnet 5 and Haiku 4.5 are two different
-    # dialects on one vendor (FRE-1430 F6) — each model below overrides.
+    # No provider-level dialect: the Anthropic models differ (Sonnet 5 takes a budget or
+    # adaptive thinking, Haiku 5.5 is adaptive only; FRE-1430 F6) — each model below overrides.
   voyage:
     base_url: "https://api.voyageai.com/v1"
     auth_env: voyage_api_key
@@ -398,127 +383,6 @@ models:
     supports_pdf_document: false
     tool_calling_strategy: "native"
     endpoint: "https://slm.example.com/v1"
-
-  # ── Managed Qwen (OVH AI Endpoints) ─────────────────────────────
-  qwen3.8-27b-ovh:
-    # Owner-directed 2026-08-05, moved to the 3.8 generation 2026-09-06 at the
-    # owner's request. Managed Qwen hosted by OVH instead of on the owner's Mac
-    # — a SELECTABLE alternative, not a bound role. No role binds this key; it
-    # appears in the PWA model picker because the primary binding is
-    # `open: true` and role_candidates offers every available llm-kind
-    # deployment.
-    #
-    # Motivation: the local 27B trial measured 66s on a single turn against a
-    # ~40s median for the local 35B. The managed copy is expected to be
-    # materially faster; this entry is what makes that comparable rather than
-    # asserted.
-    #
-    # No api_base is needed: litellm ships a native `ovhcloud` provider whose
-    # default base URL is byte-identical to the one declared above, so dispatch
-    # is `ovhcloud/Qwen3.8-27B` and the pricing registry keys on the same string.
-    provider: ovhcloud
-    id: "Qwen3.8-27B"
-    # Provider truth, read from OVH's own model record rather than assumed.
-    #
-    # The 262144 window is NOT reachable today, and that is worth knowing before
-    # anyone plans around it. Two ceilings bind first and both are below it:
-    # `conversation_max_history_messages` (20, FRE-1427) slices session history
-    # in the hydration phase, before the gateway pipeline runs at all, so
-    # occupancy cannot grow; and `context_window_max_tokens` (48000, FRE-1427)
-    # is a single GLOBAL budget, not per-model. Using a larger window needs the window policy
-    # decided AND that global ceiling made per-model -- a design change, not a
-    # config edit. Declared as provider truth regardless, so the catalog does
-    # not lie about the model.
-    context_length: 262144
-    # NOT provider truth, and cannot be: OVH counts requested OUTPUT tokens
-    # against the context window, so max_tokens 262144 leaves zero room for
-    # input and every call fails 400 before it starts -- observed live
-    # 2026-08-05 ("you requested 262144 output tokens ... which is the upper
-    # bound for 0 input tokens"). context_length and max_completion_tokens both
-    # reading 262144 in OVH's model record does not mean both can be requested;
-    # they share one budget. 32768 matches the local primary's thinking budget
-    # and leaves 229376 for input. It also bounds the cost exposure -- thinking
-    # bills as completion here and extra_body cannot reach this path to cap it.
-    max_tokens: 32768
-    # 25 of the provider's 50 ceiling, against the local primary's single GPU
-    # slot. This is the axis with immediate value: prompt-level defects are
-    # model-portable (FRE-1150 reproduced identically on three model families),
-    # so prompt-behaviour evals can fan out here instead of serialising on the
-    # one local slot.
-    max_concurrency: 25
-    default_timeout: 300
-    # FRE-1624: the Qwen3.8-27B record was read 2026-09-06 and reported pricing.prompt "0" and
-    # pricing.completion "0" (an unpopulated launch-window record, created 2026-09-03), so the
-    # values were first carried forward from Qwen3.6-27B (the same EUR 0.4 / EUR 2.7 list price).
-    # Do not replace them with zeros if the record regresses: a zero price
-    # hides real spend from the cost gate.
-    # FRE-1927: the model page quotes EUR 0.4 / EUR 2.7 per MTok, and OVH bills EUR. The catalog
-    # converts them to USD at load, with the one rate of config/fx/eur_usd.yaml (the record's own
-    # USD 0.47 / 3.19 follow an implied rate of about 1.18, not the ECB average).
-    input_cost_per_token_eur: 0.0000004    # EUR 0.40/MTok
-    output_cost_per_token_eur: 0.0000027   # EUR 2.70/MTok
-    # 1.0 is the model card's THINKING-mode value, and thinking mode is the one
-    # this deployment actually runs in.
-    #
-    # Card values, read 2026-09-06 from huggingface.co/Qwen/Qwen3.8-27B:
-    #   thinking  temperature 1.0, top_p 0.95, top_k 20, min_p 0.0, presence_penalty 0.0
-    #   instruct  temperature 0.7, top_p 0.80, top_k 20, min_p 0.0, presence_penalty 1.5
-    #
-    # This SUPERSEDES the outgoing 0.6, which was owner-directed 2026-08-05 as
-    # "a good starting point" chosen to match the then-local primary rather than
-    # read from a card.
-    #
-    # temperature stays the ONLY sampling value declared, because it is the
-    # only one ovh_qwen's dialect actually reaches: top_p, top_k, min_p and
-    # presence_penalty are declared on the card but are not in this entry,
-    # rather than declared-but-inert (ADR-0145 D3a; FRE-1430 F1/F5 measured the
-    # accepted set). Choosing a cheap worker mode is D6, a separate decision.
-    #
-    # FRE-1441 (ADR-0145 D3b): `reasoning_effort` was previously undeclared here,
-    # so OVH's own gateway default (`xhigh`, unrequestable — FRE-1430 F3) applied
-    # by omission rather than by anyone's choice — exactly the FRE-1007 gap this
-    # deployment was passing unnoticed, because no binding names this key and
-    # the guard walked only bound deployments. `medium` is the closest legal
-    # value to the thinking-mode intent above: ovh_qwen's domain is
-    # {none, low, medium} only (`high` 400s, `xhigh` 422s, FRE-1430 F3), and it
-    # is also cheaper — ADR-0145 D6 measured `xhigh` at 2.2x `medium`'s total
-    # cost.
-    default_mode: default
-    modes:
-      default:
-        temperature: 1.0
-        reasoning_effort: medium
-      # ADR-0145 D1 (FRE-1445), pulling forward D6's already-measured value:
-      # master flagged, from a live turn (2026-09-07 05:12, OVH primary, eight
-      # sub-agent calls), that `inherit` now routes sub_agent onto whatever
-      # primary is selected — without this mode, those calls would silently
-      # fall back to `default` above (reasoning_effort: medium) instead of the
-      # role's own non-thinking budget. `none` is D6's measured cheapest
-      # setting: 823 tokens / USD 0.0035 against `medium`'s 3242 / USD 0.0116 —
-      # a quarter of the cost (ADR-0145 D6 table, FRE-1430 F13).
-      worker:
-        reasoning_effort: none
-      # ADR-0157 D5 (FRE-1622): the Fast level's primary mode, the bottom of the
-      # ovh_qwen dialect's range (thinking off).
-      fast:
-        reasoning_effort: none
-    # PROVENANCE WARNING for the three capability flags below. OVH's models
-    # endpoint returns exactly seven keys -- id, created, object, owned_by,
-    # pricing, context_length, max_completion_tokens -- and no capability
-    # information at all, on either the list or the per-model path. So every
-    # NUMBER above is read from the provider; these three flags are not, and
-    # come from the OVH console. Verify them there when adding an OVH model
-    # rather than inferring, which is how supports_vision was first set wrong.
-    supports_function_calling: true
-    tool_calling_strategy: "native"
-    # OVH's own catalog page for Qwen3.8-27B lists Supported Features as
-    # Function calling, Multimodal, Reasoning and Streaming, with output
-    # formats raw_text / json_object / json_schema -- the identical set the
-    # console listed for Qwen3.6-27B, read 2026-09-06. Multimodal is what
-    # licenses `true` here. Confirm in the console if a vision turn misbehaves:
-    # this flag is the one that was first set wrong by inferring.
-    supports_vision: true
-    supports_pdf_document: false
 
   # ── Managed GLM and DeepSeek (Scaleway Generative APIs, FRE-1680) ──
   # Two SELECTABLE alternatives, not bound roles: no role binds either key, and both
@@ -837,36 +701,6 @@ models:
     input_cost_per_token: 0.000002    # $2/MTok (ADR-0101 §8b / FRE-691 — config-owned cost matrix)
     output_cost_per_token: 0.00001    # $10/MTok
 
-  claude_haiku:
-    # Anthropic Claude Haiku — fast, low-cost sub-agent model for cloud profile
-    # Used as sub_agent_model in config/profiles/cloud.yaml
-    id: "claude-haiku-4-5-20251001"
-    provider: "anthropic"
-    dialect: anthropic_budget  # ADR-0145 D3a — no adaptive thinking, no effort (FRE-1430 F6)
-    max_tokens: 64000         # provider ceiling; policy clamp is settings.artifact_draft_max_tokens
-    context_length: 200000
-    min_concurrency: 1
-    max_concurrency: 20
-    default_timeout: 30
-    # ADR-0145 D3a: no sampler/thinking value was declared before this migration
-    # (none reaches this producer today), so the default mode stays empty —
-    # behaviour-preserving, not a new choice.
-    default_mode: default
-    modes:
-      default: {}
-      # ADR-0145 D1 (FRE-1445): declared explicitly, though empty, so a cloud
-      # primary selection reaching sub_agent via `inherit` resolves `mode: worker`
-      # to a real declared mode rather than falling back with a log. D6's own
-      # anthropic_budget row is "thinking disabled" — which `default` above
-      # already is, by omission — so this is behaviour-preserving, not a new
-      # choice, unlike claude_sonnet's `worker` above.
-      worker: {}
-    supports_vision: true         # Claude Haiku is vision-capable (ADR-0101)
-    supports_pdf_document: true   # Claude Haiku accepts the native PDF document block (ADR-0102 §3)
-    input_cost_per_token: 0.000001    # $1/MTok (ADR-0101 §8b / FRE-691 — config-owned cost matrix)
-    output_cost_per_token: 0.000005   # $5/MTok
-
-
   gpt-5.4-mini:
     # OpenAI GPT-5.4 Mini — higher-quality background reasoning
     # Pricing: $0.75/$4.50 per MTok (input/output)
@@ -978,7 +812,7 @@ models:
     output_cost_per_token: 0.00001     # $10/MTok up to 272K; $15 above
 
   claude_haiku_5_5:
-    # Anthropic Claude Haiku 5.5 (FRE-1621, FRE-1625). Replacement candidate for claude_haiku; binds no role yet.
+    # Anthropic Claude Haiku 5.5 (FRE-1621, FRE-1625). Binds no role yet.
     # FRE-1628 measured it on span_extraction, session_summary and captains_log; none passed its bar.
     # Rejects temperature/top_p/top_k and budget_tokens thinking, so the dialect is adaptive.
     id: "claude-haiku-5-5"
@@ -988,7 +822,7 @@ models:
     context_length: 1000000
     min_concurrency: 1
     max_concurrency: 20
-    default_timeout: 60       # adaptive thinking is on by default; Haiku 4.5's 30 s assumed none
+    default_timeout: 60       # adaptive thinking is on by default
     default_mode: default
     modes:
       default:
@@ -1009,62 +843,19 @@ models:
     input_cost_per_token: 0.0000001    # $0.10/MTok up to 100K prompt tokens (pricing page, 2026-10-20)
     output_cost_per_token: 0.0000005   # $0.50/MTok; above 100K: $0.50/$2.50 from litellm's map
 
-  claude_sonnet_5_5:
-    # Anthropic Claude Sonnet 5.5 (FRE-1631, owner 2026-10-20: "yes to sonnet 5.5"). Pickable
-    # primary only; binds no role, and `claude_sonnet` (Sonnet 5) keeps every bound role. The
-    # API returns 400 on a forced `tool_choice`, and litellm (1.106.0 and 1.114.2) refuses it client-side
-    # (supports_forced_tool_use: false). The span_extraction, entailment and session_summary
-    # producers force a tool elsewhere; on this entry they send `auto` with the same single
-    # tool (FRE-1647). A binding to them is the owner's decision, after FRE-1647's
-    # measurements. The primary and the sub-agents send `auto` or `none` only. Rejects temperature/top_p/top_k,
-    # so the dialect is adaptive. Effort levels are recalibrated from Sonnet 5: the Sonnet 5
-    # measurements (ADR-0145 D6) do not transfer, and no effort sweep exists for this entry.
-    id: "claude-sonnet-5-5"
-    provider: "anthropic"
-    dialect: anthropic_adaptive
-    max_tokens: 128000        # provider ceiling; policy clamp is settings.artifact_draft_max_tokens
-    context_length: 1000000
-    min_concurrency: 1
-    max_concurrency: 10
-    default_timeout: 180
-    default_mode: default
-    modes:
-      default:
-        effort: high          # the provider default, declared rather than inherited
-      # A pickable primary needs a `worker` mode: sub_agent inherits the primary and requests
-      # `worker`, and a missing one falls back to `default` (effort high) at every HYBRID call
-      # (test_dialect_modes). `low` copies `claude_sonnet` and `claude_haiku_5_5`.
-      worker:
-        effort: low
-      # ADR-0157 D5 (FRE-1631): the Fast level's primary mode. anthropic_adaptive has no off
-      # value, so Fast still reasons, at the bottom of the range (`low`).
-      fast:
-        effort: low
-      # ADR-0157 D5 (FRE-1631): the Deep level's mode. Deep equals Standard on this entry
-      # (`high` both), because the levels above `high` (`xhigh`, `max`) need ModeSpec's
-      # `effort` literal widened, which is out of scope. Deep gains a distinct setting when it is.
-      deep:
-        effort: high
-    supports_vision: true
-    supports_pdf_document: true
-    # $2 / $10 per MTok; cache reads $0.10 (0.05x base), which litellm's map carries and this
-    # catalog has no field for (platform.claude.com/docs/en/about-claude/pricing, read 2026-10-20).
-    input_cost_per_token: 0.000002    # $2/MTok
-    output_cost_per_token: 0.00001    # $10/MTok
-
   claude_sonnet_5_6:
     # Anthropic Claude Sonnet 5.6 (FRE-2044, owner 2027-01-02: "So our model list needs updating."). The
     # newest Sonnet on the Anthropic list, 2026-12-21. Pickable primary only; binds no role, and
     # `claude_sonnet` (Sonnet 5) keeps every bound role (FRE-2000 measures a change of the roles).
-    # Same rules as Sonnet 5.5 (`claude_sonnet_5_5` above): the API returns 400 on a forced
-    # `tool_choice` (litellm 1.116.0 refuses it client-side, supports_forced_tool_use: false), so the
+    # The API returns 400 on a forced `tool_choice` (litellm 1.116.0 refuses it client-side, supports_forced_tool_use: false), so the
     # producers that force a tool send `auto` on this entry (FRE-1647), and no role may bind it
     # without the owner's decision. It also rejects temperature, top_p, top_k, `budget_tokens`, and
     # thinking switched off in any form, so the dialect is adaptive and no mode may declare a sampler.
     # The API returns 400 when the history before a returned thinking block changed. Seshat never
-    # sends a thinking block back (tests/personal_agent/llm_client/test_fre2044_claude_5_6_entries.py).
-    # The provider's effort when a request sets none is `medium` (Sonnet 5.5: `high`), so every mode
-    # declares its effort. No effort sweep exists for this entry: the levels copy `claude_sonnet_5_5`.
+    # sends a thinking block back (tests/personal_agent/llm_client/test_fre2044_model_list.py).
+    # The provider's effort when a request sets none is `medium`, so every mode
+    # declares its effort. No effort sweep exists for this entry: `worker` and `fast` are `low` and `deep` is `high`,
+    # the same levels as `claude_haiku_5_5`.
     id: "claude-sonnet-5-6"
     provider: "anthropic"
     dialect: anthropic_adaptive
@@ -1137,7 +928,7 @@ models:
     # `gpt-6.1-sol`. Pickable primary only; binds no role, and `gpt-6.1-sol` keeps artifact_builder
     # (FRE-2000 measures a change). Every rule of `gpt-6.1-sol` above holds: reasoning cannot be off,
     # so no mode sets a temperature or top_p, and a call with tools goes over the guarded Responses
-    # route (litellm 1.116.0's map lists /v1/responses for it; test_fre2044_claude_5_6_entries.py
+    # route (litellm 1.116.0's map lists /v1/responses for it; test_fre2044_model_list.py
     # checks that `routes_to_responses` says so). Window 1,050,000 is litellm's input 922,000 plus
     # output 128,000, the same basis as `gpt-6.1-sol`.
     id: "gpt-6.2-sol"

@@ -130,10 +130,6 @@
   "concurrency": {
     "concurrency": {
       "models": {
-        "claude_haiku": {
-          "active": 0,
-          "limit": 20
-        },
         "claude_haiku_5_5": {
           "active": 0,
           "limit": 20
@@ -143,10 +139,6 @@
           "limit": 10
         },
         "claude_sonnet": {
-          "active": 0,
-          "limit": 10
-        },
-        "claude_sonnet_5_5": {
           "active": 0,
           "limit": 10
         },
@@ -206,10 +198,6 @@
           "active": 0,
           "limit": 1
         },
-        "qwen3.8-27b-ovh": {
-          "active": 0,
-          "limit": 25
-        },
         "qwen4-35b-a3b": {
           "active": 0,
           "limit": 3
@@ -248,10 +236,6 @@
           "active": 0,
           "limit": 50
         },
-        "ovhcloud": {
-          "active": 0,
-          "limit": 50
-        },
         "scaleway": {
           "active": 0,
           "limit": 50
@@ -268,12 +252,6 @@
     }
   },
   "pricing": {
-    "anthropic/claude-haiku-4-5-20251001": {
-      "input_cost_per_token": 1e-06,
-      "litellm_provider": "anthropic",
-      "mode": "chat",
-      "output_cost_per_token": 5e-06
-    },
     "anthropic/claude-haiku-5-5": {
       "input_cost_per_token": 1e-07,
       "litellm_provider": "anthropic",
@@ -288,12 +266,6 @@
       "output_cost_per_token": 2e-05
     },
     "anthropic/claude-sonnet-5": {
-      "input_cost_per_token": 2e-06,
-      "litellm_provider": "anthropic",
-      "mode": "chat",
-      "output_cost_per_token": 1e-05
-    },
-    "anthropic/claude-sonnet-5-5": {
       "input_cost_per_token": 2e-06,
       "litellm_provider": "anthropic",
       "mode": "chat",
@@ -351,12 +323,6 @@
       "litellm_provider": "openai",
       "mode": "chat",
       "output_cost_per_token": 3.5e-07
-    },
-    "ovhcloud/Qwen3.8-27B": {
-      "input_cost_per_token": 4.4254e-07,
-      "litellm_provider": "ovhcloud",
-      "mode": "chat",
-      "output_cost_per_token": 2.987145e-06
     },
     "scaleway/deepseek-v4.1-flash-1214": {
       "input_cost_per_token": 6.6381e-07,

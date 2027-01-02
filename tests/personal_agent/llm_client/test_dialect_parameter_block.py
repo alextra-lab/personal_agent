@@ -22,6 +22,13 @@ import pytest
 from personal_agent.config import load_model_config
 from personal_agent.llm_client.models import Dialect, ModelDefinition, ModeSpec, Placement
 from personal_agent.llm_client.types import DialectParameterRejected, ModelRole
+from tests._helpers.dialect_fixtures import (
+    ANTHROPIC_BUDGET_KEY,
+    OVH_QWEN_KEY,
+    anthropic_budget_definition,
+    catalog_with_fixture_entries,
+    ovh_qwen_definition,
+)
 from tests._helpers.litellm_capability import pinned_litellm_capabilities
 from tests._helpers.trace import make_test_ctx
 
@@ -167,15 +174,24 @@ def _with_mode(model_key: str, mode: ModeSpec) -> ModelDefinition:
 
 
 class TestDeclaredEffortReachesOvh:
-    """AC-1 — the declared effort reaches the wire on a pass-through provider."""
+    """AC-1 — the declared effort reaches the wire on a pass-through provider.
+
+    FRE-2049: the catalog no longer holds an ``ovh_qwen`` deployment or the ``ovhcloud`` provider, so
+    the tests dispatch a fixture deployment (``tests/_helpers/dialect_fixtures.py``).
+    """
+
+    @pytest.fixture(autouse=True)
+    def _ovhcloud_declared(self) -> Iterator[None]:
+        with catalog_with_fixture_entries():
+            yield
 
     @pytest.mark.asyncio
     async def test_effort_and_the_forwarding_kwarg_are_both_dispatched(self) -> None:
         """Litellm's ovhcloud map has no reasoning_effort, so the kwarg must carry it (F8/F9)."""
-        definition = _with_mode(
-            "qwen3.8-27b-ovh", ModeSpec(reasoning_effort="none", temperature=1.0)
+        definition = ovh_qwen_definition(
+            {"default": ModeSpec(reasoning_effort="none", temperature=1.0)}
         )
-        captured = await _capture_from_definition(definition, model_key="qwen3.8-27b-ovh")
+        captured = await _capture_from_definition(definition, model_key=OVH_QWEN_KEY)
 
         assert captured["reasoning_effort"] == "none"
         assert captured["allowed_openai_params"] == ["reasoning_effort"]
@@ -183,10 +199,10 @@ class TestDeclaredEffortReachesOvh:
     @pytest.mark.asyncio
     async def test_the_declared_sampler_travels_with_it(self) -> None:
         """ovh_qwen accepts temperature; the mode's value is the dispatched value."""
-        definition = _with_mode(
-            "qwen3.8-27b-ovh", ModeSpec(reasoning_effort="none", temperature=1.0)
+        definition = ovh_qwen_definition(
+            {"default": ModeSpec(reasoning_effort="none", temperature=1.0)}
         )
-        captured = await _capture_from_definition(definition, model_key="qwen3.8-27b-ovh")
+        captured = await _capture_from_definition(definition, model_key=OVH_QWEN_KEY)
 
         assert captured["temperature"] == 1.0
 
@@ -200,8 +216,8 @@ class TestDeclaredEffortReachesOvh:
 
     @pytest.mark.asyncio
     async def test_a_declared_dialect_never_logs_undeliverable(self) -> None:
-        """FRE-1441 AC-3 — dispatching the catalog's own qwen3.8-27b-ovh, now
-        declaring reasoning_effort: medium, never hits `_apply_undeclared_effort`
+        """FRE-1441 AC-3 — dispatching an `ovh_qwen` deployment (a fixture since FRE-2049; it was the
+        catalog's own qwen3.8-27b-ovh), declaring reasoning_effort: medium, never hits `_apply_undeclared_effort`
         (the only source of this event), which only fires when `dialect is None`.
 
         This is a client-side REGRESSION PIN, not the AC-3 proof itself: the
@@ -211,13 +227,13 @@ class TestDeclaredEffortReachesOvh:
         litellm capability-map dependency — is what
         TestOpenSelectionWalksEverySelectableEntry (test_reasoning_declaration_
         guard.py) proves: `check_reasoning_declaration` returns clean for
-        qwen3.8-27b-ovh via `_dialect_declares_effort`, never reaching the
+        `ovh_qwen` via `_dialect_declares_effort`, never reaching the
         litellm probe this event's sibling code path depends on.
         """
         import structlog
 
         with structlog.testing.capture_logs() as logs:
-            await _capture_from_key("qwen3.8-27b-ovh")
+            await _capture_from_definition(ovh_qwen_definition(), model_key=OVH_QWEN_KEY)
 
         events = [entry["event"] for entry in logs]
         assert "reasoning_declaration_undeliverable" not in events
@@ -308,15 +324,11 @@ class TestRejectedCallSiteSamplerRaises:
         """anthropic_budget's lever is budget_tokens; litellm's legacy mapping also rewrites
         max_tokens (F5), so routing an effort through it is a silent budget change.
         """
-        from personal_agent.llm_client.factory import get_llm_client_for_key
-
         captured: dict[str, Any] = {}
-        client = get_llm_client_for_key("claude_haiku", budget_role="captains_log")
         with _apply(_dispatch_stack(captured)), pytest.raises(DialectParameterRejected):
-            await client.respond(
-                role=ModelRole.SESSION_SUMMARY,
-                messages=[{"role": "user", "content": "go"}],
-                trace_ctx=make_test_ctx("fre1440"),
+            await _capture_from_definition(
+                anthropic_budget_definition(),
+                model_key=ANTHROPIC_BUDGET_KEY,
                 reasoning_effort="low",
             )
         assert not captured
@@ -361,8 +373,10 @@ class TestAcceptedCallSitesStillWork:
 
     @pytest.mark.asyncio
     async def test_anthropic_budget_still_takes_a_call_site_temperature(self) -> None:
-        """skills.py routes through claude_haiku, whose dialect accepts temperature (F6)."""
-        captured = await _capture_from_key("claude_haiku", temperature=0.0)
+        """The anthropic_budget dialect accepts temperature (F6); claude_haiku was its catalog entry."""
+        captured = await _capture_from_definition(
+            anthropic_budget_definition(), model_key=ANTHROPIC_BUDGET_KEY, temperature=0.0
+        )
 
         assert captured["temperature"] == 0.0
 

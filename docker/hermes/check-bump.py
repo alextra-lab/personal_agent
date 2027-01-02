@@ -13,7 +13,7 @@ Checks:
 2. A scheduled job that names every toolset it can still gets no tool from a denied toolset. (No Docker socket here, so the terminal tool is
    off in this run, and the memory tool shows that the instrument sees tools.)
 3. The names of the secrets that write-env.sh writes are refused for sandbox passthrough (Hermes' own
-   name rules; the four vendor key names are refused because config.yaml names them in `key_env`). Two control
+   name rules; the three vendor key names are refused because config.yaml names them in `key_env`). Two control
    names must be accepted, or the instrument is broken: a plain one and a vendor-key-like one that no `key_env` names.
 4. The tools of every allowed toolset are exactly the pinned table `PINNED_TOOLS`. A new or renamed
    tool fails, and a cron job gets no tool outside the table.
@@ -67,7 +67,7 @@ Checks:
    plugin registers at run time is not in the merged config; no bundled plugin registers one in v1.0.3.
 16. Vendor models (FRE-1845). The default effort that reaches the wire for the two Scaleway models is `low` (the entry clamp
    of the chat transport after `agent.reasoning_overrides`), and the Anthropic adapter sends no thinking and no effort
-   field for the default Anthropic model (Haiku 4.5 has no adaptive thinking), with an adaptive model as control.
+   field for the default Anthropic model (Haiku 5.5: adaptive thinking with effort `medium`, no sampling field), with a model before Haiku 5.5 as control.
 """
 
 # mypy: disable-error-code="import-not-found"
@@ -90,11 +90,10 @@ FAKE_SECRET_NAMES = [
     "BRAVE_SEARCH_API_KEY",
     "SIGNAL_ACCOUNT",
     "SIGNAL_ALLOWED_USERS",
-    # The four vendor keys (FRE-1845). Hermes refuses them for passthrough because config.yaml names them in
+    # The three vendor keys (FRE-1845, FRE-2049). Hermes refuses them for passthrough because config.yaml names them in
     # `providers.*.key_env` (terminal_backends/local_env_policy.py `_home_declared_key_env`, :268-299).
     "HERMES_ANTHROPIC_KEY",
     "HERMES_OPENAI_KEY",
-    "HERMES_OVH_KEY",
     "HERMES_SCALEWAY_KEY",
 ]
 # The tools of every ALLOWED toolset in Hermes v1.0.3 (measured in the image with tools.registry,
@@ -119,7 +118,7 @@ DELIVERY_SUBDIRS = {"images", "audio", "videos", "documents", "screenshots", "ge
 META_TOOLS = {"tool_call", "tool_describe", "tool_search"}
 CONTROL_NAME = "PROBE_PLAIN_VALUE"  # Hermes does not know it: passthrough must accept it
 # A second control (FRE-1845): a name that looks like a vendor key but that no `key_env` names. It must be ACCEPTED, so
-# the refusal of the four real names is shown to come from `key_env` and not from a pattern on the name.
+# the refusal of the three real names is shown to come from `key_env` and not from a pattern on the name.
 CONTROL_KEY_LIKE_NAME = "HERMES_PROBE_KEY"
 AUX_PIN_PROVIDER = "qwen4"  # every auxiliary task runs on the main model (config.yaml, section 3)
 # The 14 read-only bind sources of every sandbox, relative to the Hermes home (= `/opt/data` on the host), as
@@ -339,10 +338,21 @@ def main() -> None:
             isinstance(sent, dict) and sent.get("effort") == "low",
             f"{model}: the default effort that reaches the wire is low (output cap {cfg['providers']['vendor-scaleway']['extra_body']['max_tokens']})",
         )
-    unset_glm = clamp_chat_reasoning({"enabled": True, "effort": "medium"}, "glm-5.3", scaleway_url)
+    # FRE-2049 (after FRE-2044): glm-5.3 declares [low, high, max], so Hermes clamps an unset `medium` to `low` by itself
+    # (measured in v1.0.3). The override keeps `low` explicit. The control proves that `medium` never reaches Scaleway
+    # (Scaleway turns `medium` into `max`) and that the clamp is not a constant: `high` stays `high`.
+    for unset_model in ("glm-5.3", "deepseek-v4.1-flash-1214"):
+        unset = clamp_chat_reasoning(
+            {"enabled": True, "effort": "medium"}, unset_model, scaleway_url
+        )
+        check(
+            isinstance(unset, dict) and unset.get("effort") == "low",
+            f"control: an unset effort (medium) for {unset_model} is clamped to low and never sent as medium",
+        )
+    high = clamp_chat_reasoning({"enabled": True, "effort": "high"}, "glm-5.3", scaleway_url)
     check(
-        isinstance(unset_glm, dict) and unset_glm.get("effort") == "medium",
-        "control: without agent.reasoning_overrides glm-5.3 would send medium (the override above does the work)",
+        isinstance(high, dict) and high.get("effort") == "high",
+        "control: the clamp keeps a declared level (high stays high), so the checks above can fail",
     )
     ant_default = cfg["providers"]["vendor-anthropic"]["default_model"]
     ant_kwargs = build_anthropic_kwargs(
@@ -354,11 +364,14 @@ def main() -> None:
         base_url=cfg["providers"]["vendor-anthropic"]["api"],
     )
     check(
-        not {"thinking", "output_config"} & set(ant_kwargs),
-        f"{ant_default}: the Anthropic adapter sends no thinking and no effort field (sent keys: {sorted(ant_kwargs)})",
+        ant_kwargs.get("thinking", {}).get("type") == "adaptive"
+        and ant_kwargs.get("output_config") == {"effort": "medium"}
+        and not {"temperature", "top_p", "top_k"} & set(ant_kwargs),
+        f"{ant_default}: the Anthropic adapter sends adaptive thinking with effort medium and no sampling field "
+        f"(sent keys: {sorted(ant_kwargs)})",
     )
-    ant_adaptive = build_anthropic_kwargs(
-        "claude-sonnet-5",
+    ant_before_haiku_5_5 = build_anthropic_kwargs(
+        "claude-haiku-4-5-20251001",
         [{"role": "user", "content": "x"}],
         None,
         None,
@@ -366,8 +379,8 @@ def main() -> None:
         base_url=cfg["providers"]["vendor-anthropic"]["api"],
     )
     check(
-        "output_config" in ant_adaptive,
-        "control: an adaptive model (claude-sonnet-5) does get thinking and an effort field (the check above can fail)",
+        not {"thinking", "output_config"} & set(ant_before_haiku_5_5),
+        "control: a Haiku before 5.5 (claude-haiku-4-5-20251001) gets no thinking and no effort field (the check above can fail)",
     )
 
     # 7, 8, 9. the sandbox runtime (Podman): bind sources, CLI, and the calls that Hermes makes

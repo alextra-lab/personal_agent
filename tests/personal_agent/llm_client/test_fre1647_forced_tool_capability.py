@@ -1,7 +1,7 @@
 """FRE-1647 — which deployments can force a tool, read from litellm's own map.
 
 Offline: ``LITELLM_LOCAL_MODEL_COST_MAP`` is in force (``tests/conftest.py``). litellm
-1.106.0 and 1.114.2 flag ``claude-sonnet-5-5`` with ``supports_forced_tool_use: false`` and refuses a
+1.116.0 flags ``claude-sonnet-5-6`` with ``supports_forced_tool_use: false`` and refuses a
 forced ``tool_choice`` for it client-side. Every other catalog deployment either says
 ``true`` or says nothing, and both keep today's forced request.
 """
@@ -32,12 +32,13 @@ def _local_key() -> str:
 class TestTheClientReadsTheFlag:
     """The client answers for its own deployment, so a ``--model-key`` override counts."""
 
-    def test_sonnet_5_5_cannot_force_a_tool(self) -> None:
-        client = get_llm_client_for_key("claude_sonnet_5_5", budget_role="captains_log")
+    def test_sonnet_5_6_cannot_force_a_tool(self) -> None:
+        client = get_llm_client_for_key("claude_sonnet_5_6", budget_role="captains_log")
         assert client.supports_forced_tool_use is False
 
     @pytest.mark.parametrize(
-        "key", ["claude_sonnet", "claude_haiku_5_5", "gpt-6.1-sol", "gpt-6-luna", "qwen3.8-27b-ovh"]
+        "key",
+        ["claude_sonnet", "claude_haiku_5_5", "gpt-6.1-sol", "gpt-6-luna", "glm-5.3-scaleway"],
     )
     def test_other_cloud_deployments_can(self, key: str) -> None:
         client = get_llm_client_for_key(key, budget_role="captains_log")
@@ -65,7 +66,7 @@ class TestTheClientReadsTheFlag:
     def test_the_flag_survives_price_registration(self) -> None:
         """Startup registers catalog prices into the same map; the flag must not be lost."""
         register_model_pricing(load_model_config(Path("config/models.yaml")))
-        client = get_llm_client_for_key("claude_sonnet_5_5", budget_role="captains_log")
+        client = get_llm_client_for_key("claude_sonnet_5_6", budget_role="captains_log")
         assert client.supports_forced_tool_use is False
 
 
@@ -80,4 +81,4 @@ class TestCanForceTool:
         assert can_force_tool(mock) is True
 
     def test_a_client_that_says_no_gets_auto(self) -> None:
-        assert can_force_tool(get_llm_client_for_key("claude_sonnet_5_5", budget_role="x")) is False
+        assert can_force_tool(get_llm_client_for_key("claude_sonnet_5_6", budget_role="x")) is False

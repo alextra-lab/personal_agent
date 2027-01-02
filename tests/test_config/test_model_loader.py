@@ -419,7 +419,7 @@ class TestSupportsVisionDeployedConfig:
     _VISION_ROLES = (
         "qwen4-35b-a3b",
         "claude_sonnet",
-        "claude_haiku",
+        "claude_haiku_5_5",
     )
 
     @pytest.mark.parametrize(
@@ -429,7 +429,7 @@ class TestSupportsVisionDeployedConfig:
         ],
     )
     def test_deployed_vision_capable_models_flagged(self, config_path: Path) -> None:
-        """primary, sub_agent, claude_sonnet, claude_haiku all declare supports_vision=True."""
+        """primary, sub_agent, claude_sonnet, claude_haiku_5_5 all declare supports_vision=True."""
         config = load_model_config(config_path)
 
         for key in self._VISION_ROLES:
@@ -449,7 +449,7 @@ class TestSupportsPdfDocumentDeployedConfig:
     composition per ADR-0102's Implementation Notes.
     """
 
-    _PDF_CAPABLE_ROLES = ("claude_sonnet", "claude_haiku")
+    _PDF_CAPABLE_ROLES = ("claude_sonnet", "claude_haiku_5_5")
     _PDF_INCAPABLE_ROLES = ("qwen4-35b-a3b",)
 
     @pytest.mark.parametrize(
@@ -459,7 +459,7 @@ class TestSupportsPdfDocumentDeployedConfig:
         ],
     )
     def test_deployed_pdf_document_capable_models_flagged(self, config_path: Path) -> None:
-        """claude_sonnet and claude_haiku declare supports_pdf_document=True."""
+        """claude_sonnet and claude_haiku_5_5 declare supports_pdf_document=True."""
         config = load_model_config(config_path)
 
         for key in self._PDF_CAPABLE_ROLES:

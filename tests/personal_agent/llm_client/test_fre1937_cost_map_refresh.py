@@ -173,7 +173,7 @@ def _expected_cost(row: dict[str, Any]) -> float:
 def test_the_refresh_installed(_refresh_result: dict[str, Any]) -> None:
     """The premise: litellm accepted the document, and it changed vendor prices of real models."""
     assert _refresh_result["installed"] == "ModelCostMapReloaded"
-    assert {"claude-sonnet-5-5", "gpt-6.1-sol"} <= set(_refresh_result["touched"])
+    assert {"claude-sonnet-5-6", "gpt-6.1-sol"} <= set(_refresh_result["touched"])
 
 
 def test_registered_prices_survive_the_refresh(_refresh_result: dict[str, Any]) -> None:

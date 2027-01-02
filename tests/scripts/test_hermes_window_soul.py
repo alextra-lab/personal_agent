@@ -121,7 +121,7 @@ def test_hermes_own_code_gives_a_65536_threshold_for_qwen4_and_for_a_200k_vendor
                 "-v", f"{config}:/seed/config.yaml:ro",
                 "-v", f"{_HERMES / 'threshold-probe.py'}:/threshold-probe.py:ro",
                 "-e", "HERMES_HOME=/h", "-e", "HERMES_ANTHROPIC_KEY=fake",
-                "-e", "HERMES_OPENAI_KEY=fake", "-e", "HERMES_OVH_KEY=fake",
+                "-e", "HERMES_OPENAI_KEY=fake",
                 "-e", "HERMES_SCALEWAY_KEY=fake",
                 "--entrypoint", "/bin/sh", _IMAGE,
                 "-c", "cp /seed/config.yaml /h/config.yaml && cd /opt/hermes && "
@@ -133,7 +133,9 @@ def test_hermes_own_code_gives_a_65536_threshold_for_qwen4_and_for_a_200k_vendor
     good = run(_HERMES / "config.yaml")
     assert good.returncode == 0, good.stdout[-2000:]
     assert f"qwen4: window={_WINDOW} threshold=65,536" in good.stdout
-    assert "claude-haiku-4-5-20251001: window=200000 threshold=65,536" in good.stdout
+    assert "claude-sonnet-5: window=200000 threshold=65,536" in good.stdout
+    # FRE-2049: the default Anthropic model is Haiku 5.5 (window 1,000,000; the price rises above 100,000 input tokens).
+    assert "claude-haiku-5-5: window=1000000 threshold=65,536" in good.stdout
     # Seeded negative: without the key, Qwen4 compacts at 73,728 and a paid session at 98,304.
     config = (_HERMES / "config.yaml").read_text(encoding="utf-8")
     aux = config.index("\nauxiliary:\n")
@@ -144,7 +146,8 @@ def test_hermes_own_code_gives_a_65536_threshold_for_qwen4_and_for_a_200k_vendor
     bad = run(bad_file)
     assert bad.returncode == 1
     assert "qwen4: window=98304 threshold=73,728" in bad.stdout
-    assert "claude-haiku-4-5-20251001: window=200000 threshold=98,304" in bad.stdout
+    assert "claude-sonnet-5: window=200000 threshold=98,304" in bad.stdout
+    assert "claude-haiku-5-5: window=1000000 threshold=98,304" in bad.stdout
 
 
 # ---------------------------------------------------------------- AC-2: the three SOUL rules

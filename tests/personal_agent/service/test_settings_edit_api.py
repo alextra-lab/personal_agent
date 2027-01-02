@@ -726,10 +726,18 @@ def cost_table() -> Iterator[None]:
 
 
 def _priced_deployment() -> str:
+    """Return the first priced LLM entry whose timeout has room for the +3 s that the tests add.
+
+    FRE-2049: the first entry of the file used to be one with room. Now the first priced entry has its
+    default timeout at its own ceiling, and `timeout + 3` would break that ceiling.
+    """
     return next(
         key
         for key, model in file_model_config().models.items()
-        if model.kind.value == "llm" and model.input_cost_per_token and model.provider
+        if model.kind.value == "llm"
+        and model.input_cost_per_token
+        and model.provider
+        and (model.max_timeout is None or model.default_timeout + 3 <= model.max_timeout)
     )
 
 

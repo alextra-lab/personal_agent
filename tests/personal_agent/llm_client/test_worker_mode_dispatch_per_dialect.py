@@ -27,13 +27,13 @@ item for master.
 What IS proven here, deterministically:
 
 * AC-2 — the worker mode's declared value(s) reach ``litellm.acompletion``, for all five dialects.
-* AC-4's structural half — at one fixed primary selection (``qwen3.8-27b-ovh``), the ``sub_agent``
+* AC-4's structural half — at one fixed primary selection (the ``ovh_qwen`` fixture deployment), the ``sub_agent``
   dispatch carries the worker value (``none``), never the primary's own ``default`` value
   (``medium``) — the provider-default exposure master flagged on FRE-1445's PR. The cost delta
   this parameter difference produces (823 tokens/$0.0035 vs 4606/$0.0156, FRE-1430 F13) is already
   measured; it is cited, not re-measured, here.
 
-``claude_haiku``'s ``worker`` mode is declared empty (``{}``, matching D6's "thinking disabled" —
+The ``anthropic_budget`` fixture deployment's ``worker`` mode is declared empty (``{}``, matching D6's "thinking disabled" —
 already true of its ``default`` too), so kwarg absence cannot distinguish a correct ``worker``
 resolution from a silent fallback to ``default``: both dispatch nothing. The discriminator used
 below is the resolved mode's own NAME (``client.model_def.default_mode``), read directly off the
@@ -51,6 +51,11 @@ import pytest
 
 from personal_agent.config.selection import _current_selection, set_current_selection
 from personal_agent.llm_client.types import ModelRole
+from tests._helpers.dialect_fixtures import (
+    ANTHROPIC_BUDGET_KEY,
+    OVH_QWEN_KEY,
+    catalog_with_fixture_entries,
+)
 from tests._helpers.inherit_binding import sub_agent_inherits_primary
 from tests._helpers.litellm_capability import pinned_litellm_capabilities
 from tests._helpers.trace import make_test_ctx
@@ -200,7 +205,7 @@ async def _dispatch_sub_agent_as(primary_key: str) -> tuple[dict[str, Any], str 
 
     Returns ``(captured_litellm_kwargs, resolved_mode_name)``. The mode name is read
     off the client's own effective definition — the discriminator that survives an
-    empty mode body (see module docstring on ``claude_haiku``).
+    empty mode body (see module docstring on the ``anthropic_budget`` fixture).
     """
     from personal_agent.llm_client.factory import get_llm_client
     from personal_agent.llm_client.models import Placement
@@ -238,7 +243,8 @@ class TestAC2WorkerModeReachesTheWirePerDialect:
 
     @pytest.mark.asyncio
     async def test_ovh_qwen_worker_mode_dispatched(self) -> None:
-        captured, mode = await _dispatch_sub_agent_as("qwen3.8-27b-ovh")
+        with catalog_with_fixture_entries(), sub_agent_inherits_primary():
+            captured, mode = await _dispatch_sub_agent_as(OVH_QWEN_KEY)
 
         assert mode == "worker"
         assert captured["reasoning_effort"] == "none"
@@ -266,7 +272,8 @@ class TestAC2WorkerModeReachesTheWirePerDialect:
 
     @pytest.mark.asyncio
     async def test_anthropic_budget_worker_mode_dispatched(self) -> None:
-        captured, mode = await _dispatch_sub_agent_as("claude_haiku")
+        with catalog_with_fixture_entries(), sub_agent_inherits_primary():
+            captured, mode = await _dispatch_sub_agent_as(ANTHROPIC_BUDGET_KEY)
 
         # The resolved mode NAME is the proof here — both `worker` and `default` are
         # empty (D6: "thinking disabled", already true by omission), so kwarg absence
@@ -291,9 +298,13 @@ class TestAC4WorkerDiffersFromDefaultAtTheSamePrimary:
 
     @pytest.mark.asyncio
     async def test_sub_agent_reasoning_effort_differs_from_primarys(self) -> None:
+        with catalog_with_fixture_entries(), sub_agent_inherits_primary():
+            await self._sub_agent_effort_differs_from_primarys()
+
+    async def _sub_agent_effort_differs_from_primarys(self) -> None:
         from personal_agent.llm_client.factory import get_llm_client
 
-        set_current_selection({"primary": "qwen3.8-27b-ovh"})
+        set_current_selection({"primary": OVH_QWEN_KEY})
         primary_client = get_llm_client(role_name="primary")
         sub_agent_client = get_llm_client(role_name=ModelRole.SUB_AGENT.value)
 

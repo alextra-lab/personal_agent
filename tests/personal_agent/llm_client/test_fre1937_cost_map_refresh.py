@@ -90,6 +90,7 @@ _CHILD = textwrap.dedent(
                 "cache_write": bundled.get(m.id, {{}}).get("cache_creation_input_token_cost"),
                 "cost": cost,
                 "registered_input": m.input_cost_per_token,
+                "registered_cache_read": m.cached_input_cost_per_token,
                 "registered_output": m.output_cost_per_token,
             }}
         return rows
@@ -154,9 +155,11 @@ def _refresh_result() -> dict[str, Any]:
 
 
 def _expected_cost(row: dict[str, Any]) -> float:
-    """The cost by hand, from the registered input and output rates and the map's cache rates."""
+    """The cost by hand, from the registered rates, and the map's cache rates for the rest."""
     input_rate = row["registered_input"]
-    read_rate = row["cache_read"] if row["cache_read"] is not None else input_rate
+    # A cached price of the catalog comes first (FRE-2047), then the map's.
+    rates = (row["registered_cache_read"], row["cache_read"], input_rate)
+    read_rate = next(rate for rate in rates if rate is not None)
     write_rate = row["cache_write"] if row["cache_write"] is not None else input_rate
     uncached = 27691 - 13916 - 1921
     return float(

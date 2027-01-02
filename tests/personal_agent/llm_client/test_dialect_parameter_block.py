@@ -26,8 +26,8 @@ from tests._helpers.dialect_fixtures import (
     ANTHROPIC_BUDGET_KEY,
     OVH_QWEN_KEY,
     anthropic_budget_definition,
-    ovh_qwen_definition,
     catalog_with_fixture_entries,
+    ovh_qwen_definition,
 )
 from tests._helpers.litellm_capability import pinned_litellm_capabilities
 from tests._helpers.trace import make_test_ctx

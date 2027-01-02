@@ -37,7 +37,8 @@ class TestTheClientReadsTheFlag:
         assert client.supports_forced_tool_use is False
 
     @pytest.mark.parametrize(
-        "key", ["claude_sonnet", "claude_haiku_5_5", "gpt-6.1-sol", "gpt-6-luna", "glm-5.3-scaleway"]
+        "key",
+        ["claude_sonnet", "claude_haiku_5_5", "gpt-6.1-sol", "gpt-6-luna", "glm-5.3-scaleway"],
     )
     def test_other_cloud_deployments_can(self, key: str) -> None:
         client = get_llm_client_for_key(key, budget_role="captains_log")

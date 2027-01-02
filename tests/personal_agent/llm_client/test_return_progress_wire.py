@@ -35,9 +35,9 @@ from personal_agent.llm_client.models import (
 from personal_agent.llm_client.types import ModelRole
 from tests._helpers.dialect_fixtures import (
     OVH_QWEN_KEY,
+    catalog_with_fixture_entries,
     client_for,
     ovh_qwen_definition,
-    catalog_with_fixture_entries,
 )
 from tests._helpers.litellm_capability import pinned_litellm_capabilities
 from tests._helpers.trace import make_test_ctx

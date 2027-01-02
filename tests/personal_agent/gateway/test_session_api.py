@@ -589,9 +589,7 @@ def test_get_session_stored_selection_of_a_model_removed_by_fre2049_opens_on_the
     with ExitStack() as stack:
         stack.enter_context(_patched_user_resolver())
         stack.enter_context(patch(_SESSION_GET, new_callable=AsyncMock, return_value=session_model))
-        stack.enter_context(
-            patch(_SELECTION_GET, new_callable=AsyncMock, return_value=stored_key)
-        )
+        stack.enter_context(patch(_SELECTION_GET, new_callable=AsyncMock, return_value=stored_key))
         app = _build_app_with_db_factory(db_session)
         with TestClient(app, raise_server_exceptions=True) as client:
             resp = client.get(f"/api/v1/sessions/{sid}", headers=_AUTH_HEADERS)

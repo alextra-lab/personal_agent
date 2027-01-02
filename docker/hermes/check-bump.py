@@ -342,7 +342,9 @@ def main() -> None:
     # (measured in v1.0.3). The override keeps `low` explicit. The control proves that `medium` never reaches Scaleway
     # (Scaleway turns `medium` into `max`) and that the clamp is not a constant: `high` stays `high`.
     for unset_model in ("glm-5.3", "deepseek-v4.1-flash-1214"):
-        unset = clamp_chat_reasoning({"enabled": True, "effort": "medium"}, unset_model, scaleway_url)
+        unset = clamp_chat_reasoning(
+            {"enabled": True, "effort": "medium"}, unset_model, scaleway_url
+        )
         check(
             isinstance(unset, dict) and unset.get("effort") == "low",
             f"control: an unset effort (medium) for {unset_model} is clamped to low and never sent as medium",

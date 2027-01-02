@@ -1002,7 +1002,9 @@ def test_the_script_reads_the_three_pass_entries_by_their_exact_names() -> None:
         assert f'pass_value {entry})"' in text, entry
     for wrong in ("hermes/SCALEWAY-SECRET-KEY", "hermes/scaleway-api-key", "hermes/OVH_API_KEY"):
         assert wrong not in text, f"{wrong}: the entries keep their own mixed spelling"
-    assert "pass_value hermes/OVH-API-KEY" not in text, "FRE-2049: the OVH entry is no longer read here"
+    assert "pass_value hermes/OVH-API-KEY" not in text, (
+        "FRE-2049: the OVH entry is no longer read here"
+    )
 
 
 def test_check_bump_refuses_passthrough_for_the_three_vendor_key_names() -> None:

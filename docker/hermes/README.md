@@ -825,7 +825,7 @@ most three times per user message and only when it costs less than the rewrite t
 ### Egress and keys
 
 - `squid.conf`: `hermes_hosts` holds the three old hosts and the three vendor hosts (FRE-2049 took the OVH host out). The proxy image has the new tag
-  `seshat-hermes-proxy:0.4`; `0.3` (with the OVH host for Hermes), `0.2` and `0.1` stay on the host for the rollback. The rules for the Hindsight
+  `seshat-hermes-proxy:0.4`; `seshat-hermes-proxy:0.3` (with the OVH host for Hermes), `0.2` and `0.1` stay on the host for the rollback. The rules for the Hindsight
   subnet are unchanged, so Hindsight keeps its two hosts, the OVH host among them. The OVH host is on the Hindsight list only.
   `hindsight/egress-check.py hermes` expects 200 for the six Hermes hosts and 403 for the rest; `hindsight` expects 200 for its two hosts only.
 - `write-env.sh` reads `pass hermes/ANTHROPIC-API-KEY`, `hermes/OPENAI-API-KEY` and `hermes/SCALEWAY_SECRET_KEY` (the

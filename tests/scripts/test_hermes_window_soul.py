@@ -121,7 +121,7 @@ def test_hermes_own_code_gives_a_65536_threshold_for_qwen4_and_for_a_200k_vendor
                 "-v", f"{config}:/seed/config.yaml:ro",
                 "-v", f"{_HERMES / 'threshold-probe.py'}:/threshold-probe.py:ro",
                 "-e", "HERMES_HOME=/h", "-e", "HERMES_ANTHROPIC_KEY=fake",
-                "-e", "HERMES_OPENAI_KEY=fake", "-e", "HERMES_OVH_KEY=fake",
+                "-e", "HERMES_OPENAI_KEY=fake",
                 "-e", "HERMES_SCALEWAY_KEY=fake",
                 "--entrypoint", "/bin/sh", _IMAGE,
                 "-c", "cp /seed/config.yaml /h/config.yaml && cd /opt/hermes && "

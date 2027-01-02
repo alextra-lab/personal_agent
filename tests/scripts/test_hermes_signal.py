@@ -546,12 +546,12 @@ def _squid() -> list[str]:
 
 _HERMES_HOSTS = (
     "api.exa.ai api.search.brave.com mcp.context7.com "
-    "api.anthropic.com api.openai.com oai.endpoints.kepler.ai.cloud.ovh.net api.scaleway.ai"
+    "api.anthropic.com api.openai.com api.scaleway.ai"
 )
 
 
-def test_squid_allows_exactly_the_three_tool_hosts_and_the_four_model_vendors_by_name() -> None:
-    """FRE-1845: the three old hosts, then Anthropic, OpenAI, OVH and Scaleway. Nothing else."""
+def test_squid_allows_exactly_the_three_tool_hosts_and_the_three_model_vendors_by_name() -> None:
+    """FRE-1845, FRE-2049: the three old hosts, then Anthropic, OpenAI and Scaleway. Nothing else (no OVH)."""
     acl = [ln for ln in _squid() if ln.startswith("acl hermes_hosts ")]
     assert acl == [f"acl hermes_hosts dstdomain -n {_HERMES_HOSTS}"]
 
@@ -763,10 +763,8 @@ _VENDORS: dict[str, tuple[str, str, tuple[str, ...]]] = {
         "api.anthropic.com",
         (
             "claude_sonnet",
-            "claude_sonnet_5_5",
             "claude_sonnet_5_6",
             "claude_opus_5_6",
-            "claude_haiku",
             "claude_haiku_5_5",
         ),
     ),
@@ -774,11 +772,6 @@ _VENDORS: dict[str, tuple[str, str, tuple[str, ...]]] = {
         "HERMES_OPENAI_KEY",
         "api.openai.com",
         ("gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-luna", "gpt-5.4-mini"),
-    ),
-    "vendor-ovh": (
-        "HERMES_OVH_KEY",
-        "oai.endpoints.kepler.ai.cloud.ovh.net",
-        ("qwen3.8-27b-ovh",),
     ),
     "vendor-scaleway": (
         "HERMES_SCALEWAY_KEY",
@@ -817,7 +810,7 @@ def _catalog_int(key: str, field: str) -> int:
     return value
 
 
-def test_the_four_vendor_providers_exist_with_their_own_key_names_and_no_discovery(
+def test_the_three_vendor_providers_exist_with_their_own_key_names_and_no_discovery(
     config: dict[str, object],
 ) -> None:
     providers = config["providers"]
@@ -825,7 +818,7 @@ def test_the_four_vendor_providers_exist_with_their_own_key_names_and_no_discove
     assert set(providers) == {"qwen4", *_VENDORS}
     key_envs = [providers[name]["key_env"] for name in _VENDORS]
     assert key_envs == [v[0] for v in _VENDORS.values()]
-    assert len(set(key_envs)) == 4
+    assert len(set(key_envs)) == 3
     for name, (_, host, _) in _VENDORS.items():
         entry = providers[name]
         assert entry["discover_models"] is False, name
@@ -836,7 +829,7 @@ def test_the_four_vendor_providers_exist_with_their_own_key_names_and_no_discove
     assert providers["vendor-anthropic"]["transport"] == "anthropic_messages"
     assert providers["vendor-anthropic"]["api"] == "https://api.anthropic.com"
     assert providers["vendor-openai"]["api"] == "https://api.openai.com/v1"
-    assert providers["vendor-ovh"]["api"] == "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1"
+    assert "vendor-ovh" not in providers, "FRE-2049 removed the OVH provider"
     assert providers["vendor-scaleway"]["api"] == "https://api.scaleway.ai/v1"
 
 
@@ -859,23 +852,20 @@ def test_the_output_caps_follow_the_catalog_where_hermes_can_carry_them(
 ) -> None:
     """Hermes v1.0.3 reads `extra_body` per provider, not per model (agent/agent_init.py:181-212).
 
-    OVH has one model: its catalog cap. Scaleway has two caps (16384 and 32768) and takes the lower one, because the
+    Scaleway has two caps (16384 and 32768) and takes the lower one, because the
     provider refuses more than 16384 for glm-5.3. Anthropic gets max_tokens from Hermes' own table
-    (agent/anthropic_adapter.py:126-144), which equals the catalog for the six models. OpenAI has different caps
+    (agent/anthropic_adapter.py:126-144), which equals the catalog for the four models. OpenAI has different caps
     and no per-model place, so none is set (the project hard limit at the vendor bounds the cost).
     """
     providers = config["providers"]
     assert isinstance(providers, dict)
-    assert providers["vendor-ovh"]["extra_body"] == {
-        "max_tokens": _catalog_int("qwen3.8-27b-ovh", "max_tokens")
-    }
     scaleway_caps = [_catalog_int(k, "max_tokens") for k in _VENDORS["vendor-scaleway"][2]]
     assert providers["vendor-scaleway"]["extra_body"] == {"max_tokens": min(scaleway_caps)}
     assert "extra_body" not in providers["vendor-anthropic"]
     assert "extra_body" not in providers["vendor-openai"]
 
 
-def test_the_scaleway_and_ovh_efforts_are_the_catalog_domains(config: dict[str, object]) -> None:
+def test_the_scaleway_efforts_are_the_catalog_domains(config: dict[str, object]) -> None:
     """A level outside the domain gets a 400 from the vendor. Hermes clamps a request to the declared set."""
     providers = config["providers"]
     assert isinstance(providers, dict)
@@ -888,10 +878,6 @@ def test_the_scaleway_and_ovh_efforts_are_the_catalog_domains(config: dict[str, 
         domain = entry["reasoning_effort_domain"]
         assert isinstance(domain, list)
         assert set(declared) == set(domain), key
-    assert set(providers["vendor-ovh"]["models"]["Qwen3.8-27B"]["reasoning_efforts"]) == {
-        "low",
-        "medium",
-    }
 
 
 def test_the_two_scaleway_models_default_to_low_effort_through_reasoning_overrides(
@@ -917,22 +903,49 @@ def test_the_two_scaleway_models_default_to_low_effort_through_reasoning_overrid
     assert set(overrides) <= others
 
 
-def test_the_anthropic_default_model_is_one_that_the_adapter_sends_no_effort_for(
+def test_the_anthropic_default_model_is_haiku_5_5_and_check_bump_measures_its_wire(
     config: dict[str, object],
 ) -> None:
-    """Review A2 of FRE-1845: Haiku 4.5 gets no effort field.
+    """FRE-2049 (owner, 2027-01-02): the default Anthropic model is Haiku 5.5, not Haiku 4.5.
 
-    The catalog dialect is anthropic_budget (no adaptive thinking, no effort). The Anthropic adapter sends neither field for Haiku through 4.5 (`_is_pre_thinking_haiku`); check-bump.py check 16 measures it.
+    Haiku 5.5 takes adaptive thinking with an effort and no sampling field. Hermes sends the effort `medium` when none is set;
+    that is also the catalog default mode. check-bump.py check 16 measures it in the image, with a Haiku before 5.5 as the control.
     """
     providers = config["providers"]
     assert isinstance(providers, dict)
     anthropic = providers["vendor-anthropic"]
-    assert anthropic["default_model"] == "claude-haiku-4-5-20251001"
-    assert "reasoning_efforts" not in anthropic["models"][anthropic["default_model"]]
+    assert anthropic["default_model"] == "claude-haiku-5-5"
+    assert set(anthropic["models"]) == {
+        "claude-sonnet-5",
+        "claude-sonnet-5-6",
+        "claude-opus-5-6",
+        "claude-haiku-5-5",
+    }
     assert "reasoning_overrides" not in str(anthropic)
     bump = (_HERMES / "check-bump.py").read_text(encoding="utf-8")
     assert "build_anthropic_kwargs" in bump
-    assert "the Anthropic adapter sends no thinking and no effort field" in bump
+    assert "adaptive thinking with effort medium and no sampling field" in bump
+
+
+def test_fre2049_hermes_has_no_ovh_provider_no_ovh_key_and_no_ovh_host_of_its_own(
+    config: dict[str, object], tmp_path: Path
+) -> None:
+    """FRE-2049: Hermes follows the Seshat list. The OVH host stays on the Hindsight list only."""
+    providers = config["providers"]
+    assert isinstance(providers, dict)
+    assert "vendor-ovh" not in providers
+    assert "Qwen3.8-27B" not in str(config)
+    for name in ("config.yaml", "docker-compose.yml", "write-env.sh", "check-bump.py"):
+        assert "HERMES_OVH_KEY" not in (_HERMES / name).read_text(encoding="utf-8"), name
+    proc, out = _run_script(
+        tmp_path, source=_GOOD_SOURCE, entries={**_BASE_ENTRIES, **_VENDOR_ENTRIES}
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "HERMES_OVH_KEY" not in _values(out)
+    hosts = [ln for ln in _squid() if ln.startswith("acl hermes_hosts ")]
+    assert len(hosts) == 1 and "ovh.net" not in hosts[0]
+    hindsight = [ln for ln in _squid() if ln.startswith("acl hindsight_hosts ")]
+    assert len(hindsight) == 1 and "oai.endpoints.kepler.ai.cloud.ovh.net" in hindsight[0]
 
 
 def test_speech_to_text_is_off_and_cron_is_pinned_to_qwen4(config: dict[str, object]) -> None:
@@ -982,15 +995,16 @@ def test_the_key_names_of_config_yaml_are_the_names_that_the_script_writes(
         assert providers[name]["key_env"] in _values(out), name
 
 
-def test_the_script_reads_the_four_pass_entries_by_their_exact_names() -> None:
+def test_the_script_reads_the_three_pass_entries_by_their_exact_names() -> None:
     text = _SCRIPT.read_text(encoding="utf-8")
     for entry in _VENDOR_ENTRIES:
         assert f'pass_value {entry})"' in text, entry
     for wrong in ("hermes/SCALEWAY-SECRET-KEY", "hermes/scaleway-api-key", "hermes/OVH_API_KEY"):
         assert wrong not in text, f"{wrong}: the entries keep their own mixed spelling"
+    assert "pass_value hermes/OVH-API-KEY" not in text, "FRE-2049: the OVH entry is no longer read here"
 
 
-def test_check_bump_refuses_passthrough_for_the_four_vendor_key_names() -> None:
+def test_check_bump_refuses_passthrough_for_the_three_vendor_key_names() -> None:
     """AC4 of FRE-1845. The run in the image is README, "Hermes version bump"; this pins its input."""
     bump = (_HERMES / "check-bump.py").read_text(encoding="utf-8")
     ns: dict[str, object] = {}
@@ -1098,18 +1112,19 @@ def test_every_expectation_of_the_egress_check_is_what_squid_conf_decides(source
         )
 
 
-def test_hermes_may_reach_the_four_new_hosts_and_hindsight_still_gets_its_two_and_nothing_else() -> (
+def test_hermes_may_reach_the_three_vendor_hosts_and_hindsight_still_gets_its_two_and_nothing_else() -> (
     None
 ):
     new = (
         "api.anthropic.com",
         "api.openai.com",
         "api.scaleway.ai",
-        "oai.endpoints.kepler.ai.cloud.ovh.net",
     )
     for host in new:
         assert _squid_decision(False, host, 443) == "allow", host
         assert _squid_decision(False, host, 8443) == "deny", host
+    # FRE-2049: the OVH host left the Hermes list. Hindsight keeps it (its embedder).
+    assert _squid_decision(False, "oai.endpoints.kepler.ai.cloud.ovh.net", 443) == "deny"
     for host in (
         "api.anthropic.com",
         "api.openai.com",
@@ -1555,17 +1570,15 @@ _GOOD_SOURCE = (
 )
 
 
-# The four vendor keys (FRE-1845): the `pass` entries keep their own spelling, the variables do not.
+# The three vendor keys (FRE-1845, FRE-2049): the `pass` entries keep their own spelling, the variables do not.
 _VENDOR_ENTRIES = {
     "hermes/ANTHROPIC-API-KEY": "ant-fake-1",
     "hermes/OPENAI-API-KEY": "oai-fake-2",
-    "hermes/OVH-API-KEY": "ovh-fake-3",
     "hermes/SCALEWAY_SECRET_KEY": "scw-fake-4",
 }
 _VENDOR_VARIABLES = {
     "HERMES_ANTHROPIC_KEY": "'ant-fake-1'",
     "HERMES_OPENAI_KEY": "'oai-fake-2'",
-    "HERMES_OVH_KEY": "'ovh-fake-3'",
     "HERMES_SCALEWAY_KEY": "'scw-fake-4'",
 }
 _BASE_ENTRIES = {"hermes/signal-number": _BOT, "hermes/owner-number": _OWNER}
@@ -1578,8 +1591,8 @@ def test_the_script_writes_a_600_file_with_the_signal_search_webapp_and_vendor_v
         tmp_path, source=_GOOD_SOURCE, entries={**_BASE_ENTRIES, **_VENDOR_ENTRIES}
     )
     assert proc.returncode == 0, proc.stderr
-    assert "12 variables" in proc.stdout
-    assert proc.stderr == "", "no warning when all four entries exist"
+    assert "11 variables" in proc.stdout
+    assert proc.stderr == "", "no warning when all three entries exist"
     assert stat.S_IMODE(out.stat().st_mode) == 0o600
     values = dict(line.split("=", 1) for line in out.read_text(encoding="utf-8").splitlines())
     assert values == {
@@ -1615,16 +1628,16 @@ def test_a_missing_vendor_entry_gives_a_warning_by_name_and_no_line_and_the_scri
     tmp_path: Path,
 ) -> None:
     entries = {**_BASE_ENTRIES, **_VENDOR_ENTRIES}
-    del entries["hermes/OVH-API-KEY"]
+    del entries["hermes/SCALEWAY_SECRET_KEY"]
     proc, out = _run_script(tmp_path, source=_GOOD_SOURCE, entries=entries)
     assert proc.returncode == 0, proc.stderr
-    assert "pass hermes/OVH-API-KEY is missing or empty" in proc.stderr
-    assert "HERMES_OVH_KEY is not written" in proc.stderr
+    assert "pass hermes/SCALEWAY_SECRET_KEY is missing or empty" in proc.stderr
+    assert "HERMES_SCALEWAY_KEY is not written" in proc.stderr
     assert "ant-fake-1" not in proc.stderr
     values = _values(out)
-    assert "HERMES_OVH_KEY" not in values
-    assert values["HERMES_SCALEWAY_KEY"] == "'scw-fake-4'"
-    assert "11 variables" in proc.stdout
+    assert "HERMES_SCALEWAY_KEY" not in values
+    assert values["HERMES_OPENAI_KEY"] == "'oai-fake-2'"
+    assert "10 variables" in proc.stdout
 
 
 def test_a_vendor_value_with_a_single_quote_stops_the_script_and_names_the_entry_only(
@@ -1638,19 +1651,19 @@ def test_a_vendor_value_with_a_single_quote_stops_the_script_and_names_the_entry
 
 
 @pytest.mark.parametrize(
-    "bad", ["ovh fake 3", "ovh\\fake", 'ovh"fake', "ovh$fake", "ovh#fake", "ovh;fake"]
+    "bad", ["scw fake 3", "scw\\fake", 'scw"fake', "scw$fake", "scw#fake", "scw;fake"]
 )
 def test_a_vendor_value_that_is_not_one_plain_token_stops_the_script_and_names_the_entry_only(
     tmp_path: Path, bad: str
 ) -> None:
     """Review B7 of FRE-1845. A damaged paste (space, backslash, quote, `$`) is refused, and the message holds no value."""
-    entries = {**_BASE_ENTRIES, **_VENDOR_ENTRIES, "hermes/OVH-API-KEY": bad}
+    entries = {**_BASE_ENTRIES, **_VENDOR_ENTRIES, "hermes/SCALEWAY_SECRET_KEY": bad}
     proc, out = _run_script(tmp_path, source=_GOOD_SOURCE, entries=entries)
     assert proc.returncode == 1
-    assert "pass hermes/OVH-API-KEY is not one plain token" in proc.stderr
+    assert "pass hermes/SCALEWAY_SECRET_KEY is not one plain token" in proc.stderr
     assert bad not in proc.stderr
     assert "fake" not in proc.stderr
-    assert not out.exists() or "HERMES_OVH_KEY" not in out.read_text(encoding="utf-8")
+    assert not out.exists() or "HERMES_SCALEWAY_KEY" not in out.read_text(encoding="utf-8")
 
 
 def test_real_key_shapes_pass_the_vendor_shape_check(tmp_path: Path) -> None:
@@ -1658,12 +1671,11 @@ def test_real_key_shapes_pass_the_vendor_shape_check(tmp_path: Path) -> None:
     good = {
         "hermes/ANTHROPIC-API-KEY": "sk-ant-api03-AbC_dEf-123",
         "hermes/OPENAI-API-KEY": "sk-proj-AbC_dEf-123",
-        "hermes/OVH-API-KEY": "eyJhbGciOi.eyJzdWIiOiIx.c2ln_na-ture",
         "hermes/SCALEWAY_SECRET_KEY": "12345678-aaaa-bbbb-cccc-1234567890ab",
     }
     proc, out = _run_script(tmp_path, source=_GOOD_SOURCE, entries={**_BASE_ENTRIES, **good})
     assert proc.returncode == 0, proc.stderr
-    assert "HERMES_OVH_KEY='eyJhbGciOi.eyJzdWIiOiIx.c2ln_na-ture'" in out.read_text(
+    assert "HERMES_SCALEWAY_KEY='12345678-aaaa-bbbb-cccc-1234567890ab'" in out.read_text(
         encoding="utf-8"
     )
 
@@ -1677,13 +1689,14 @@ def test_the_docs_of_fre_1845_review_say_what_the_source_says() -> None:
     assert "takes `model` and `provider` per job" not in readme
     assert "still runs on that vendor" not in readme
     assert "_HANDLER_FORWARDED_ARGS" in (_HERMES / "config.yaml").read_text(encoding="utf-8")
-    # B4: one OVH key for Hindsight and Hermes, said the same way everywhere.
+    # B4 (changed by FRE-2049): the OVH key is the Hindsight key only; Hermes has none, said the same way everywhere.
     squid = (_HERMES / "squid.conf").read_text(encoding="utf-8")
     env_example = (_HERMES / "hindsight" / "env.example").read_text(encoding="utf-8")
-    assert "the same value as the" in squid
+    assert "Hermes has no OVH model provider and no OVH key" in squid
     assert "with its own key" not in squid
     assert "hermes/OVH-API-KEY" in env_example
-    assert "same key" in readme
+    assert "no OVH model provider" in env_example
+    assert "HERMES_OVH_KEY" not in env_example
     assert "The owner creates the OVH key and the Voyage key for Hermes" not in readme
     # B6: a count inside the container, a fixed string, the value never on a command line.
     assert "compare by hash" not in readme

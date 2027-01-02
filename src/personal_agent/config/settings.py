@@ -2500,9 +2500,15 @@ class AppConfig(BaseSettings):
         description="Enable the scheduled SLM-health probe (FRE-399 Layer 3 / ADR-0083)",
     )
     slm_health_probe_interval_seconds: float = Field(
-        default=300.0,
+        default=60.0,
         ge=30.0,
-        description="Seconds between SLM-health probe runs in the brainstem scheduler",
+        description=(
+            "Seconds between SLM-health probe runs in the brainstem scheduler. 60 since "
+            "FRE-2048 (owner, 2027-01-02; was 300): the hosted fallback waits for two failed "
+            "observations in a row, and one check takes 0.36 s in the middle and 0.78 s at the "
+            "95th percentile. The lifecycle loop ticks every 60 s, so a smaller value acts as 60. "
+            "The thinking canary keeps its own rate of 300 s."
+        ),
     )
     slm_health_probe_down_interval_seconds: float = Field(
         default=60.0,

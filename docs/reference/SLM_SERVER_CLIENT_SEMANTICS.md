@@ -445,9 +445,33 @@ and `sub_agent` do. The four roles that read whole conversations (`compressor`, 
 `entity_extraction`, `captains_log`) do not, and the fact check is not part of it (Nextbit answers 404
 on `/v1/systemone`).
 
-* **The signal.** `verdict_is_down()` (`observability/slm_health/cache.py`): a stored `down`. An empty slot
-  (the first minute after a start), an `up`, a `degraded` and an expired verdict all mean "no fallback".
+* **The signal: a confirmed `down`.** `verdict_is_confirmed_down()` (`observability/slm_health/cache.py`): a
+  stored `down`, and the last TWO consecutive observations said `down`. One failed probe is often one slow
+  answer: on the stored probes of 2026-12-02 to 2027-01-01, 14 of 33 runs of `down` were one single failed probe
+  (mostly "timeout after 3.0s") with an `up` at the next probe. So one `down` sends no text to a paid provider.
+  * An observation is a probe or a real call. A failed call and then a failed probe count as two. The retries of
+    one call share a trace id and count once. The same observation written twice, and an older one, do not count.
+  * A probe `down` over a call-written `down` is not stored (the call's provenance stays), but it counts.
+  * Any observation that clears the `down` (the rule of `_clears_down`: a completed call, or a probe whose
+    generation check worked) resets the count. A liveness-only `up` over a call-written `down` clears nothing, so
+    it resets nothing.
+  * `verdict_is_down()` keeps its meaning (a stored `down`, from the first one) for its other readers: the
+    provider-health check of the Mac, the 60 s probe interval after a `down`, and the health hint.
+  * An empty slot (the first minutes after a start), an `up`, a `degraded` and an expired verdict all mean "no
+    fallback". Today only the probe writes the verdict (no call publishes one yet), so in practice the two
+    observations are two probes.
+  * **Time to the switch.** The probe runs every 60 s (`slm_health_probe_interval_seconds`, 60 since
+    2027-01-02, was 300) and every 60 s after a `down` too. The lifecycle loop ticks every 60 s and sleeps
+    before its first tick. With the Mac down at a gateway start: the first probe at about 60 s, the second at
+    about 120 s, so the switch comes at about 2 minutes after the start. With the Mac failing while the
+    gateway runs: the first failed probe comes within 60 to 65 s (about 30 s usual), the second 60 s later, so the
+    switch comes at about 90 s usual and 130 s at most (each failed probe takes up to 3 s to time out), plus the
+    time of any long job in the same tick. The thinking canary, when enabled, keeps its own rate of 300 s.
   The scheduled probe and the thinking canary read the bound Mac entry by key and never fall back.
+* **The credential.** The fallback needs the credential of its provider (`ProviderDefinition.has_credential`, the
+  same test as `is_provider_available` for a cloud provider; no network call). Without `AGENT_NEXTBIT_API_KEY` the
+  local key stays, in dispatch, in the picker list and in the picker mark: one function,
+  `active_fallback_target`, answers for all three.
 * **The switch.** One place: `resolve_role_route` in `config/model_loader.py` (`resolve_role_target` wraps it).
   It replaces the resolved KEY, so the whole Nextbit entry answers: dialect, modes, limits, prices, placement
   and cost gate. The role's mode and budget then apply to that entry, so the mode of the turn stays (the mode names
@@ -455,14 +479,19 @@ on `/v1/systemone`).
   warm-up (it skips a hosted deployment), the context length, the vision check, the stored attribution and the cost row all
   resolve through it, so they name the deployment that answers. `get_llm_client_for_key` never falls back: it has
   no role, and the lane `main_inference` is shared by `primary` and `compressor`, so neither is a permission.
-* **One reading per turn.** `pin_turn_fallback()` (`config/selection.py`) reads the verdict once where a turn sets
+* **Readers that must not follow the fallback.** `resolve_role_target(..., allow_fallback=False)` reads the bound
+  entry. The time limit of a page build (`tools/artifact_tools.py::_draft_timeout_s`) uses it: the 180 s of the
+  hosted entry must not cut a build that the artifact builder writes. The health hint of a failed call
+  (`_with_slm_health_hint`) is skipped when the deployment that answered is not local: an error of Nextbit is
+  not an error of the Mac.
+* **One reading per turn.** `pin_turn_fallback()` (`config/selection.py`) reads the confirmed verdict once where a turn sets
   its selection (`service/app.py`). A flip during the turn changes the next turn, not the rest of this one.
   Sub-agent tasks inherit the value. Outside a turn the live verdict applies, so the next call after an `up` uses
   the Mac again, with no restart. The stored selection stays the Mac key.
 * **The log.** Each switched call logs `model_fallback_call` (`from_deployment`, `to_deployment`, `role`,
   `trace_id`). The cost row and the stored turn name the Nextbit provider and model id.
-* **The picker.** While the verdict is down, a local model with a usable fallback (role permission, key, available
-  provider, listed model) stays in the candidates, and its view carries `in_fallback: true` and
+* **The picker.** While the confirmed verdict is down, a local model with a usable fallback (role permission, key,
+  credential, available provider, listed model) stays in the candidates, and its view carries `in_fallback: true` and
   `fallback_provider`. The PWA draws the orange ringed dot and the text "Nextbit fallback" from that field.
 * **Known limits.** A fallback turn reads a window of 1,048,576 tokens, so the compaction that is sized to the
   Mac's 131,072 tokens does not fire, and a long session can send more than that at a cost. Calls cost money on the lane

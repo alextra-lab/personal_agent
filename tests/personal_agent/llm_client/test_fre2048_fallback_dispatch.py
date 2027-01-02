@@ -6,6 +6,7 @@ code run. The health verdict is set through the real cache.
 
 from __future__ import annotations
 
+import itertools
 import json
 import time
 from collections.abc import Iterator
@@ -18,6 +19,7 @@ import httpx
 import pytest
 
 from personal_agent.config import load_model_config
+from personal_agent.config import settings as live_settings
 from personal_agent.llm_client.factory import get_llm_client
 from personal_agent.llm_client.pricing import register_model_pricing
 from personal_agent.llm_client.types import ModelRole
@@ -40,22 +42,29 @@ _PROMPT, _COMPLETION, _CACHED = 1_000, 200, 640
 _SESSION_ID = "6f0c2a1e-4b7d-4c53-9a2e-2048a0000001"
 
 
+_SEQ = itertools.count(1)
+
+
 def _publish(status: str, *, generation_ok: bool | None = None) -> None:
-    assert set_cached_snapshot(
-        SlmHealthSnapshot(
-            status=status,  # type: ignore[arg-type]
-            reachable=status != "down",
-            generation_ok=generation_ok,
-            probed_at=datetime.now(UTC),
-            trace_id="fre2048-dispatch",
-            observed_monotonic=time.monotonic(),
+    """Store a verdict. A ``down`` is two consecutive observations: the confirmed state."""
+    for _ in range(2 if status == "down" else 1):
+        n = next(_SEQ)
+        assert set_cached_snapshot(
+            SlmHealthSnapshot(
+                status=status,  # type: ignore[arg-type]
+                reachable=status != "down",
+                generation_ok=generation_ok,
+                probed_at=datetime.now(UTC),
+                trace_id=f"fre2048-dispatch-{n}",
+                observed_monotonic=time.monotonic() + n * 1e-6,
+            )
         )
-    )
 
 
 @pytest.fixture(autouse=True)
-def _clean() -> Iterator[None]:
+def _clean(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     clear_cache()
+    monkeypatch.setattr(live_settings, "nextbit_api_key", "pk_test-not-a-real-key")
     yield
     clear_cache()
 

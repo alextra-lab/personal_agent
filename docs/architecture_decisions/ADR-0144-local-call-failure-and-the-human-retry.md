@@ -122,6 +122,11 @@ argued against the right answer.
 exists for 255 seconds of every cycle. A stall that our own timeout ends inside two minutes can
 begin and finish entirely between two ticks, and be seen by nobody.
 
+> **Note, 2027-01-02 (FRE-2048):** the owner set the default of `slm_health_probe_interval_seconds`
+> to 60 (was 300), so that the hosted fallback can confirm a `down` with two observations in about
+> a minute. This text states the 300 s of the time of the decision. With 60 s, a cached `up` (45 s)
+> leaves a gap of 15 s per cycle, not 255 s. The thinking canary keeps its rate of 300 s.
+
 ---
 
 ## Decision

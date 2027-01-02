@@ -1097,7 +1097,9 @@ def _draft_timeout_s() -> float:
         # models.get("primary") misses and this silently returned the global
         # 120s fallback instead of the reasoning model's 600s — quietly cutting
         # the artifact builder's budget to a fifth.
-        primary = resolve_role_definition("primary")
+        # FRE-2048: the limit belongs to the bound primary. The hosted fallback (180 s) must not
+        # shorten the build of a page that another deployment (the artifact builder) writes.
+        primary = resolve_role_definition("primary", allow_fallback=False)
     except ModelConfigError:
         primary = None
     if primary is not None and primary.default_timeout:

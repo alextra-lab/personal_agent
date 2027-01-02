@@ -8707,6 +8707,31 @@ async def _compact_within_turn_if_needed(ctx: "ExecutionContext") -> None:
     ctx.force_synthesis_from_context = True
 
 
+def _answered_by_a_non_local_deployment(ctx: ExecutionContext) -> bool:
+    """Tell whether the deployment of this generation is not on the local model server (FRE-2048).
+
+    ``ctx.answering_model_key`` is set on every pass, right after the client is built. While the
+    hosted fallback answers, it names the hosted entry. An unset or unknown key returns
+    ``False``: the hint keeps its old behaviour when the deployment is not known.
+
+    Args:
+        ctx: The execution context.
+
+    Returns:
+        ``True`` when the key names a catalog deployment whose placement is not local.
+    """
+    key = ctx.answering_model_key
+    if not isinstance(key, str):
+        return False
+    try:
+        from personal_agent.config.model_loader import load_model_config  # noqa: PLC0415
+
+        config = load_model_config()
+        return key in config.models and config.placement_of(key) is not Placement.LOCAL
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _with_slm_health_hint(
     exc: BaseException, classified: "ClassifiedError", ctx: ExecutionContext
 ) -> "ClassifiedError":
@@ -8717,7 +8742,9 @@ def _with_slm_health_hint(
 
     The hint is for a failure of the local model server. A rate limit, a denied budget and a
     refusal of a cloud key or credit (``provider_account``, FRE-2047) do not come from that
-    server, so the reason of the Mac server would mislead the owner.
+    server, so the reason of the Mac server would mislead the owner. For the same reason, no hint
+    goes onto an error of a deployment that is not local: while the hosted fallback answers
+    (FRE-2048), its error is not the error of the Mac.
 
     Args:
         exc: The exception that the call raised.
@@ -8736,6 +8763,7 @@ def _with_slm_health_hint(
             isinstance(exc, LLMClientError)
             and not isinstance(exc, LLMRateLimit)
             and classified.category not in ("budget_denied", "provider_account")
+            and not _answered_by_a_non_local_deployment(ctx)
         ):
             _snap = get_cached_snapshot(ttl=_s.slm_health_cache_ttl_seconds)
             if _snap is not None and _snap.status != "up":

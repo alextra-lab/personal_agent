@@ -677,27 +677,46 @@ def fallback_is_active() -> bool:
     """Return whether the local model server counts as down for this call (FRE-2048).
 
     The state that the turn pinned (:func:`~personal_agent.config.selection.pin_turn_fallback`),
-    else the live health verdict. An empty verdict (the first minute after a start), an expired
-    ``up`` and a ``degraded`` verdict all read as "not down".
+    else the live health verdict. Only a confirmed ``down`` counts: the last two consecutive
+    observations, from a probe or a real call
+    (:func:`~personal_agent.observability.slm_health.cache.verdict_is_confirmed_down`). One failed
+    probe is often one slow answer, and it must not send text to a paid provider. An empty verdict
+    (the first minutes after a start), an expired ``up`` and a ``degraded`` verdict all read as
+    "not down".
     """
     from personal_agent.config.selection import get_turn_fallback  # noqa: PLC0415
 
     pinned = get_turn_fallback()
     if pinned is not None:
         return pinned
-    from personal_agent.observability.slm_health.cache import verdict_is_down  # noqa: PLC0415
+    from personal_agent.observability.slm_health.cache import (  # noqa: PLC0415
+        verdict_is_confirmed_down,
+    )
 
-    return verdict_is_down()
+    return verdict_is_confirmed_down()
 
 
 def active_fallback_target(role: str, key: str, config: ModelConfig) -> str | None:
     """Return the fallback key that answers for ``role`` on ``key`` right now, or ``None``.
 
-    :func:`fallback_target`, and only while :func:`fallback_is_active` is true. Every resolver
-    of a role's deployment asks this one function, so they cannot disagree.
+    :func:`fallback_target`, and only while :func:`fallback_is_active` is true and the hosted
+    provider has its credential (:meth:`ProviderDefinition.has_credential`, the test that
+    ``is_provider_available`` uses for a cloud provider; no network call). Without the
+    credential the local key stays: a call to the hosted provider would fail at once, and the
+    owner would read an account error in place of the Mac error. Dispatch, the picker list and
+    the picker mark all ask this one function, so they cannot disagree.
     """
     target = fallback_target(role, key, config)
-    return target if target is not None and fallback_is_active() else None
+    if target is None:
+        return None
+    provider = config.providers.get(config.models[target].provider or "")
+    if provider is None:
+        return None
+    from personal_agent.config import settings  # noqa: PLC0415
+
+    if not provider.has_credential(settings):
+        return None
+    return target if fallback_is_active() else None
 
 
 def resolve_role_target(
@@ -705,6 +724,7 @@ def resolve_role_target(
     *,
     model_key: str | None = None,
     config: ModelConfig | None = None,
+    allow_fallback: bool = True,
 ) -> tuple[str, ModelDefinition | None]:
     """Resolve a role to its deployment key and EFFECTIVE definition (ADR-0121).
 
@@ -749,6 +769,9 @@ def resolve_role_target(
         model_key: Already-resolved key, when the caller resolved it through an
             active profile. ``None`` uses the role's binding.
         config: Catalog to resolve against. ``None`` loads the live one.
+        allow_fallback: ``False`` reads the bound deployment, whatever the health state. Use it
+            for a limit that belongs to the bound model and must not change while the hosted
+            fallback answers (the time limit of a page build, FRE-2048).
 
     Returns:
         ``(deployment_key, effective_definition)``. Both, because every caller
@@ -757,7 +780,9 @@ def resolve_role_target(
         this resolution order at the call site. Definition is ``None`` when the
         key names no deployment.
     """
-    key, definition, _ = resolve_role_route(role, model_key=model_key, config=config)
+    key, definition, _ = resolve_role_route(
+        role, model_key=model_key, config=config, allow_fallback=allow_fallback
+    )
     return key, definition
 
 
@@ -766,6 +791,7 @@ def resolve_role_route(
     *,
     model_key: str | None = None,
     config: ModelConfig | None = None,
+    allow_fallback: bool = True,
 ) -> tuple[str, ModelDefinition | None, str | None]:
     """Resolve a role like :func:`resolve_role_target`, and name the key that a fallback replaced.
 
@@ -773,6 +799,7 @@ def resolve_role_route(
         role: Role name (e.g. ``"sub_agent"``).
         model_key: Already-resolved key, or ``None`` for the role's binding.
         config: Catalog to resolve against. ``None`` loads the live one.
+        allow_fallback: ``False`` never replaces the key (see :func:`resolve_role_target`).
 
     Returns:
         ``(deployment_key, effective_definition, fallback_from)``. ``fallback_from`` is the
@@ -789,7 +816,7 @@ def resolve_role_route(
     # read, the warm-up, the limits and the stored record agree. Only the key changes: the role's
     # budget and mode below apply to the hosted entry.
     fallback_from: str | None = None
-    target = active_fallback_target(role, key, resolved_config)
+    target = active_fallback_target(role, key, resolved_config) if allow_fallback else None
     if target is not None:
         fallback_from, key = key, target
 
@@ -817,6 +844,7 @@ def resolve_role_definition(
     *,
     model_key: str | None = None,
     config: ModelConfig | None = None,
+    allow_fallback: bool = True,
 ) -> ModelDefinition | None:
     """Return a role's effective definition — see :func:`resolve_role_target`.
 
@@ -824,7 +852,9 @@ def resolve_role_definition(
     deployment key. Prefer :func:`resolve_role_target` when you also need the
     key (to acquire a concurrency slot, or to compare against a routing key).
     """
-    return resolve_role_target(role, model_key=model_key, config=config)[1]
+    return resolve_role_target(
+        role, model_key=model_key, config=config, allow_fallback=allow_fallback
+    )[1]
 
 
 def resolve_active_context_length(role: str = "primary", *, fallback: int) -> int:

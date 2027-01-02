@@ -59,7 +59,7 @@ async def is_provider_available(
         verdict and no verdict at all (the cold start) are all available.
     """
     if provider.placement is Placement.CLOUD:
-        return provider.auth_env is None or bool(getattr(settings, provider.auth_env, None))
+        return provider.has_credential(settings)
 
     return not verdict_is_down()
 

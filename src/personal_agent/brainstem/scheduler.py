@@ -335,7 +335,7 @@ class BrainstemScheduler:
         self._last_slm_health_probe_run: datetime | None = None
         self.slm_health_probe_enabled = getattr(settings, "slm_health_probe_enabled", True)
         self.slm_health_probe_interval_seconds = getattr(
-            settings, "slm_health_probe_interval_seconds", 300.0
+            settings, "slm_health_probe_interval_seconds", 60.0
         )
         self.slm_health_probe_down_interval_seconds = getattr(
             settings, "slm_health_probe_down_interval_seconds", 60.0
@@ -1645,7 +1645,7 @@ class BrainstemScheduler:
                             trace_id=iteration_trace_id,
                         )
 
-                # Every 5 min, every minute while 'down': SLM-health monitor
+                # Every minute (FRE-2048; was 5 min), and every minute while 'down': SLM-health monitor
                 # (FRE-399 Layer 3 / ADR-0083; ADR-0144 D4 rule 4 / FRE-1435)
                 from personal_agent.observability.slm_health.scheduler_runner import (
                     run_scheduled_slm_health_probe,

@@ -24,6 +24,7 @@ from uuid import uuid4
 import pytest
 
 from personal_agent.config import load_model_config, resolve_role_model_key
+from personal_agent.config import settings as live_settings
 from personal_agent.llm_client.litellm_client import LiteLLMClient
 from personal_agent.llm_client.models import Placement
 from personal_agent.observability.slm_health.cache import clear_cache, set_cached_snapshot
@@ -31,17 +32,20 @@ from personal_agent.observability.slm_health.snapshot import SlmHealthSnapshot
 
 
 @pytest.fixture(autouse=True)
-def _mac_is_down() -> Iterator[None]:
+def _mac_is_down(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """The Mac is confirmed down (two observations) and the hosted credential is set."""
     clear_cache()
-    assert set_cached_snapshot(
-        SlmHealthSnapshot(
-            status="down",
-            reachable=False,
-            probed_at=datetime.now(UTC),
-            trace_id="fre2048-private",
-            observed_monotonic=time.monotonic(),
+    monkeypatch.setattr(live_settings, "nextbit_api_key", "pk_test-not-a-real-key")
+    for n in (1, 2):
+        assert set_cached_snapshot(
+            SlmHealthSnapshot(
+                status="down",
+                reachable=False,
+                probed_at=datetime.now(UTC),
+                trace_id=f"fre2048-private-{n}",
+                observed_monotonic=time.monotonic() + n * 1e-6,
+            )
         )
-    )
     yield
     clear_cache()
 

@@ -622,6 +622,22 @@ class ProviderDefinition(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
+    def has_credential(self, settings: object) -> bool:
+        """Return whether the credential that this provider needs is configured (FRE-2048).
+
+        The one test of "can this cloud provider be called": a provider with no ``auth_env``
+        needs none, and any other needs a non-empty value in that ``AppConfig`` field. It
+        reads configuration only and makes no network call. The provider-health check, the
+        synchronous provider predicate and the hosted fallback all ask it.
+
+        Args:
+            settings: The ``AppConfig`` (or any object that holds the field named by ``auth_env``).
+
+        Returns:
+            ``True`` when no credential is needed or the named field holds a value.
+        """
+        return self.auth_env is None or bool(getattr(settings, self.auth_env, None))
+
     base_url: str | None = Field(None, description="Base URL; None for SDK-dispatched providers")
     auth_env: str | None = Field(None, description="AppConfig field holding the credential")
     placement: Placement = Field(..., description="local | cloud")

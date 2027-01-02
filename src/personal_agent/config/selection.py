@@ -86,15 +86,18 @@ def pin_turn_fallback(*, down: bool | None = None) -> contextvars.Token[bool | N
     so the sub-agents of the turn inherit the value.
 
     Args:
-        down: The state to pin. ``None`` reads the live health verdict.
+        down: The state to pin. ``None`` reads the live health verdict, and only the confirmed
+            ``down`` counts: two consecutive observations (FRE-2048).
 
     Returns:
         A token for :func:`reset_turn_fallback`.
     """
     if down is None:
-        from personal_agent.observability.slm_health.cache import verdict_is_down  # noqa: PLC0415
+        from personal_agent.observability.slm_health.cache import (  # noqa: PLC0415
+            verdict_is_confirmed_down,
+        )
 
-        down = verdict_is_down()
+        down = verdict_is_confirmed_down()
     return _turn_fallback.set(down)
 
 

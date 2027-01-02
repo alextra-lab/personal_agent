@@ -10,6 +10,7 @@ answer other questions about the same deployment (context length, attribution, p
 
 from __future__ import annotations
 
+import itertools
 import time
 from collections.abc import Iterator
 from datetime import UTC, datetime
@@ -18,6 +19,7 @@ from unittest.mock import patch
 
 import pytest
 
+from personal_agent.config import settings as live_settings
 from personal_agent.config.model_loader import (
     ModelConfigError,
     _read_catalog_content,
@@ -68,30 +70,42 @@ PERMITTED = frozenset({"primary", "sub_agent"})
 PRIVATE_ROLES = ("compressor", "session_summary", "entity_extraction", "captains_log")
 
 
+_SEQ = itertools.count(1)
+
+
 def publish(
     status: str,
     *,
     generation_ok: bool | None = None,
     writer: str = "probe",
     age_s: float = 0.0,
+    observations: int | None = None,
 ) -> None:
-    """Store a verdict in the real cache, observed ``age_s`` seconds ago."""
-    snapshot = SlmHealthSnapshot(
-        status=status,  # type: ignore[arg-type]
-        reachable=status != "down",
-        generation_ok=generation_ok,
-        writer=writer,  # type: ignore[arg-type]
-        probed_at=datetime.now(UTC),
-        trace_id="fre2048-test",
-        observed_monotonic=time.monotonic() - age_s,
-    )
-    assert set_cached_snapshot(snapshot)
+    """Store a verdict in the real cache, observed ``age_s`` seconds ago.
+
+    A ``down`` is published as two consecutive observations, because the fallback switches only
+    on a confirmed ``down``. Pass ``observations=1`` for a single failed probe.
+    """
+    count = observations if observations is not None else (2 if status == "down" else 1)
+    for _ in range(count):
+        n = next(_SEQ)
+        snapshot = SlmHealthSnapshot(
+            status=status,  # type: ignore[arg-type]
+            reachable=status != "down",
+            generation_ok=generation_ok,
+            writer=writer,  # type: ignore[arg-type]
+            probed_at=datetime.now(UTC),
+            trace_id=f"fre2048-test-{n}",
+            observed_monotonic=time.monotonic() - age_s + n * 1e-6,
+        )
+        assert set_cached_snapshot(snapshot)
 
 
 @pytest.fixture(autouse=True)
-def _clean_state() -> Iterator[None]:
-    """Each test starts with no verdict, no selection and no pinned state."""
+def _clean_state(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Each test starts with no verdict, no selection, no pinned state and a hosted credential."""
     clear_cache()
+    monkeypatch.setattr(live_settings, "nextbit_api_key", "pk_test-not-a-real-key")
     selection_token = _current_selection.set({})
     try:
         yield

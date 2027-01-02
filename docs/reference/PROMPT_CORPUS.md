@@ -1663,7 +1663,7 @@ Check the result before you answer:
 - The answer has one line for each service that was asked about, with `ok` or the error text.
 - "Down" rests on a failed connection or a bad reply, not on a missing tool or a wrong name.
 - A `yellow` Elasticsearch status is reported as `yellow` and as up.
-- A monitor answer gives the time of the newest document. A document older than the probe interval (5 minutes by default) is reported as stale.
+- A monitor answer gives the time of the newest document. A document older than the probe interval (1 minute by default) is reported as stale.
 - The answer says whether the probe ran inside the gateway container or on the host.
 
 ## Recovery

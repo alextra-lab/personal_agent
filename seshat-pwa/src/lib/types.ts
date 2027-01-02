@@ -625,6 +625,13 @@ export interface DeploymentView {
   output_cost_per_token: number | null;
   /** Names of the catalog modes this deployment declares (ADR-0157 D5). Optional for older fixtures. */
   modes?: string[];
+  /**
+   * True while the server answers this local model through its hosted fallback (FRE-2048). The
+   * server decides with the same function that switches the call. Optional for older fixtures.
+   */
+  in_fallback?: boolean;
+  /** The provider of the fallback entry (for example `nextbit`), set with `in_fallback`. */
+  fallback_provider?: string | null;
 }
 
 /** A single provider row, for the observe view's provider table. */

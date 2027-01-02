@@ -1064,7 +1064,7 @@ def _strip_provider_prefix(model_id: str) -> str:
 #: the Pydantic loader (RoleBinding does not forbid extra keys), so
 #: check_binding_shape treats it as drift rather than letting it pass quietly.
 _BINDING_FIELDS: frozenset[str] = frozenset(
-    {"deployment", "open", "max_tokens", "mode", "default_timeout", "priority"}
+    {"deployment", "open", "max_tokens", "mode", "default_timeout", "priority", "fallback"}
 )
 
 

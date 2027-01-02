@@ -622,6 +622,22 @@ class ProviderDefinition(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
+    def has_credential(self, settings: object) -> bool:
+        """Return whether the credential that this provider needs is configured (FRE-2048).
+
+        The one test of "can this cloud provider be called": a provider with no ``auth_env``
+        needs none, and any other needs a non-empty value in that ``AppConfig`` field. It
+        reads configuration only and makes no network call. The provider-health check, the
+        synchronous provider predicate and the hosted fallback all ask it.
+
+        Args:
+            settings: The ``AppConfig`` (or any object that holds the field named by ``auth_env``).
+
+        Returns:
+            ``True`` when no credential is needed or the named field holds a value.
+        """
+        return self.auth_env is None or bool(getattr(settings, self.auth_env, None))
+
     base_url: str | None = Field(None, description="Base URL; None for SDK-dispatched providers")
     auth_env: str | None = Field(None, description="AppConfig field holding the credential")
     placement: Placement = Field(..., description="local | cloud")
@@ -693,6 +709,10 @@ class RoleBinding(BaseModel):
             slots, a cloud provider 25-50), so ``max_concurrency`` stays on
             the provider/model. Defaults to ``USER_FACING`` — the role's own
             rank, unrelated to whichever deployment it resolves to.
+        fallback: Whether this role may be served by the ``fallback`` entry of a local
+            deployment while the local model server is down (FRE-2048). ``False`` (the
+            default) keeps the role on its local deployment whatever the health state says:
+            a role reads private text, and the owner opens each role on its own.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -711,6 +731,10 @@ class RoleBinding(BaseModel):
     priority: InferencePriority = Field(
         InferencePriority.USER_FACING,
         description="Inference concurrency scheduling rank for this role (ADR-0145 D7)",
+    )
+    fallback: bool = Field(
+        False,
+        description="May a hosted fallback serve this role while the local server is down (FRE-2048)",
     )
 
     @field_validator("priority", mode="before")
@@ -787,6 +811,11 @@ class ModelDefinition(BaseModel):
             supports_vision: a model may be vision-capable (rasterized image blocks)
             without being PDF-document-capable (the local SLM case), and vice versa.
             Defaults to False.
+        fallback: Deployment key of the hosted entry that answers in place of this local
+            entry while the local model server is down (FRE-2048). ``None`` declares none.
+            The catalog refuses a fallback on an entry that is not local, one that names an
+            unknown key or a local key, one that has a fallback of its own, and one of
+            another kind.
     """
 
     id: str = Field(..., description="Model identifier")
@@ -925,6 +954,13 @@ class ModelDefinition(BaseModel):
             "block (ADR-0102 §3). A deployment property, not inferred — set explicitly "
             "per model definition. Composes with supports_vision (rasterized image "
             "blocks); the two flags are independent."
+        ),
+    )
+    fallback: str | None = Field(
+        None,
+        description=(
+            "Deployment key of the hosted entry that answers for this local entry while the "
+            "local model server is down (FRE-2048). The whole entry replaces this one."
         ),
     )
     input_cost_per_token: float | None = Field(
@@ -1243,6 +1279,50 @@ class ModelConfig(BaseModel):
                 raise ValueError(
                     f"deployment {key!r} references unknown provider "
                     f"{definition.provider!r}; known providers: {sorted(self.providers)}"
+                )
+        return self
+
+    @model_validator(mode="after")
+    def _fallbacks_are_valid(self) -> "ModelConfig":
+        """A ``fallback`` names a known, hosted, plain entry of the same kind (FRE-2048).
+
+        Skipped for a providerless config, as :meth:`_deployments_reference_known_providers`
+        is: without providers no entry has a placement to judge. The refusals: an entry that
+        is not local carries a fallback, the key is unknown, the target is local, the target
+        has a fallback of its own (no chain), or the two entries are of different kinds.
+        """
+        if not self.providers:
+            return self
+        for key, definition in self.models.items():
+            target_key = definition.fallback
+            if target_key is None:
+                continue
+            if self.placement_of(key) is not Placement.LOCAL:
+                raise ValueError(
+                    f"deployment {key!r} declares a fallback but is not local; only a "
+                    "local entry falls back (FRE-2048)"
+                )
+            target = self.models.get(target_key)
+            if target is None:
+                raise ValueError(
+                    f"deployment {key!r} names fallback {target_key!r}, which is not "
+                    f"defined under models: (FRE-2048)"
+                )
+            if self.placement_of(target_key) is Placement.LOCAL:
+                raise ValueError(
+                    f"deployment {key!r} names fallback {target_key!r}, which is local; "
+                    "a fallback must be hosted (FRE-2048)"
+                )
+            if target.fallback is not None:
+                raise ValueError(
+                    f"deployment {key!r} names fallback {target_key!r}, which has a fallback "
+                    "of its own; a fallback does not chain (FRE-2048)"
+                )
+            if target.kind is not definition.kind or definition.kind is not ModelKind.LLM:
+                raise ValueError(
+                    f"deployment {key!r} (kind {definition.kind.value!r}) names fallback "
+                    f"{target_key!r} (kind {target.kind.value!r}); both must be kind 'llm' "
+                    "(FRE-2048)"
                 )
         return self
 

@@ -574,6 +574,12 @@ async def _process_chat_stream_background(
                 from personal_agent.config.selection import set_current_selection
 
                 set_current_selection({"primary": primary_selection_key})
+            # FRE-2048: read the health verdict once for the turn, so that every resolver of the
+            # turn (client, limits, stored record) names the same deployment even when the
+            # verdict flips during the turn.
+            from personal_agent.config.selection import pin_turn_fallback
+
+            pin_turn_fallback()
             # ADR-0157 D3: the level's spec, resolved once at launch, in this task's own context.
             if seshat_effort is not None:
                 set_current_effort(effort_spec(seshat_effort))
@@ -3571,6 +3577,10 @@ async def _chat_impl(
         )
 
     set_current_selection({"primary": resolved_selection})
+    # FRE-2048: the fallback state is read once for the turn (see the stream path).
+    from personal_agent.config.selection import pin_turn_fallback  # noqa: PLC0415
+
+    pin_turn_fallback()
     # ADR-0157 D3: the level's spec for this turn, set before the gateway pipeline reads it.
     set_current_effort(effort_spec(effort_level))
     # ADR-0157 D8: one launch event per accepted request, after the duplicate and session

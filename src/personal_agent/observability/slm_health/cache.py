@@ -18,6 +18,11 @@ govern the one slot:
 4. **A ``down`` shortens the probe interval** — applied by the scheduler, see
    :func:`~.scheduler_runner.slm_health_probe_interval_s`.
 
+A fifth fact sits beside the slot: the **confirmed** ``down`` (FRE-2048). One failed probe is
+often a slow answer, not an outage, so a consumer that spends money on it (the hosted fallback)
+asks :func:`verdict_is_confirmed_down`. It is true when the last two consecutive observations
+were ``down``, from a probe or from a real call. :func:`verdict_is_down` keeps its meaning.
+
 No lock is used. The slot is read and written on the one event loop of the one worker, with no
 ``await`` between the compare and the store (the ADR-0143 D1 invariant).
 """
@@ -28,6 +33,7 @@ import time
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Literal
 
+from personal_agent.config.selection import set_down_reader
 from personal_agent.observability.slm_health.snapshot import SlmHealthSnapshot
 from personal_agent.telemetry import get_logger
 
@@ -37,6 +43,45 @@ if TYPE_CHECKING:
 log = get_logger(__name__)
 
 _cached_snapshot: SlmHealthSnapshot | None = None
+
+#: Observations in a row that said ``down`` (counted up to the confirmation, then held).
+_CONFIRMING_OBSERVATIONS = 2
+_down_streak = 0
+#: The newest observation that the streak has seen. An older or equal one is not counted again.
+_streak_observed = float("-inf")
+#: The traces that the streak counted. The retries of one call share a trace: they count once.
+_streak_traces: set[str] = set()
+
+
+def _count_observation(snapshot: SlmHealthSnapshot, stored: SlmHealthSnapshot | None) -> None:
+    """Update the count of consecutive ``down`` observations with *snapshot* (FRE-2048).
+
+    Called for every write, before the verdict slot decides. A probe ``down`` that the slot
+    rejects (it would drop a call's provenance) is still an observation, so it counts. An
+    observation that is not newer than the last one counted is the same evidence or older
+    evidence: it does not count. A ``down`` with a trace that the streak already counted is one
+    event seen again (the retries of one call): it does not count twice.
+
+    A non-``down`` observation resets the count when it clears the ``down`` (the rule of
+    :func:`_clears_down`) or when no ``down`` is stored. A liveness-only ``up`` over a call's
+    ``down`` clears nothing, so it resets nothing.
+
+    Args:
+        snapshot: The observation that is being written.
+        stored: The stored verdict before this write.
+    """
+    global _down_streak, _streak_observed
+    if snapshot.observed_monotonic <= _streak_observed:
+        return
+    _streak_observed = snapshot.observed_monotonic
+    if snapshot.status == "down":
+        if _down_streak < _CONFIRMING_OBSERVATIONS and snapshot.trace_id not in _streak_traces:
+            _streak_traces.add(snapshot.trace_id)
+            _down_streak += 1
+        return
+    if stored is None or stored.status != "down" or _clears_down(snapshot, stored):
+        _down_streak = 0
+        _streak_traces.clear()
 
 
 def set_cached_snapshot(snapshot: SlmHealthSnapshot) -> bool:
@@ -51,6 +96,7 @@ def set_cached_snapshot(snapshot: SlmHealthSnapshot) -> bool:
     """
     global _cached_snapshot
     stored = _cached_snapshot
+    _count_observation(snapshot, stored)
     reason: str | None = None
     if stored is not None and snapshot.observed_monotonic <= stored.observed_monotonic:
         reason = "not_newer"
@@ -136,6 +182,28 @@ def verdict_is_down() -> bool:
     return stored is not None and stored.status == "down"
 
 
+def verdict_is_confirmed_down() -> bool:
+    """Return whether the last two consecutive observations said ``down`` (FRE-2048).
+
+    One failed probe is frequently one slow answer: on the stored probes of 2026-12-02 to
+    2027-01-01, 14 of 33 runs of ``down`` were a single probe that the next probe contradicted.
+    A consumer that sends text to a paid provider on the strength of ``down`` waits for the
+    second observation. The two can come from a probe or from a real call. A failed call and
+    then a failed probe count as two; the retries of one call count as one. Any observation that
+    clears the ``down`` starts the count again.
+
+    Use :func:`verdict_is_down` for every other purpose: it is true from the first ``down``.
+
+    Returns:
+        ``True`` only when a ``down`` is stored and the count has reached two.
+    """
+    return verdict_is_down() and _down_streak >= _CONFIRMING_OBSERVATIONS
+
+
+# The hosted fallback in ``config`` reads the verdict through this (FRE-2048).
+set_down_reader(verdict_is_confirmed_down)
+
+
 def inflight_verdict(
     calls: Sequence[InflightCall],
     *,
@@ -168,5 +236,8 @@ def clear_cache() -> None:
     Only intended for use in unit tests to ensure probe tests start from a
     clean state. Do not call from production code.
     """
-    global _cached_snapshot
+    global _cached_snapshot, _down_streak, _streak_observed
     _cached_snapshot = None
+    _down_streak = 0
+    _streak_observed = float("-inf")
+    _streak_traces.clear()

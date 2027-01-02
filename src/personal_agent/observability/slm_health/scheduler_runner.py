@@ -7,9 +7,11 @@ cache, and optionally writes the snapshot to Elasticsearch. Any failure is
 logged and swallowed — the scheduler must not crash because a probe tick failed.
 
 This is the **only** caller that opts the probe into the FRE-1474 generation
-check (passing ``base_url``): the scheduled tick's existing cadence
-(``slm_health_probe_interval_seconds``, 300s by default) absorbs the extra
-cost, rather than adding a new schedule. The per-request provider-availability
+check (passing ``base_url``): the scheduled tick's cadence
+(``slm_health_probe_interval_seconds``, 60s by default since FRE-2048) absorbs the extra
+cost, rather than adding a new schedule. One check with its small generation took 0.36 s in
+the middle and 0.78 s at the 95th percentile (measured 2027-01-02), and it skips the
+generation while the server works on a request. The per-request provider-availability
 check (:func:`personal_agent.llm_client.provider_health.is_provider_available`)
 does not probe: it reads the verdict this tick publishes (FRE-1435).
 
@@ -23,6 +25,7 @@ While the published verdict is ``down``, the scheduler probes at the shorter
 
 from __future__ import annotations
 
+import time
 from typing import TYPE_CHECKING
 
 from personal_agent.config.settings import get_settings
@@ -43,6 +46,35 @@ if TYPE_CHECKING:
     from opentelemetry.trace import Tracer
 
 log = get_logger(__name__)
+
+#: The thinking canary sends two generations, so it keeps its own rate, whatever the probe rate
+#: is. The probe ran every 300 s when the canary was built (FRE-1368); FRE-2048 made the probe
+#: run every 60 s, and the canary stays at the old rate.
+THINKING_CANARY_INTERVAL_S = 300.0
+_last_canary_monotonic: float | None = None
+
+
+def reset_canary_gate() -> None:
+    """Forget when the canary last ran (test helper)."""
+    global _last_canary_monotonic
+    _last_canary_monotonic = None
+
+
+def _canary_is_due() -> bool:
+    """Return whether the thinking canary may run on this tick, and note that it does.
+
+    Returns:
+        ``True`` on the first tick and once :data:`THINKING_CANARY_INTERVAL_S` has passed since
+        the last run. The probe ticks more often, and its other work is unchanged.
+    """
+    global _last_canary_monotonic
+    now = time.monotonic()
+    if _last_canary_monotonic is not None and now - _last_canary_monotonic < (
+        THINKING_CANARY_INTERVAL_S
+    ):
+        return False
+    _last_canary_monotonic = now
+    return True
 
 
 def slm_health_probe_interval_s(*, normal_s: float, down_s: float) -> float:
@@ -193,7 +225,7 @@ async def run_scheduled_slm_health_probe(
         # so a red canary cannot change what `is_provider_available` reads (master,
         # 2026-10-24). An unreachable backend has nothing to measure.
         published = snapshot
-        if settings.slm_thinking_canary_enabled and snapshot.reachable:
+        if settings.slm_thinking_canary_enabled and snapshot.reachable and _canary_is_due():
             published = snapshot.model_copy(
                 update=(await _run_canary(slm_v1_base_url, trace_id=ctx.trace_id)).snapshot_fields()
             )

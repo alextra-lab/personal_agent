@@ -60,7 +60,7 @@ Check the result before you answer:
 - "Down" rests on a `failed` entry with a failed connection or a bad reply, not on a missing tool, a wrong name or a `not_tested` entry.
 - A `not_tested` entry is reported as not tested, with its error line. It is neither up nor down.
 - A `yellow` Elasticsearch status is reported as `yellow` and as up.
-- A monitor answer gives the time of the newest document. A document older than the probe interval (5 minutes by default) is reported as stale.
+- A monitor answer gives the time of the newest document. A document older than the probe interval (1 minute by default) is reported as stale.
 
 ## Recovery
 

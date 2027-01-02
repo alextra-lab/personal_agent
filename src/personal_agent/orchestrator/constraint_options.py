@@ -205,9 +205,7 @@ def build_provider_availability(
         provider = config.providers.get(provider_name)
         if provider is None:
             return False
-        if provider.auth_env is None:
-            return True
-        return bool(getattr(settings, provider.auth_env, None))
+        return provider.has_credential(settings)
 
     return _available
 

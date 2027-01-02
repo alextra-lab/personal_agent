@@ -191,6 +191,10 @@ models:
     provider: slm_local
     dialect: llamacpp_qwen4
     id: "unsloth/qwen4-35b-a3b"
+    # FRE-2048 (owner, 2027-01-02): while the health check says the Mac is down, a role with
+    # `fallback: true` in model_roles.yaml is answered by this hosted entry, whole (placement,
+    # dialect, modes, limits, prices). It returns to the Mac when the verdict is no longer down.
+    fallback: qwen4-35b-nextbit
     # Served --ctx-size 131072 (FRE-1427: down from 262144; the largest call seen was 91.3K).
     # slm_server runs --kv-unified, which POOLS the KV cache across slots instead of
     # partitioning it, so a single request may use the whole window: do NOT divide by
@@ -356,6 +360,7 @@ models:
     provider: slm_local
     dialect: splash_glimmer
     id: "unsloth/muse-glimmer-1.5-ud-iq4-xs"
+    fallback: muse-glimmer-1.5-nextbit   # FRE-2048, see qwen4-35b-a3b
     status: preview
     summary: "Muse Glimmer 1.5 (UD-IQ4_XS), trial as the bound primary (FRE-2028), selectable"
     context_length: 131072       # the window that the Mac server serves for it
@@ -620,10 +625,13 @@ models:
     supports_pdf_document: false
 
   # ── Nextbit (FRE-2047): three picker-only models ────────────────────────────────────
-  # NO ROLE BINDS THEM, and nothing switches to them by itself (owner, 2027-01-02): the owner
-  # picks one. The contract of Nextbit does not allow some personal data (health, politics,
-  # religion) without a separate agreement, so the owner decides which conversations and roles
-  # may use them. Until then only probe turns use them.
+  # NO ROLE BINDS THEM (owner, 2027-01-02): the owner picks one. FRE-2048 (owner, 2027-01-02) adds
+  # one automatic use: the Glimmer and Qwen4 entries are the `fallback` of the two Mac entries, and
+  # only the roles `primary` and `sub_agent` (`fallback: true` in model_roles.yaml) switch to them,
+  # and only while the health check says the Mac is down. The contract of Nextbit does not allow
+  # some personal data (health, politics, religion) without a separate agreement, so the owner
+  # decides about every other role on its own (compressor, session_summary, entity_extraction,
+  # captains_log stay on the Mac).
   #
   # Measured on 2027-01-02 with direct calls (the notes on FRE-2047):
   #   - `reasoning_effort` is a top-level field. Glimmer and Qwen4 accept ANY string (a made-up

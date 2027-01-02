@@ -522,6 +522,16 @@ async def test_the_canary_never_publishes_a_verdict() -> None:
 # ── The scheduled tick: the cache stays a verdict ─────────────────────────
 
 
+@pytest.fixture(autouse=True)
+def _canary_gate_is_open() -> Iterator[None]:
+    """Each test starts with no record of a past canary run (the gate is module state)."""
+    from personal_agent.observability.slm_health import scheduler_runner
+
+    scheduler_runner.reset_canary_gate()
+    yield
+    scheduler_runner.reset_canary_gate()
+
+
 def _snapshot(status: str = "up") -> SlmHealthSnapshot:
     return SlmHealthSnapshot(
         status=status,  # type: ignore[arg-type]
@@ -643,3 +653,34 @@ def test_the_cache_still_orders_on_the_probe_snapshot() -> None:
     first = _snapshot("up")
     assert set_cached_snapshot(first) is True
     assert set_cached_snapshot(first) is False
+
+
+@pytest.mark.asyncio
+async def test_the_canary_keeps_its_own_rate_while_the_probe_runs_every_minute() -> None:
+    """FRE-2048: the probe runs every 60 s, the two generations of the canary about every 300 s."""
+    from personal_agent.observability.slm_health import scheduler_runner
+
+    canary = AsyncMock(return_value=ThinkingCanaryResult(ok=True))
+
+    async def tick() -> None:
+        with (
+            patch.object(scheduler_runner, "get_settings", return_value=_settings(canary=True)),
+            patch.object(
+                scheduler_runner, "probe_slm_health", new=AsyncMock(return_value=_snapshot("up"))
+            ),
+            patch.object(scheduler_runner, "run_thinking_canary", new=canary),
+            patch.object(scheduler_runner, "write_result", new=AsyncMock()),
+        ):
+            await scheduler_runner.run_scheduled_slm_health_probe(es_client=AsyncMock())
+
+    await tick()
+    assert canary.await_count == 1  # the first tick runs it
+    for _ in range(4):  # the next four ticks (four more minutes) do not
+        await tick()
+    assert canary.await_count == 1
+    # Five minutes after the first run, the next tick runs it again.
+    assert scheduler_runner._last_canary_monotonic is not None
+    scheduler_runner._last_canary_monotonic -= scheduler_runner.THINKING_CANARY_INTERVAL_S
+    await tick()
+    assert canary.await_count == 2
+    assert scheduler_runner.THINKING_CANARY_INTERVAL_S == 300.0

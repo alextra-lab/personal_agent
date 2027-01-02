@@ -21,15 +21,23 @@ import openai
 import pytest
 from scripts.eval.fre1537 import cloud, fingerprint, llama, longhist, render, replay, score
 from scripts.eval.fre1537.common import RunPaths, append_jsonl, read_jsonl
+from tests._helpers.dialect_fixtures import OVH_QWEN_KEY, catalog_with_fixture_entries
 from tests._helpers.litellm_capability import pinned_litellm_capabilities
 
 from personal_agent.cost_gate import BudgetDenied
 
 DECLINE = '{"strategy": "SINGLE", "tasks": []}'
-OVH = "qwen3.8-27b-ovh"
+OVH = OVH_QWEN_KEY  # FRE-2049: a fixture deployment, the catalog lost `qwen3.8-27b-ovh`
 SONNET = "claude_sonnet"
 OVH_CANDIDATE = {"temperature": 1.0, "reasoning_effort": "none"}
 SONNET_CANDIDATE = {"effort": "low"}
+
+
+@pytest.fixture(autouse=True)
+def _catalog_with_the_ovh_fixture() -> Iterator[None]:
+    """FRE-2049: the catalog lost its OVH Qwen entry; these tests read an `ovh_qwen` fixture deployment."""
+    with catalog_with_fixture_entries():
+        yield
 
 
 @pytest.fixture(autouse=True)

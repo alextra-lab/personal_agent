@@ -40,7 +40,7 @@ def ovh_qwen_definition(modes: dict[str, ModeSpec] | None = None) -> ModelDefini
             ``worker`` and ``fast`` (effort ``none``), as the removed entry had.
 
     Returns:
-        The definition, provider ``ovhcloud``.
+        The definition, provider ``ovhcloud``, priced EUR 0.40 / 2.70 per MTok as the removed entry was.
     """
     return ModelDefinition(
         id="Qwen3.8-27B",
@@ -50,6 +50,8 @@ def ovh_qwen_definition(modes: dict[str, ModeSpec] | None = None) -> ModelDefini
         context_length=262144,
         max_concurrency=25,
         default_timeout=300,
+        input_cost_per_token_eur=0.0000004,
+        output_cost_per_token_eur=0.0000027,
         default_mode="default",
         modes=modes
         or {

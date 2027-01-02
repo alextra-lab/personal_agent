@@ -737,8 +737,8 @@ Seshat. The gate is a later job, and only if Hermes stays.
 
 | Provider key (`config.yaml`) | Host | Models (ids of the catalog) | Key variable | Cap at the vendor |
 |------------------------------|------|-----------------------------|--------------|-------------------|
-| `vendor-anthropic` | `api.anthropic.com` | `claude-sonnet-5`, `claude-sonnet-5-5`, `claude-haiku-4-5-20251001`, `claude-haiku-5-5` | `HERMES_ANTHROPIC_KEY` | A workspace of its own, with a spend limit |
-| `vendor-openai` | `api.openai.com` | `gpt-6.1-sol`, `gpt-6-luna`, `gpt-5.4-mini` | `HERMES_OPENAI_KEY` | A project with an enforced hard limit |
+| `vendor-anthropic` | `api.anthropic.com` | `claude-sonnet-5`, `claude-sonnet-5-5`, `claude-sonnet-5-6`, `claude-opus-5-6`, `claude-haiku-4-5-20251001`, `claude-haiku-5-5` | `HERMES_ANTHROPIC_KEY` | A workspace of its own, with a spend limit |
+| `vendor-openai` | `api.openai.com` | `gpt-6.2-sol`, `gpt-6.1-sol`, `gpt-6-luna`, `gpt-5.4-mini` | `HERMES_OPENAI_KEY` | A project with an enforced hard limit |
 | `vendor-ovh` | `oai.endpoints.kepler.ai.cloud.ovh.net` | `Qwen3.8-27B` | `HERMES_OVH_KEY` | None exists (accepted). `pass hermes/OVH-API-KEY` is the same key that Hindsight uses for embeddings (accepted): a leak of either costs both |
 | `vendor-scaleway` | `api.scaleway.ai` | `glm-5.3`, `deepseek-v4.1-flash-1214` | `HERMES_SCALEWAY_KEY` | None (accepted). The key belongs to an IAM application with `GenerativeApisModelAccess` only |
 
@@ -768,25 +768,30 @@ Seshat. The gate is a later job, and only if Hermes stays.
    its group. Hermes v1.0.3 reads `extra_body` per provider and not per model. OVH has one model: `max_tokens` 32768 (the
    catalog value). Scaleway has two (16384 and 32768): it takes 16384, because glm-5.3 refuses more
    (`config/models.yaml`, FRE-1692). Anthropic: Hermes sets `max_tokens` itself, from a table that equals the catalog for the
-   four models (`agent/anthropic_adapter.py:126-144`). OpenAI: no cap is set, because the three catalog caps differ
-   (8,192, 8,192, 128,000) and there is no place for one per model. The project hard limit at the vendor bounds the cost.
+   six models (`agent/anthropic_adapter.py:126-144`; `claude-sonnet-5-6` matches `claude-sonnet-5`, and `claude-opus-5-6` takes the default 128,000). OpenAI: no cap is set, because the catalog caps differ
+   (8,192, 8,192, 128,000 and 128,000) and there is no place for one per model. The project hard limit at the vendor bounds the cost.
 4. **Reasoning efforts.** Hermes sends `medium` for a custom provider when no effort is set (`default_reasoning_config`,
    `plugins/model-providers/custom/__init__.py:51-58`). The two Scaleway models and the OVH model declare the effort set of their
    catalog domain (`reasoning_efforts`). The entry clamp of the chat transport (`agent/transports/chat_completions.py:167`,
    `clamp_chat_reasoning`, `agent/reasoning_effort.py:490-494`) maps a level that is not declared to the nearest WEAKER declared level
    (`clamp_effort`, :171-201), or to the weakest if none is weaker. Measured in the image (`check-bump.py` check 16):
    - `deepseek-v4.1-flash-1214` declares `[low, high]`, so an unset effort (`medium`) goes out as `low` (Scaleway answers 400 for `medium`: "must be low, high, xhigh, max, or an integer within [1, 100]"; measured on 1214).
-   - `glm-5.3` declares `[low, medium, high]`, so `medium` would go out as `medium`. FRE-1699 saw reasoning use the whole output cap
-     and return no answer, and the catalog default mode is `low`. Dropping `medium` from the declared set would change the
-     catalog domain, so the config keeps the set and sets the default per model: `agent.reasoning_overrides` (`glm-5.3: low`,
-     `deepseek-v4.1-flash-1214: low`; `hermes_constants.py:1475-1546`, read before `agent.reasoning_effort` on every surface).
-     The wire level is `low` for both. A person can raise it per session with `/reasoning`.
+   - `glm-5.3` declares `[low, high, max]` (FRE-2044: Scaleway turns a request for `medium` into `max`, so `medium` is not a level; before, the set was
+     `[low, medium, high]`). An unset effort (`medium`) therefore clamps to `low`. FRE-1699 saw reasoning use the whole output cap
+     and return no answer, and the catalog default mode is `low`. The config also sets the default per model:
+     `agent.reasoning_overrides` (`glm-5.3: low`, `deepseek-v4.1-flash-1214: low`; `hermes_constants.py:1475-1546`, read before
+     `agent.reasoning_effort` on every surface). The wire level is `low` for both. A person can raise it per session with `/reasoning`.
    - The cap is 16,384 for both models in v1.0.3 (`extra_body` is per provider). The catalog runs DeepSeek at `high` with 32,768;
      at `low` and 16,384 reasoning is short, so `low` is the safer setting. `high` with 16,384 is the case to watch.
    - `Qwen3.8-27B` (`[low, medium]`) and the OpenAI models keep `medium`. For `claude-haiku-4-5-20251001` the `anthropic_messages`
      adapter sends no `thinking` and no `output_config`, with an enabled or a disabled config: `_thinking_kwargs` returns `{}` for
      Haiku through 4.5 (`_is_pre_thinking_haiku`, `agent/anthropic_adapter.py:746-747`), and the other Claude models get adaptive
      thinking with `output_config.effort` (:749-753). Measured, and pinned by `check-bump.py` check 16 with `claude-sonnet-5` as the control.
+   - `claude-sonnet-5-6` and `claude-opus-5-6` (FRE-2044) take the adaptive form with `output_config.effort` (an unset effort is `medium`,
+     which is also the provider default), and Hermes sends no temperature, top_p or top_k for them (`_forbids_sampling_params`, read in the image).
+     Both models refuse thinking switched off in any form. `_accepts_thinking_disable` returns true for them, so `/reasoning none` sends
+     `thinking: disabled` and Anthropic answers 400. Hermes v1.0.3 lists only `claude-opus-5-5` and `claude-sonnet-5-5` as exceptions. Do not
+     turn reasoning off on these two models. Opus 5.6 also needs 30 days of data retention at Anthropic.
    Not measured live: the paid check shows the wire values.
 5. **Transport.** Anthropic uses `anthropic_messages`. OpenAI sets none: Hermes takes the Responses API for the host
    `api.openai.com` by itself (`hermes_cli/runtime_provider.py:143-160`).

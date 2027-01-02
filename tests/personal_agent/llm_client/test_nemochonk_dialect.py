@@ -174,7 +174,7 @@ class TestDomain:
             Dialect.LLAMACPP_QWEN4,
             Dialect.OVH_QWEN,
             Dialect.OPENAI_GPT5,
-            Dialect.SCALEWAY,
+            # FRE-2044: `max` is a Scaleway level too (glm-5.3 takes it), so it is not listed here.
             Dialect.LLAMACPP_QWEN,
             Dialect.ANTHROPIC_ADAPTIVE,
             Dialect.ANTHROPIC_BUDGET,

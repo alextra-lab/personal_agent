@@ -357,6 +357,14 @@ Hand-edited. One explicit delta: the pricing cell key ``scaleway/deepseek-v4.1-f
 ``scaleway/deepseek-v4.1-flash-1214``, because Scaleway replaced the version and the catalog id
 follows. **The prices, the catalog key and every other cell are unchanged.**
 
+**Rebaselined a twenty-eighth time, deliberately, for FRE-2044 (owner decision, 2027-01-02).**
+Hand-edited. Six cells are added and none changes, for the three picker-only entries
+``claude_sonnet_5_6``, ``claude_opus_5_6`` and ``gpt-6.2-sol``: three ``concurrency.models`` cells
+(limit 10, idle) and three ``pricing`` cells (``anthropic/claude-sonnet-5-6`` 2e-06 / 1e-05,
+``anthropic/claude-opus-5-6`` 4e-06 / 2e-05 and ``openai/gpt-6.2-sol`` 2e-06 / 1e-05, each with its
+``cache_read_input_token_cost``). **No ``bindings`` cell and no ``resolution`` cell changed:** no role
+binds a new entry. The GLM-5.3 effort levels (``medium`` out, ``max`` in) are in no cell of this golden.
+
 Regenerate deliberately — never to make a red test green:
 
     python -m tests.personal_agent.config.test_catalog_snapshot --write

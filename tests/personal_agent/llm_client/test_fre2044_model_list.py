@@ -1,3 +1,4 @@
+# ruff: noqa: D101, D102
 """FRE-2044 — Claude Sonnet 5.6, Claude Opus 5.6 and GPT-6.2 Sol as picker-only catalog entries.
 
 Offline. ``LITELLM_LOCAL_MODEL_COST_MAP`` is in force, litellm is 1.116.0 (FRE-2045), and every wire

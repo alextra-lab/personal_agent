@@ -41,6 +41,8 @@ def test_anthropic_reads_display_names_and_drops_footnote_marks() -> None:
     table = parse_anthropic(_read("anthropic.md"))
     assert _price(table, "Claude Sonnet 5") == (Decimal(2), Decimal(10), "USD")
     assert _price(table, "Claude Sonnet 5.5") == (Decimal(2), Decimal(10), "USD")
+    assert _price(table, "Claude Sonnet 5.6") == (Decimal(2), Decimal(10), "USD")
+    assert _price(table, "Claude Opus 5.6") == (Decimal(4), Decimal(20), "USD")
     assert _price(table, "Claude Haiku 5.5 (for prompts up to 100,000 tokens)")[:2] == (
         Decimal("0.10"),
         Decimal("0.50"),
@@ -55,6 +57,7 @@ def test_anthropic_drops_a_link_in_the_name() -> None:
 def test_openai_reads_only_the_standard_section() -> None:
     table = parse_openai(_read("openai.md"))
     assert _price(table, "gpt-6.1-sol") == (Decimal(2), Decimal(10), "USD")  # Fast: 4 / 20
+    assert _price(table, "gpt-6.2-sol") == (Decimal(2), Decimal(10), "USD")  # Fast: 4 / 20
     assert _price(table, "gpt-5.4-mini")[:2] == (Decimal("0.75"), Decimal("4.5"))
 
 

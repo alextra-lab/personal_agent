@@ -47,9 +47,7 @@ _LOCAL_LLM_KEYS = (
 
 #: ``max_tokens`` of the cloud ``kind: llm`` entries before FRE-1562 (AC-4: they do not change).
 _CLOUD_MAX_TOKENS_BEFORE = {
-    "qwen3.8-27b-ovh": 32768,
     "claude_sonnet": 128000,
-    "claude_haiku": 64000,
     "gpt-5.4-mini": 8192,
 }
 

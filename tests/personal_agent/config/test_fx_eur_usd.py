@@ -76,7 +76,6 @@ class TestTheReaders:
         [
             ("glm-5.3-scaleway", Decimal("1.80"), Decimal("5.50")),
             ("deepseek-v4.1-flash-scaleway", Decimal("0.60"), Decimal("1.80")),
-            ("qwen3.8-27b-ovh", Decimal("0.40"), Decimal("2.70")),
         ],
     )
     def test_a_price_that_the_provider_bills_in_eur_is_converted_at_load(
@@ -92,7 +91,7 @@ class TestTheReaders:
 
     def test_the_catalog_file_holds_those_prices_in_eur_only(self) -> None:
         raw = yaml.safe_load((_REPO / "config" / "models.yaml").read_text())["models"]
-        for key in ("glm-5.3-scaleway", "deepseek-v4.1-flash-scaleway", "qwen3.8-27b-ovh"):
+        for key in ("glm-5.3-scaleway", "deepseek-v4.1-flash-scaleway"):
             assert "input_cost_per_token" not in raw[key], key
             assert "output_cost_per_token" not in raw[key], key
             assert raw[key]["input_cost_per_token_eur"] > 0

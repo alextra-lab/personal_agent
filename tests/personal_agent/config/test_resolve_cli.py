@@ -53,7 +53,7 @@ class TestResolve:
         through and answer for a deployment key that names no role.
         """
         with pytest.raises(ModelRoleError):
-            resolve("claude_haiku")
+            resolve("claude_haiku_5_5")
 
 
 class TestResolveCli:

@@ -365,6 +365,16 @@ Hand-edited. Six cells are added and none changes, for the three picker-only ent
 ``cache_read_input_token_cost``). **No ``bindings`` cell and no ``resolution`` cell changed:** no role
 binds a new entry. The GLM-5.3 effort levels (``medium`` out, ``max`` in) are in no cell of this golden.
 
+**Rebaselined a twenty-ninth time, deliberately, for FRE-2049 (owner decision, 2027-01-02).**
+Hand-edited. Seven cells are removed and none changes, for the three entries that left the
+catalog, ``qwen3.8-27b-ovh``, ``claude_sonnet_5_5`` and ``claude_haiku``: three
+``concurrency.models`` cells, one ``concurrency.providers`` cell (``ovhcloud``, used by no other
+entry; ``ovh`` stays for the embedding) and three ``pricing`` cells
+(``ovhcloud/Qwen3.8-27B``, ``anthropic/claude-sonnet-5-5`` and
+``anthropic/claude-haiku-4-5-20251001``). **No ``bindings`` cell and no ``resolution`` cell
+changed:** no role bound any of the three. That is the catalog-snapshot evidence of criterion 1
+(``test_fre2049_removed_models.py`` pins the absence directly).
+
 Regenerate deliberately — never to make a red test green:
 
     python -m tests.personal_agent.config.test_catalog_snapshot --write

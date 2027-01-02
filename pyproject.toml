@@ -47,7 +47,7 @@ dependencies = [
   # Neo4j (Phase 2.2 - memory graph)
   "neo4j>=5.15.0",        # Neo4j driver for knowledge graph
   "cryptography>=50.0.0",  # FRE-1323 Dependabot — GHSA-g6cj-pr64-35w5, was 48.0.1 (FRE-578); direct dep for test RSA key gen
-  "litellm==1.114.2",  # FRE-1937 — exact pin (1.107.0 shipped a credential stealer and left PyPI, so never a range): 1.110.0 is the first release that allows huggingface-hub 2.x, which lets transformers reach 5.25+ (GHSA-p9cj-vqc4-6qf6). Bundled map holds gpt-6-luna, gpt-6.1-sol, claude-haiku-5-5, claude-sonnet-5-5 (FRE-1625). Fallback 1.110.x
+  "litellm==1.116.0",  # FRE-2045 — exact pin (1.107.0 shipped a credential stealer and left PyPI, so never a range). 1.116.0 is the first release whose bundled map holds claude-sonnet-5-6 and claude-opus-5-6. FRE-1937: 1.110.0 was the first release that allows huggingface-hub 2.x (transformers 5.25+, GHSA-p9cj-vqc4-6qf6). Bundled map also holds gpt-6-luna, gpt-6.1-sol, claude-haiku-5-5, claude-sonnet-5-5 (FRE-1625). Fallback 1.114.2
   # Event bus (ADR-0041 — Redis Streams)
   "redis[hiredis]>=5.0.0",
   "python-multipart>=0.0.36",  # FRE-1936 — same floor as the override (was 0.0.30; FRE-578)

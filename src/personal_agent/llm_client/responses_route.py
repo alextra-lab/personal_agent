@@ -2,8 +2,8 @@
 
 litellm bridges some chat requests to the Responses API (today: ``gpt-6.1-sol``
 with function tools). Its async bridge does not forward ``client=`` (litellm
-1.106.0, 1.107.0rc2 and 1.114.2, ``completion_extras/litellm_responses_transformation/
-handler.py``; FRE-1937 measures it on 1.114.2), so a bridged request leaves without the
+1.106.0, 1.107.0rc2, 1.114.2 and 1.116.0, ``completion_extras/litellm_responses_transformation/
+handler.py``; FRE-1937 measures it on 1.114.2, FRE-2045 on 1.116.0), so a bridged request leaves without the
 ADR-0141 D2 layer-2 hook.
 This module does the bridge's job with the guarded client: the assembled chat
 kwargs become ``litellm.aresponses`` kwargs, and the Responses reply becomes a
@@ -72,7 +72,7 @@ def routes_to_responses(request: Mapping[str, Any]) -> bool:
     """Whether litellm would bridge this chat request to the Responses API.
 
     This repeats the inputs that ``litellm.acompletion`` gives its own bridge check
-    (litellm 1.114.2, ``main.py``): the deployment's ``model_info`` and ``base_model``, the
+    (litellm 1.116.0, ``main.py``; FRE-2045 compared it with 1.114.2): the deployment's ``model_info`` and ``base_model``, the
     effort after the deployment's levels round it, an effort that ``extra_body`` carries, and
     the base URL of a client that the caller passed in. A request that omits one of them can
     be bridged by litellm while this function says "chat", and a bridged request leaves

@@ -96,7 +96,7 @@ class Dialect(str, Enum):
 
 
 #: Catalog providers that litellm does not know, and that speak the OpenAI chat API (FRE-2047).
-#: litellm 1.114.2 answers ``LLM Provider NOT provided`` for ``nextbit/<id>``, so these dispatch
+#: litellm 1.114.2 and 1.116.0 answer ``LLM Provider NOT provided`` for ``nextbit/<id>``, so these dispatch
 #: as its OpenAI-compatible provider (``openai/<id>`` with the provider's ``api_base``), the way
 #: a local deployment does. Name and price keys follow the dispatch string.
 OPENAI_COMPATIBLE_PROVIDERS: frozenset[str] = frozenset({"nextbit", "nextbit_general"})

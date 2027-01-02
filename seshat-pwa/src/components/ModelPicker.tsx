@@ -4,6 +4,8 @@ import { useState, useRef, useEffect } from 'react';
 
 import type { DeploymentView } from '@/lib/types';
 
+import { ModelDot, fallbackLabel } from './ModelDot';
+
 interface ModelPickerProps {
   /** The `primary` role's selectable candidates (already availability-filtered server-side). */
   candidates: DeploymentView[];
@@ -57,13 +59,13 @@ export function ModelPicker({
         aria-label="Choose model"
         aria-expanded={isOpen}
         className="flex-shrink-0 flex items-center gap-1.5 text-xs px-2.5 py-1.5 rounded-lg bg-surface border border-line text-ink-muted hover:border-ink-muted hover:text-ink transition-colors whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed max-w-[min(9rem,100%)]"
-        title={selected?.summary ?? 'Choose model'}
+        title={
+          fallbackLabel(selected)
+            ? `${fallbackLabel(selected)} · ${selected?.summary ?? ''}`
+            : (selected?.summary ?? 'Choose model')
+        }
       >
-        <span
-          className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${
-            selected?.placement === 'local' ? 'bg-emerald-400' : 'bg-amber-400'
-          }`}
-        />
+        <ModelDot candidate={selected} />
         <span className="truncate">{label}</span>
       </button>
 
@@ -90,12 +92,13 @@ export function ModelPicker({
                 }`}
               >
                 <span className="flex items-center gap-1.5 w-full">
-                  <span
-                    className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${
-                      c.placement === 'local' ? 'bg-emerald-400' : 'bg-amber-400'
-                    }`}
-                  />
+                  <ModelDot candidate={c} />
                   <span className="font-medium text-ink">{c.key}</span>
+                  {fallbackLabel(c) && (
+                    <span className="text-[10px] font-medium text-orange-700 dark:text-orange-300">
+                      {fallbackLabel(c)}
+                    </span>
+                  )}
                   {c.key === selectedKey && (
                     // dark:text-accent-hover (not accent) — plain accent measured
                     // 3.87:1 against bg-surface dark, just under WCAG AA; the

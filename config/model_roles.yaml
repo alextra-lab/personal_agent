@@ -54,7 +54,12 @@ bindings:
   # and reads. Measured on the same research in the real Seshat (two runs each, one blind
   # judge): Qwen4 alone 5:44 min and 6.5 of 10, Glimmer alone 10:42 and 7.5, the division
   # 6:12 and 8.5. Way back: `primary` to qwen4-35b-a3b and `sub_agent` to `inherit`.
-  primary:            { deployment: muse-glimmer-1.5, open: true }
+  # FRE-2048 (owner, 2027-01-02): a hosted fallback for Glimmer and Qwen4 while the Mac is down.
+  # `fallback: true` lets a role follow the `fallback` key of its local deployment while the
+  # health check says the Mac is down. Only `primary` and `sub_agent` have it. The roles that read
+  # whole conversations (compressor, session_summary, entity_extraction, captains_log) keep it
+  # off: the owner decides about each one on its own, and a yes needs only `fallback: true` there.
+  primary:            { deployment: muse-glimmer-1.5, open: true, fallback: true }
   # No default_timeout override: with a profile active — which is every
   # production request — this role already resolved to the sub_agent
   # deployment's 90s. The 120s only ever appeared on the no-profile path, which
@@ -94,6 +99,7 @@ bindings:
     default_timeout: 600  # FRE-1496: committed baseline, 90s was cutting calls that legitimately run 25-65s
     open: true
     priority: ELEVATED
+    fallback: true
   # FRE-1628 (2026-10-20): gpt-6-luna failed 2 of 8 bars against a same-day gpt-5.4-mini
   # control (FRE-630 harness): empty_fallback 0.08 vs 0.00, claim_case recall 1/12 vs 3/12.
   # FRE-2030 (owner, 2026-12-28: "compaction, conversation summary, facts for memory == glimmer"):

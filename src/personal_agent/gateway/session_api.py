@@ -678,17 +678,25 @@ async def _fetch_session_digest_views(
         return {}
 
 
-def _deployment_view(key: str, model: ModelDefinition, config: ModelConfig) -> dict[str, Any]:
+def _deployment_view(
+    key: str, model: ModelDefinition, config: ModelConfig, *, role: str | None = None
+) -> dict[str, Any]:
     """Build the picker-facing view of a single catalog deployment.
 
     Args:
         key: The deployment's catalog key.
         model: The deployment's ``ModelDefinition``.
         config: The loaded catalog (for ``placement_of``).
+        role: The role whose candidate list holds this entry. With it, the view says
+            whether the role is answered by the hosted fallback of this local entry now
+            (FRE-2048). Without it, the view never says so.
 
     Returns:
         A JSON-serializable dict of the deployment's picker-relevant fields.
     """
+    from personal_agent.config.model_loader import active_fallback_target  # noqa: PLC0415
+
+    fallback_key = active_fallback_target(role, key, config) if role is not None else None
     return {
         "key": key,
         "id": model.id,
@@ -705,6 +713,10 @@ def _deployment_view(key: str, model: ModelDefinition, config: ModelConfig) -> d
         "output_cost_per_token": model.output_cost_per_token,
         # ADR-0157 D5: the selector shows a level's mode only when the deployment declares it.
         "modes": list(model.modes),
+        # FRE-2048: set while the role is answered by the hosted fallback of this local entry.
+        # The server decides, with the same function that switches the call.
+        "in_fallback": fallback_key is not None,
+        "fallback_provider": config.models[fallback_key].provider if fallback_key else None,
     }
 
 
@@ -832,7 +844,7 @@ async def get_session_config(
         }
         if binding.open:
             entry["candidates"] = [
-                _deployment_view(key, config.models[key], config)
+                _deployment_view(key, config.models[key], config, role=role)
                 for key in role_candidates(
                     role,
                     config,
@@ -919,7 +931,7 @@ async def get_config(
         }
         if binding.open:
             entry["candidates"] = [
-                _deployment_view(key, config.models[key], config)
+                _deployment_view(key, config.models[key], config, role=role)
                 for key in role_candidates(
                     role,
                     config,

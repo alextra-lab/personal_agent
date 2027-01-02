@@ -1243,6 +1243,7 @@ class LiteLLMClient:
         model_def: ModelDefinition | None = None,
         model_key: str | None = None,
         default_priority: InferencePriority = InferencePriority.USER_FACING,
+        fallback_from: str | None = None,
     ) -> None:
         """Initialize LiteLLMClient with model and provider configuration.
 
@@ -1314,6 +1315,9 @@ class LiteLLMClient:
                 declaration a call site may override, not a per-call default
                 re-derived each time. ``USER_FACING`` (the pre-D7 default) for
                 a client built outside the factory (e.g. directly in a test).
+            fallback_from: The local deployment key that ``model_key`` replaced while the
+                local server is down (FRE-2048). ``None`` for every other client. Each call
+                logs ``model_fallback_call`` with it.
 
         Raises:
             ValueError: If ``placement`` is local and ``model_def`` is None.
@@ -1334,6 +1338,7 @@ class LiteLLMClient:
         self.placement = placement
         self.model_def = model_def
         self.default_priority = default_priority
+        self.fallback_from = fallback_from
         self._is_local = placement is Placement.LOCAL
         # LiteLLM model string: "provider/model_id".
         #
@@ -1681,6 +1686,17 @@ class LiteLLMClient:
         # that DOES pass one (e.g. the existing BACKGROUND-priority producers)
         # still overrides it, unchanged.
         effective_priority = priority if priority is not None else self.default_priority
+
+        if self.fallback_from is not None:
+            # FRE-2048: one event per switched call, so that trial data can tell a fallback turn
+            # from a turn on the Mac. The stored cost row and turn already name this deployment.
+            log.info(
+                "model_fallback_call",
+                from_deployment=self.fallback_from,
+                to_deployment=self.model_key,
+                role=role.value,
+                trace_id=str(trace_ctx.trace_id),
+            )
 
         from personal_agent.llm_client.types import LLMClientError
         from personal_agent.llm_client.types import LLMResponse as LLMResponseType

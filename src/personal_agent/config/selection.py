@@ -68,3 +68,45 @@ def reset_current_selection(token: contextvars.Token[Mapping[str, str]]) -> None
         token: The token returned by :func:`set_current_selection`.
     """
     _current_selection.reset(token)
+
+
+#: The fallback state of the current turn (FRE-2048): ``True`` when the local model server was
+#: down at the start of the turn, ``False`` when it was not, ``None`` outside a turn (the live
+#: health verdict then decides). One reading per turn keeps every resolver of the turn on the
+#: same deployment, even when the health verdict flips during the turn.
+_turn_fallback: contextvars.ContextVar[bool | None] = contextvars.ContextVar(
+    "turn_fallback", default=None
+)
+
+
+def pin_turn_fallback(*, down: bool | None = None) -> contextvars.Token[bool | None]:
+    """Fix the fallback state for the current async context (FRE-2048).
+
+    Call it once, where the turn sets its selection. Each asyncio task copies the context,
+    so the sub-agents of the turn inherit the value.
+
+    Args:
+        down: The state to pin. ``None`` reads the live health verdict.
+
+    Returns:
+        A token for :func:`reset_turn_fallback`.
+    """
+    if down is None:
+        from personal_agent.observability.slm_health.cache import verdict_is_down  # noqa: PLC0415
+
+        down = verdict_is_down()
+    return _turn_fallback.set(down)
+
+
+def get_turn_fallback() -> bool | None:
+    """Return the fallback state pinned for this context, or ``None`` when none is pinned."""
+    return _turn_fallback.get()
+
+
+def reset_turn_fallback(token: contextvars.Token[bool | None]) -> None:
+    """Restore the pinned state to a prior value (useful in tests).
+
+    Args:
+        token: The token returned by :func:`pin_turn_fallback`.
+    """
+    _turn_fallback.reset(token)

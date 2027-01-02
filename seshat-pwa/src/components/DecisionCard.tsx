@@ -5,6 +5,8 @@ import { useEffect, useRef, useState } from 'react';
 import { actionLabel, CONSTRAINT_TITLES } from '@/lib/constraint-options';
 import type { DeploymentView, PendingConstraint } from '@/lib/types';
 
+import { ModelDot } from './ModelDot';
+
 export interface DecisionCardProps {
   pending: PendingConstraint;
   /** Send the chosen action_id + remember flag over the WebSocket. */
@@ -121,11 +123,7 @@ export function DecisionCard({ pending, onDecide, builderCandidates }: DecisionC
                 }`}
               >
                 <span className="flex items-center gap-1.5 w-full">
-                  <span
-                    className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${
-                      candidate.placement === 'local' ? 'bg-emerald-400' : 'bg-amber-400'
-                    }`}
-                  />
+                  <ModelDot candidate={candidate} />
                   <span className="font-semibold text-sky-900 dark:text-sky-50">{candidate.key}</span>
                   {actionId === default_option && <DefaultMark />}
                 </span>

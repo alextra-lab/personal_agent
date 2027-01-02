@@ -14,7 +14,7 @@
  * activate handler evicts the previous version.
  */
 
-const CACHE_NAME = 'seshat-v99-fre-2034-stop-and-composer';
+const CACHE_NAME = 'seshat-v100-fre-2048-fallback-dot';
 
 const PRECACHE_URLS = [
   '/',

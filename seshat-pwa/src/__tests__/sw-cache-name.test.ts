@@ -15,6 +15,11 @@ describe('service worker', () => {
     expect(Number(match?.[1])).toBeGreaterThanOrEqual(95);
   });
 
+  it('raises CACHE_NAME to v100 for the fallback dot (FRE-2048)', () => {
+    const match = /const CACHE_NAME = 'seshat-v(\d+)-/.exec(sw);
+    expect(Number(match?.[1])).toBeGreaterThanOrEqual(100);
+  });
+
   it('still never touches the API', () => {
     expect(sw).toMatch(/url\.pathname\.startsWith\('\/api\/'\)/);
     expect(sw).toMatch(/url\.pathname\.startsWith\('\/chat'\)/);

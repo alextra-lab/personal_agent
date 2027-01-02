@@ -69,6 +69,7 @@ def _build_client(
     budget_role: str,
     config: ModelConfig,
     priority: InferencePriority = InferencePriority.USER_FACING,
+    fallback_from: str | None = None,
 ) -> Any:
     """Construct the client for a resolved deployment key + explicit budget lane.
 
@@ -86,6 +87,8 @@ def _build_client(
             applied to every call this client makes unless a call site
             overrides it. ``USER_FACING`` for a caller with no role binding
             (e.g. :func:`get_llm_client_for_key`, which has no role concept).
+        fallback_from: The local deployment key that ``model_key`` replaced while the local
+            server is down (FRE-2048), or ``None``. The client logs it on each call.
 
     Returns:
         A :class:`LiteLLMClient` configured for the deployment's placement.
@@ -134,6 +137,7 @@ def _build_client(
         placement=placement,
         model_def=model_def,
         default_priority=priority,
+        fallback_from=fallback_from,
     )
 
 
@@ -191,7 +195,7 @@ def get_llm_client(
     config = load_model_config()
 
     from personal_agent.config.model_loader import (
-        resolve_role_target,
+        resolve_role_route,
         resolve_selected_deployment,
         with_requested_mode,
     )
@@ -208,7 +212,11 @@ def get_llm_client(
         # No selection carried — the role's own binding decides (ADR-0121 T5).
         model_key = None
 
-    resolved_key, model_def = resolve_role_target(role_name, model_key=model_key, config=config)
+    # FRE-2048: while the local server is down, a role that may fall back resolves to the hosted
+    # entry of its local deployment, whole. `fallback_from` names the local key that it replaced.
+    resolved_key, model_def, fallback_from = resolve_role_route(
+        role_name, model_key=model_key, config=config
+    )
     if mode is not None and model_def is not None:
         model_def = with_requested_mode(
             model_def, mode, role=role_name, deployment_key=resolved_key
@@ -225,7 +233,14 @@ def get_llm_client(
     binding = config.roles.get(role_name)
     priority = binding.priority if binding is not None else InferencePriority.USER_FACING
 
-    return _build_client(resolved_key, model_def, budget_role_for(role_name), config, priority)
+    return _build_client(
+        resolved_key,
+        model_def,
+        budget_role_for(role_name),
+        config,
+        priority,
+        fallback_from=fallback_from,
+    )
 
 
 def get_llm_client_for_key(model_key: str, *, budget_role: str, mode: str | None = None) -> Any:
@@ -243,6 +258,12 @@ def get_llm_client_for_key(model_key: str, *, budget_role: str, mode: str | None
     (the risk row's "second door" closed by construction). The future sub-agent
     ADR, where a *model* proposes a sub-agent key, routes that key through the
     guarded path for the same reason.
+
+    This door never falls back to a hosted entry while the local server is down (FRE-2048): the
+    key names the deployment that answers. The roles that read whole conversations
+    (``compressor``, ``session_summary``, ``entity_extraction``, ``captains_log``) build their
+    clients here, so they stay on their local deployment by construction. A role that may fall
+    back (``primary``, ``sub_agent``) goes through :func:`get_llm_client`.
 
     Used for components that need a *specific* model regardless of the
     current selection — e.g. the Phase C skill router, which must use a

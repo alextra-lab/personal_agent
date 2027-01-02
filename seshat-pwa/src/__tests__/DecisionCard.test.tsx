@@ -129,6 +129,20 @@ describe('DecisionCard — artifact_builder catalog detail (ADR-0122 T3 / FRE-92
     expect(screen.getByText('Best for dense, interactive artifacts.')).toBeDefined();
   });
 
+  it('shows the orange fallback dot for a candidate that the server marks in fallback (FRE-2048)', () => {
+    const local: DeploymentView = {
+      ...CLAUDE_OPUS_CANDIDATE,
+      placement: 'local',
+      in_fallback: true,
+      fallback_provider: 'nextbit',
+    };
+    render(
+      <DecisionCard pending={BUILDER_CONSTRAINT} onDecide={vi.fn()} builderCandidates={[local]} />,
+    );
+    const dot = screen.getByRole('img', { name: 'Nextbit fallback' });
+    expect(dot.className).toContain('bg-orange-500');
+  });
+
   it('falls back to the plain label pill when a builder option has no matching candidate', () => {
     const onDecide = vi.fn();
     render(

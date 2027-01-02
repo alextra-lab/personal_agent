@@ -3,6 +3,7 @@
     "artifact_builder": {
       "default_timeout": null,
       "deployment": "gpt-6.1-sol",
+      "fallback": false,
       "max_tokens": null,
       "mode": null,
       "open": true,
@@ -11,6 +12,7 @@
     "captains_log": {
       "default_timeout": null,
       "deployment": "qwen4-35b-a3b",
+      "fallback": false,
       "max_tokens": null,
       "mode": "default",
       "open": false,
@@ -19,6 +21,7 @@
     "compressor": {
       "default_timeout": null,
       "deployment": "muse-glimmer-1.5",
+      "fallback": false,
       "max_tokens": null,
       "mode": "worker",
       "open": false,
@@ -27,6 +30,7 @@
     "embedding": {
       "default_timeout": null,
       "deployment": "embedding",
+      "fallback": false,
       "max_tokens": null,
       "mode": null,
       "open": false,
@@ -35,6 +39,7 @@
     "entailment": {
       "default_timeout": null,
       "deployment": "claude_sonnet",
+      "fallback": false,
       "max_tokens": null,
       "mode": null,
       "open": false,
@@ -43,6 +48,7 @@
     "entity_extraction": {
       "default_timeout": null,
       "deployment": "muse-glimmer-1.5",
+      "fallback": false,
       "max_tokens": null,
       "mode": "worker",
       "open": false,
@@ -51,6 +57,7 @@
     "insights": {
       "default_timeout": null,
       "deployment": "claude_sonnet",
+      "fallback": false,
       "max_tokens": null,
       "mode": null,
       "open": false,
@@ -59,6 +66,7 @@
     "primary": {
       "default_timeout": null,
       "deployment": "muse-glimmer-1.5",
+      "fallback": true,
       "max_tokens": null,
       "mode": null,
       "open": true,
@@ -67,6 +75,7 @@
     "reranker": {
       "default_timeout": null,
       "deployment": "reranker",
+      "fallback": false,
       "max_tokens": null,
       "mode": null,
       "open": false,
@@ -75,6 +84,7 @@
     "reranker_fallback": {
       "default_timeout": null,
       "deployment": "reranker_fallback",
+      "fallback": false,
       "max_tokens": null,
       "mode": null,
       "open": false,
@@ -83,6 +93,7 @@
     "session_summary": {
       "default_timeout": null,
       "deployment": "muse-glimmer-1.5",
+      "fallback": false,
       "max_tokens": null,
       "mode": "worker",
       "open": false,
@@ -91,6 +102,7 @@
     "span_extraction": {
       "default_timeout": null,
       "deployment": "claude_sonnet",
+      "fallback": false,
       "max_tokens": null,
       "mode": null,
       "open": false,
@@ -99,6 +111,7 @@
     "sub_agent": {
       "default_timeout": 600,
       "deployment": "qwen4-35b-a3b",
+      "fallback": true,
       "max_tokens": 8192,
       "mode": "worker",
       "open": true,
@@ -107,6 +120,7 @@
     "vision": {
       "default_timeout": null,
       "deployment": "claude_sonnet",
+      "fallback": false,
       "max_tokens": null,
       "mode": null,
       "open": false,

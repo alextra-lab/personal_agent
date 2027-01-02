@@ -437,6 +437,39 @@ wrong):
   a deploy: the `cache_read_tokens` of the first `model_call_completed` after a read is at least 90%
   of its `input_tokens` minus the new message).
 
+## The hosted fallback while the Mac is down (FRE-2048)
+
+`muse-glimmer-1.5` and `qwen4-35b-a3b` each declare `fallback:` in `config/models.yaml`: the key of
+their Nextbit entry. A role binding in `config/model_roles.yaml` may carry `fallback: true`. Only `primary`
+and `sub_agent` do. The four roles that read whole conversations (`compressor`, `session_summary`,
+`entity_extraction`, `captains_log`) do not, and the fact check is not part of it (Nextbit answers 404
+on `/v1/systemone`).
+
+* **The signal.** `verdict_is_down()` (`observability/slm_health/cache.py`): a stored `down`. An empty slot
+  (the first minute after a start), an `up`, a `degraded` and an expired verdict all mean "no fallback".
+  The scheduled probe and the thinking canary read the bound Mac entry by key and never fall back.
+* **The switch.** One place: `resolve_role_route` in `config/model_loader.py` (`resolve_role_target` wraps it).
+  It replaces the resolved KEY, so the whole Nextbit entry answers: dialect, modes, limits, prices, placement
+  and cost gate. The role's mode and budget then apply to that entry, so the mode of the turn stays (the mode names
+  are the same on both sides) and the `max_timeout` of 180 s lowers the 600 s of `sub_agent`. The early read, the
+  warm-up (it skips a hosted deployment), the context length, the vision check, the stored attribution and the cost row all
+  resolve through it, so they name the deployment that answers. `get_llm_client_for_key` never falls back: it has
+  no role, and the lane `main_inference` is shared by `primary` and `compressor`, so neither is a permission.
+* **One reading per turn.** `pin_turn_fallback()` (`config/selection.py`) reads the verdict once where a turn sets
+  its selection (`service/app.py`). A flip during the turn changes the next turn, not the rest of this one.
+  Sub-agent tasks inherit the value. Outside a turn the live verdict applies, so the next call after an `up` uses
+  the Mac again, with no restart. The stored selection stays the Mac key.
+* **The log.** Each switched call logs `model_fallback_call` (`from_deployment`, `to_deployment`, `role`,
+  `trace_id`). The cost row and the stored turn name the Nextbit provider and model id.
+* **The picker.** While the verdict is down, a local model with a usable fallback (role permission, key, available
+  provider, listed model) stays in the candidates, and its view carries `in_fallback: true` and
+  `fallback_provider`. The PWA draws the orange ringed dot and the text "Nextbit fallback" from that field.
+* **Known limits.** A fallback turn reads a window of 1,048,576 tokens, so the compaction that is sized to the
+  Mac's 131,072 tokens does not fire, and a long session can send more than that at a cost. Calls cost money on the lane
+  `main_inference`; a refused call shows the normal budget message. `muse-glimmer-1.5-nextbit` and
+  `qwen4-35b-nextbit` have no vision: an image goes to the `vision` role as for any model without vision.
+  The writer of short tool results starts only for a local primary, so it does not run in fallback.
+
 ## References
 
 slm_server session measurements, 2026-09-03/04 · ADR-0141 (one dispatch path) ·

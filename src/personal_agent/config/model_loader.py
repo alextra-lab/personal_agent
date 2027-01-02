@@ -647,6 +647,59 @@ def with_requested_mode(
     return definition
 
 
+def fallback_target(role: str, key: str, config: ModelConfig) -> str | None:
+    """Return the hosted fallback that ``role`` may use in place of the local ``key`` (FRE-2048).
+
+    A static fact of the catalog, with no health state: the role binding permits a fallback
+    (``fallback: true``), ``key`` is a local deployment, and it declares a ``fallback`` that
+    the catalog holds.
+
+    Args:
+        role: The role that asks. A name with no binding never falls back.
+        key: The deployment key the role resolved to.
+        config: The catalog to read.
+
+    Returns:
+        The fallback deployment key, or ``None`` when the role may not or the entry has none.
+    """
+    binding = config.roles.get(role)
+    if binding is None or not binding.fallback:
+        return None
+    definition = config.models.get(key)
+    if definition is None or definition.fallback is None:
+        return None
+    if config.placement_of(key) is not Placement.LOCAL:
+        return None
+    return definition.fallback if definition.fallback in config.models else None
+
+
+def fallback_is_active() -> bool:
+    """Return whether the local model server counts as down for this call (FRE-2048).
+
+    The state that the turn pinned (:func:`~personal_agent.config.selection.pin_turn_fallback`),
+    else the live health verdict. An empty verdict (the first minute after a start), an expired
+    ``up`` and a ``degraded`` verdict all read as "not down".
+    """
+    from personal_agent.config.selection import get_turn_fallback  # noqa: PLC0415
+
+    pinned = get_turn_fallback()
+    if pinned is not None:
+        return pinned
+    from personal_agent.observability.slm_health.cache import verdict_is_down  # noqa: PLC0415
+
+    return verdict_is_down()
+
+
+def active_fallback_target(role: str, key: str, config: ModelConfig) -> str | None:
+    """Return the fallback key that answers for ``role`` on ``key`` right now, or ``None``.
+
+    :func:`fallback_target`, and only while :func:`fallback_is_active` is true. Every resolver
+    of a role's deployment asks this one function, so they cannot disagree.
+    """
+    target = fallback_target(role, key, config)
+    return target if target is not None and fallback_is_active() else None
+
+
 def resolve_role_target(
     role: str,
     *,
@@ -654,6 +707,12 @@ def resolve_role_target(
     config: ModelConfig | None = None,
 ) -> tuple[str, ModelDefinition | None]:
     """Resolve a role to its deployment key and EFFECTIVE definition (ADR-0121).
+
+    While the local model server is down, a role that may fall back (``fallback: true`` on
+    its binding) resolves a local deployment with a ``fallback`` to that hosted entry, whole:
+    its dialect, modes, limits, prices and placement (FRE-2048). The role's mode and budget
+    then apply to the hosted entry as to any other. Use :func:`resolve_role_route` to learn
+    the local key that was replaced.
 
     The deployment carries what the model *is*; the Layer-3 binding carries how
     this role *uses* it. Reading ``config.models[key]`` directly returns only the
@@ -698,15 +757,45 @@ def resolve_role_target(
         this resolution order at the call site. Definition is ``None`` when the
         key names no deployment.
     """
+    key, definition, _ = resolve_role_route(role, model_key=model_key, config=config)
+    return key, definition
+
+
+def resolve_role_route(
+    role: str,
+    *,
+    model_key: str | None = None,
+    config: ModelConfig | None = None,
+) -> tuple[str, ModelDefinition | None, str | None]:
+    """Resolve a role like :func:`resolve_role_target`, and name the key that a fallback replaced.
+
+    Args:
+        role: Role name (e.g. ``"sub_agent"``).
+        model_key: Already-resolved key, or ``None`` for the role's binding.
+        config: Catalog to resolve against. ``None`` loads the live one.
+
+    Returns:
+        ``(deployment_key, effective_definition, fallback_from)``. ``fallback_from`` is the
+        local deployment key that the hosted ``deployment_key`` replaced, or ``None`` when no
+        fallback applied (FRE-2048).
+    """
     resolved_config = config if config is not None else load_model_config()
     binding = resolved_config.roles.get(role)
     key = model_key if model_key is not None else (binding.deployment if binding else role)
     if key == INHERIT_DEPLOYMENT:
         key = resolve_inherited_deployment(resolved_config)
 
+    # FRE-2048: the one place where a fallback replaces the key, so that the client, the early
+    # read, the warm-up, the limits and the stored record agree. Only the key changes: the role's
+    # budget and mode below apply to the hosted entry.
+    fallback_from: str | None = None
+    target = active_fallback_target(role, key, resolved_config)
+    if target is not None:
+        fallback_from, key = key, target
+
     definition = resolved_config.models.get(key)
     if definition is None or binding is None:
-        return key, definition
+        return key, definition, fallback_from
 
     overrides: dict[str, object] = {
         field: value
@@ -720,7 +809,7 @@ def resolve_role_target(
         effective = effective.model_copy(update={"default_timeout": effective.max_timeout})
     if binding.mode is not None:
         effective = with_requested_mode(effective, binding.mode, role=role, deployment_key=key)
-    return key, effective
+    return key, effective, fallback_from
 
 
 def resolve_role_definition(
@@ -971,16 +1060,45 @@ def role_candidates(
         if model.kind is not required:
             continue
         provider_key = model.provider or ""
-        if not provider_availability.get(provider_key, False):
-            continue
-        if config.placement_of(key) is Placement.LOCAL:
+        is_local = config.placement_of(key) is Placement.LOCAL
+        local_served = False
+        if is_local:
             served = served_model_ids.get(provider_key)
-            if served is None or model.id not in served:
+            local_served = (
+                provider_availability.get(provider_key, False)
+                and served is not None
+                and model.id in served
+            )
+        if is_local:
+            # FRE-2048: a local entry that the server does not serve stays selectable while the
+            # role falls back to a hosted entry that is available and listed.
+            if not local_served and not _fallback_is_offered(
+                role, key, config, provider_availability, is_listed
+            ):
                 continue
+        elif not provider_availability.get(provider_key, False):
+            continue
         elif is_listed is not None and not is_listed(key):
             continue
         candidates.append(key)
     return candidates
+
+
+def _fallback_is_offered(
+    role: str,
+    key: str,
+    config: ModelConfig,
+    provider_availability: Mapping[str, bool],
+    is_listed: Callable[[str], bool] | None,
+) -> bool:
+    """Return whether the local ``key`` answers through an available hosted fallback now."""
+    target = active_fallback_target(role, key, config)
+    if target is None:
+        return False
+    provider_key = config.models[target].provider or ""
+    if not provider_availability.get(provider_key, False):
+        return False
+    return is_listed is None or is_listed(target)
 
 
 def resolve_active_attribution(

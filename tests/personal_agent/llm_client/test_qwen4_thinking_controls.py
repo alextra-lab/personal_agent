@@ -454,7 +454,9 @@ class TestLoadRefusesBadModes:
 
 # The primary line, whichever deployment it names: the copy is swapped TO Qwen4, so the test does
 # not depend on the live binding (FRE-1920).
-_BINDING_LINE = re.compile(r"^(  primary:\s+\{ deployment: )[\w.\-]+(, open: true \})$", re.M)
+_BINDING_LINE = re.compile(
+    r"^(  primary:\s+\{ deployment: )[\w.\-]+(, open: true(?:, fallback: true)? \})$", re.M
+)
 
 
 _SUB_AGENT_LINE = re.compile(r"^(  sub_agent:\n    deployment: )[\w.\-]+$", re.M)

@@ -28,7 +28,7 @@ from personal_agent.config import resolve_role_model_key, settings
 from personal_agent.config.model_loader import load_model_config
 from personal_agent.llm_client import InferenceSlotTimeout
 from personal_agent.llm_client.models import ModelConfig, Placement
-from personal_agent.llm_client.types import LLMConnectionError
+from personal_agent.llm_client.types import LLMConnectionError, LLMServerError
 from personal_agent.second_brain import entity_extraction
 from personal_agent.second_brain.entity_extraction import (
     _EXTRACTION_SYSTEM_PROMPT,
@@ -232,6 +232,25 @@ class TestAServerThatDoesNotAnswer:
         with wire_env(catalog, [], catalog.models[KEY].id), self._transport(handle):
             with pytest.raises(ExtractionUnavailable):
                 await extract_entities_and_relationships(_USER, _ASSISTANT)
+
+    @pytest.mark.asyncio
+    async def test_a_tunnel_error_530_raises_extraction_unavailable(
+        self, catalog: ModelConfig
+    ) -> None:
+        """FRE-2041: the tunnel answers 530 (error 1033) when the Mac is off for days: the same case.
+
+        The 52x family ended at 529 before, so a 530 was a counted attempt and, after five, a stub
+        Turn with no facts.
+        """
+
+        async def handle(_self: Any, request: httpx.Request) -> httpx.Response:
+            return httpx.Response(530, text="error code: 1033", request=request)
+
+        with wire_env(catalog, [], catalog.models[KEY].id), self._transport(handle):
+            with pytest.raises(ExtractionUnavailable) as raised:
+                await extract_entities_and_relationships(_USER, _ASSISTANT)
+
+        assert isinstance(raised.value.__cause__, LLMServerError)
 
     @pytest.mark.asyncio
     async def test_a_model_that_is_not_loaded_raises_extraction_unavailable(

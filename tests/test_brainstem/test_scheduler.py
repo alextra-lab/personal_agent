@@ -300,7 +300,7 @@ class TestConsolidationExecution:
             # Verify consolidation was called
             mock_consolidator.consolidate_recent_captures.assert_called_once()
             call_kwargs = mock_consolidator.consolidate_recent_captures.call_args.kwargs
-            assert call_kwargs["days"] == 7
+            assert call_kwargs["days"] == 30
             assert call_kwargs["limit"] == 50
             assert callable(call_kwargs["should_pause"])
 
@@ -321,7 +321,7 @@ class TestConsolidationExecution:
         assert scheduler.consolidator is mock_consolidator
         mock_consolidator.consolidate_recent_captures.assert_called_once()
         call_kwargs = mock_consolidator.consolidate_recent_captures.call_args.kwargs
-        assert call_kwargs["days"] == 7
+        assert call_kwargs["days"] == 30
         assert call_kwargs["limit"] == 50
         assert callable(call_kwargs["should_pause"])
 

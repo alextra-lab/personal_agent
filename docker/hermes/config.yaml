@@ -57,14 +57,16 @@ agent:
   # this map before `agent.reasoning_effort`, for every surface (Signal, Webapp, cron, `/model`, fallback), and the key
   # is spelling-tolerant (`resolve_per_model_reasoning_effort` :1475). An unset effort means `medium` for a custom
   # provider (`default_reasoning_config`, plugins/model-providers/custom/__init__.py:51-58). On the two Scaleway models
-  # that is wrong, because the entry clamp of the chat transport (agent/transports/chat_completions.py:167) only maps a level
-  # onto the declared set, and the output cap of the provider is 16,384 tokens (`providers.vendor-scaleway`):
-  #   glm-5.3                   `medium` goes to the wire as `medium` (the declared set has it). FRE-1699 saw reasoning use
-  #                             the whole cap and return no answer, and the catalog default mode is `low` for that reason.
+  # that is a poor default, because the entry clamp of the chat transport (agent/transports/chat_completions.py:167) only maps
+  # a level onto the declared set, and the output cap of the provider is 16,384 tokens (`providers.vendor-scaleway`):
+  #   glm-5.3                   declares {low, high, max} since FRE-2044 (no `medium`: Scaleway turns it into `max`), so the
+  #                             clamp returns `low` for `medium`. Before FRE-2044 the set had `medium` and it went out as
+  #                             `medium`: FRE-1699 saw reasoning use the whole cap and return no answer, and the catalog
+  #                             default mode is `low` for that reason. The override keeps `low` explicit.
   #   deepseek-v4.1-flash-1214  `medium` is not in the declared set {low, high}; `clamp_effort` (agent/reasoning_effort.py
   #                             :171-201) returns the nearest WEAKER level, `low`. The catalog runs this model at `high` with a cap of 32,768; here the cap is
   #                             half of that, so `low` is the safer default.
-  # Measured in the image: route_effort(medium) gives medium for glm-5.3 and low for deepseek; with these two keys
+  # Measured in the image (FRE-2049): the clamp gives low for medium on both models; with these two keys
   # `resolve_reasoning_config` gives {enabled, effort: low} for both. `/reasoning` still raises it per session.
   # The other models keep the provider default. For claude-haiku-5-5, the default Anthropic model (FRE-2049), an unset
   # effort is the `medium` of a custom provider, and the Messages adapter sends adaptive thinking with
@@ -328,7 +330,8 @@ providers:
     models:
       glm-5.3:
         context_length: 262144
-        # The catalog `reasoning_effort_domain`. The DEFAULT is `low` through `agent.reasoning_overrides` (the `agent:` block above).
+        # The catalog `reasoning_effort_domain`. The DEFAULT is `low`: `agent.reasoning_overrides` (the `agent:` block above) says it,
+        # and since FRE-2044 Hermes' own clamp gives the same result for an unset `medium` (measured in v1.0.3, check-bump.py check 16).
         # FRE-2044: no `medium`. Scaleway turns a request for `medium` into `max`, so the levels are low, high and max.
         reasoning_efforts: [low, high, max]
       deepseek-v4.1-flash-1214:

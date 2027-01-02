@@ -338,10 +338,19 @@ def main() -> None:
             isinstance(sent, dict) and sent.get("effort") == "low",
             f"{model}: the default effort that reaches the wire is low (output cap {cfg['providers']['vendor-scaleway']['extra_body']['max_tokens']})",
         )
-    unset_glm = clamp_chat_reasoning({"enabled": True, "effort": "medium"}, "glm-5.3", scaleway_url)
+    # FRE-2049 (after FRE-2044): glm-5.3 declares [low, high, max], so Hermes clamps an unset `medium` to `low` by itself
+    # (measured in v1.0.3). The override keeps `low` explicit. The control proves that `medium` never reaches Scaleway
+    # (Scaleway turns `medium` into `max`) and that the clamp is not a constant: `high` stays `high`.
+    for unset_model in ("glm-5.3", "deepseek-v4.1-flash-1214"):
+        unset = clamp_chat_reasoning({"enabled": True, "effort": "medium"}, unset_model, scaleway_url)
+        check(
+            isinstance(unset, dict) and unset.get("effort") == "low",
+            f"control: an unset effort (medium) for {unset_model} is clamped to low and never sent as medium",
+        )
+    high = clamp_chat_reasoning({"enabled": True, "effort": "high"}, "glm-5.3", scaleway_url)
     check(
-        isinstance(unset_glm, dict) and unset_glm.get("effort") == "medium",
-        "control: without agent.reasoning_overrides glm-5.3 would send medium (the override above does the work)",
+        isinstance(high, dict) and high.get("effort") == "high",
+        "control: the clamp keeps a declared level (high stays high), so the checks above can fail",
     )
     ant_default = cfg["providers"]["vendor-anthropic"]["default_model"]
     ant_kwargs = build_anthropic_kwargs(

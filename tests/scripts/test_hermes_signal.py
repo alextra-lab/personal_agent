@@ -885,7 +885,8 @@ def test_the_two_scaleway_models_default_to_low_effort_through_reasoning_overrid
 ) -> None:
     """Review A1 of FRE-1845: the two Scaleway models default to `low`.
 
-    An unset effort is `medium` for a custom provider, and glm-5.3 declares `medium`, so the clamp keeps it; FRE-1699 saw reasoning eat the 16,384 cap. `agent.reasoning_overrides` is read first on every surface
+    An unset effort is `medium` for a custom provider. Since FRE-2044 glm-5.3 declares [low, high, max], so the clamp gives `low` for it
+    (FRE-2049 measured this); the override keeps `low` explicit. FRE-1699 saw reasoning eat the 16,384 cap. `agent.reasoning_overrides` is read first on every surface
     (hermes_constants.resolve_reasoning_config). The wire level is measured by check-bump.py check 16 in the image.
     """
     agent = config["agent"]

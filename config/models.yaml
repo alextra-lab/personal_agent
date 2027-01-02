@@ -648,11 +648,13 @@ models:
   # `max_tokens` 16384 is the cap of the Mac entries, for a like-for-like comparison; the provider
   # allows 65,536 (Glimmer). `default_timeout` 180 and `max_timeout` 180 follow the Scaleway
   # entries (FRE-1700): the sub_agent binding asks for 600 s, and a cloud call is over in seconds.
+  # The picker shows the key and ONE line of `summary` (ModelPicker.tsx: line-clamp-1), so the
+  # summaries are short and put the provider, and for Flash the warning, first.
   muse-glimmer-1.5-nextbit:
     provider: nextbit
     id: "muse:glimmer-1.5"
     status: preview
-    summary: "Muse Glimmer 1.5 at Nextbit (Spain, EU address), 4-bit (fp4), picker-only"
+    summary: "Nextbit (Spain, EU address) · Muse Glimmer 1.5, 4-bit (fp4)"
     context_length: 1048576
     quantization: "fp4"
     max_tokens: 16384
@@ -690,7 +692,7 @@ models:
     provider: nextbit
     id: "qwen:4-35b"
     status: preview
-    summary: "Qwen4 35B-A3B at Nextbit (Spain, EU address), 4-bit (fp4), picker-only"
+    summary: "Nextbit (Spain, EU address) · Qwen4 35B-A3B, 4-bit (fp4)"
     context_length: 1048576
     quantization: "fp4"
     max_tokens: 16384
@@ -730,7 +732,7 @@ models:
     provider: nextbit_general
     id: "deepseek:v4.1-flash"
     status: preview
-    summary: "DeepSeek V4.1 Flash at Nextbit, 8-bit (fp8), general address: the text can leave the EU, picker-only"
+    summary: "Nextbit: text can leave the EU · DeepSeek V4.1 Flash, 8-bit (fp8)"
     context_length: 1048576
     quantization: "fp8"
     max_tokens: 32768                     # the cap of the Scaleway entry of the same model

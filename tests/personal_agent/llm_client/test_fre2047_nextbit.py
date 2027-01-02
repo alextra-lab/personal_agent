@@ -24,7 +24,6 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
-from uuid import uuid4
 
 import httpx
 import litellm
@@ -63,6 +62,7 @@ _FLASH = "deepseek-v4.1-flash-nextbit"
 _EU_KEYS = (_GLIMMER, _QWEN)
 _NEW_KEYS = (_GLIMMER, _QWEN, _FLASH)
 _SECRET = "pk_test-secret-not-real"
+_SESSION_ID = "6f0c2a1e-4b7d-4c53-9a2e-2047a0000001"
 _EU_HOST = "eu.api.nextbit256.com"
 _GENERAL_HOST = "api.nextbit256.com"
 _HOST = {_GLIMMER: _EU_HOST, _QWEN: _EU_HOST, _FLASH: _GENERAL_HOST}
@@ -504,7 +504,7 @@ async def _respond(
             messages=[{"role": "user", "content": "what is the weather in Lyon?"}],
             **call,
             # A session id is required: without one the client skips the ledger row.
-            trace_ctx=SystemTraceContext.new("fre2047", session_id=str(uuid4())),
+            trace_ctx=SystemTraceContext.new("fre2047", session_id=_SESSION_ID),
         )
     return gate, tracker, completed
 
